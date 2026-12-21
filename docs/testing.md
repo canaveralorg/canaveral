@@ -944,6 +944,33 @@ skips the combined result. The same receipt checks as in `return-lost`
 apply. These checks cover assignment records in a private store.
 They cannot count running VMs on either host.
 
+The [two-guest return check](../src/core/cluster/store/src/recovery/guest_return_tests.rs)
+has a separate, ignored test entry. The offline driver never connects to
+another process for a return. This check requires one survivor of two,
+a held protected execution and a measured lab profile with mesh bounds
+already committed in a lab installation. It takes the same private
+inputs and verifies the CLI approval and the unchanged original files.
+It waits at least 125 s on the survivor's boot clock before seeding.
+That interval is a trial choice for an ordinary lease. It certifies no
+maintenance hold or release timing.
+
+The private store sends the frozen node identity and the recovered
+leader's issuer to a same-user companion on c1. It checks the incoming
+join against that frozen row. Only after a restart in quarantine does
+it challenge the next incarnation for the current ledger and revocation
+revisions. The report must come from that incarnation, match those
+revisions, cover the fresh mesh key and report no resources. Each
+promotion attempt uses a new observation and the store's own mesh
+drain rule. The companion must confirm promotion after the store checks
+the second restart and the stale and current commands. The five execution
+comparisons are repeated with a final read after shutdown.
+
+The portable regression supplies a peer on a local socket. It rejects a
+different enrolment key, earlier sender, stale watermark and foreign issuer.
+The installed trial uses a separate guest. Raft still runs in isolation,
+the original cluster never opens the recovered image, and a promoted node
+has no vote. Neither test starts workloads in the new epoch.
+
 The opt-in `compete` stage requires two survivors of four and uses the two
 existing CLI-signed approvals, one naming each survivor. Two tasks in the
 same test process wait at a bounded rendezvous and then independently take in

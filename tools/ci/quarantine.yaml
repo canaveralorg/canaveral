@@ -33,6 +33,9 @@ extended:
   - test: canaveral_store::recovery::tests::publish::deployed_copy::offline_rehearsal_on_detached_copies
     job: core/foundation-store
     reason: Operator-run disposable rehearsal driver on detached store copies; needs an explicit opt-in
+  - test: canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::installed_voter_returns_to_a_private_held_publication
+    job: core/foundation-store
+    reason: A disposable Linux voter, a booted peer and a measured profile are required for an authenticated return on a private publication
   - test: canaveral_store::recovery::tests::publish::peer_exchange_lab::lab_prepare
     job: core/foundation-store
     reason: Generates disposable survivor fixtures for two Linux guests in a fresh private directory

@@ -31,6 +31,9 @@
 use super::*;
 use canaveral_domain::{Node, PlacementHold};
 
+#[path = "guest_return_tests.rs"]
+mod guest;
+
 /// The lost voter, as the cut and the frozen survivor name it.
 struct Lost {
     node: Returning,
@@ -139,8 +142,11 @@ pub(in super::super) async fn rehearse(
     };
     let mut session = Session::open(published, cut, expected).await?;
     let limit = crate::STARTUP_TIMEOUT * 4;
-    let checked =
-        tokio::time::timeout(limit, session.returned(&lost, watch, commands, report)).await;
+    let checked = tokio::time::timeout(
+        limit,
+        session.returned(&lost, watch, commands, report, None),
+    )
+    .await;
     // Shut down even if a check refused or timed out.
     session.close().await?;
     checked.or_else(|_| refuse("the return-lost rehearsal timed out"))?
@@ -451,11 +457,17 @@ impl Session {
         watch: Option<&super::super::held_return::Watch<'_>>,
         commands: ReturnCommands,
         report: &mut Report,
+        mut peer: Option<guest::Companion>,
     ) -> Result<(), Refusal> {
         let mut checks = 0;
         let node = &lost.node;
         let id = node.previous.node_id;
-        if !self.commit_profile().await? {
+        if self.gate.boot.is_some() {
+            if peer.is_none() {
+                return refuse("the recovering voter has no companion");
+            }
+            guest::require_lab_profile(self, report).await?;
+        } else if !self.commit_profile().await? {
             report.put("return_lost", "skipped:test-timing-profile-refused");
             return Ok(());
         }
@@ -506,7 +518,20 @@ impl Session {
         self.refused_admission(node, 1).await?;
         report.put("return_lost_early_admission", "refused");
 
-        match self.join(node, &node.enrolment).await? {
+        let (decision, mesh) = match &mut peer {
+            None => (self.join(node, &node.enrolment).await?, MESH_KEY.to_owned()),
+            Some(companion) => {
+                let request = companion.join(self, lost).await?;
+                let mesh = request.mesh_public_key.clone();
+                let decision = self
+                    .store()?
+                    .rejoin_survivor(AuthenticatedRejoin::from_authenticated(request))
+                    .await
+                    .or_else(|_| refuse("the authenticated join could not be proposed"))?;
+                (decision, mesh)
+            }
+        };
+        match decision {
             Outcome::V1(Applied::Empty) => {}
             outcome if outcome == rejected(ErrorCode::NodeHasReservations) => {
                 if self.records() != before {
@@ -521,11 +546,11 @@ impl Session {
         let row = self.row(id)?;
         if row.cluster.state != NodeState::Joining
             || row.cluster.incarnation != node.next.incarnation
-            || row.cluster.identity.mesh_public_key != MESH_KEY
+            || row.cluster.identity.mesh_public_key != mesh
             || row.cluster.identity.enrolment_public_key.as_deref() != Some(&node.enrolment)
             || row.cluster.roles.control
             || row.cluster.control_ca.is_some()
-            || joined.allows(node.next, MESH_KEY)
+            || joined.allows(node.next, &mesh)
             || self.others(id) != others
             || self.unrelated(id) != unrelated
         {
@@ -543,10 +568,16 @@ impl Session {
         self.refused_admission(node, 2).await?;
         report.put("return_lost_quarantine_admission", "refused");
 
-        let cleanup = Self::exact_cleanup(node, &row, &joined);
-        let certificate = self.leader_certificate()?;
+        let mut cleanup = Self::exact_cleanup(node, &row, &joined);
+        cleanup.mesh_public_key.clone_from(&mesh);
+        let mut certificate = self.leader_certificate()?;
+        if let Some(companion) = &mut peer {
+            (cleanup, certificate) = companion.cleanup(&cleanup, &certificate.issuer).await?;
+        }
         let before = self.records();
-        self.gate.set(SECOND);
+        if self.gate.boot.is_none() {
+            self.gate.set(SECOND);
+        }
         let mismatched = self
             .advance(
                 node.previous,
@@ -603,7 +634,7 @@ impl Session {
         }
         if promoted.cluster.state != NodeState::Active
             || fences(&self.path) != closed
-            || !closed.allows(node.next, MESH_KEY)
+            || !closed.allows(node.next, &mesh)
             || self.others(id) != others
             || self.unrelated(id) != unrelated
         {
@@ -653,7 +684,7 @@ impl Session {
         self.start().await?;
         if self.row(id)?.cluster.state != NodeState::Active
             || actor(&self.row(id)?) != node.next
-            || !fences(&self.path).allows(node.next, MESH_KEY)
+            || !fences(&self.path).allows(node.next, &mesh)
             || self.unrelated(id) != applied
         {
             return refuse("the promotion did not survive a restart");
@@ -698,6 +729,10 @@ impl Session {
             actor(&self.row(self.marker.node_id)?),
             commands,
         )?;
+        if let Some(companion) = &mut peer {
+            companion.confirm().await?;
+            report.put("guest_return_confirmed", true);
+        }
         report.put("return_lost", "returned:control-role-not-restored");
         Ok(())
     }

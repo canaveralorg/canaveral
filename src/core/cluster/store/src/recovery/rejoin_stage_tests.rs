@@ -36,11 +36,16 @@ const CERTIFICATE: &str = "offline-rehearsal-rejoined-certificate";
 
 /// The renewal gate of the other starts, with a clock the stage sets.
 #[derive(Default)]
-struct RehearsalGate(Mutex<Option<RenewalInstant>>);
+struct RehearsalGate {
+    at: Mutex<Option<RenewalInstant>>,
+    // The guest path never falls back to the fixture clock.
+    boot: Option<fn() -> Option<RenewalInstant>>,
+}
 
 impl RehearsalGate {
     fn set(&self, elapsed_nanos: u64) {
-        *self.0.lock().unwrap() = Some(RenewalInstant {
+        assert!(self.boot.is_none());
+        *self.at.lock().unwrap() = Some(RenewalInstant {
             origin: Uuid::from_u128(1),
             elapsed_nanos,
         });
@@ -55,7 +60,10 @@ impl ConsensusGate for RehearsalGate {
     }
 
     fn renewal_clock(&self) -> Option<RenewalInstant> {
-        *self.0.lock().unwrap()
+        match self.boot {
+            Some(sample) => sample(),
+            None => *self.at.lock().unwrap(),
+        }
     }
 
     fn requires_leader_proof(&self, command: &Command) -> bool {
@@ -213,6 +221,15 @@ impl Session {
         cut: &Cut,
         expected: &Expected<'_>,
     ) -> Result<Self, Refusal> {
+        Self::open_with_gate(published, cut, expected, RehearsalGate::default()).await
+    }
+
+    async fn open_with_gate(
+        published: &VerifiedPublication,
+        cut: &Cut,
+        expected: &Expected<'_>,
+        gate: RehearsalGate,
+    ) -> Result<Self, Refusal> {
         let mut session = Self {
             path: published.target.clone(),
             marker: expected.marker,
@@ -221,7 +238,7 @@ impl Session {
                 publication: publication_effect(cut),
                 evaluated: Mutex::default(),
             }),
-            gate: Arc::default(),
+            gate: Arc::new(gate),
             store: None,
             network: None,
         };
@@ -432,6 +449,38 @@ impl Session {
         start: u64,
     ) -> Result<RejoinPromotionStep, Refusal> {
         let mut observation = RejoinPromotionObservation::default();
+        if let Some(sample) = self.gate.boot {
+            // Each observation starts afresh. Only the store can end a drain.
+            let initial = sample().ok_or_else(|| Refusal("missing guest clock".into()))?;
+            let first = self
+                .advance(cleanup.node, cleanup, certificate, &mut observation)
+                .await?;
+            if first != RejoinPromotionStep::WaitingForMesh {
+                return refuse("the guest did not enter the mesh drain");
+            }
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                let now = sample().ok_or_else(|| Refusal("missing guest clock".into()))?;
+                if now.origin != initial.origin
+                    || now.elapsed_nanos < initial.elapsed_nanos
+                    || now.elapsed_nanos - initial.elapsed_nanos > 75 * SECOND
+                {
+                    return refuse("guest clock discontinuity or mesh drain timeout");
+                }
+                let step = self
+                    .advance(cleanup.node, cleanup, certificate, &mut observation)
+                    .await?;
+                if step != RejoinPromotionStep::WaitingForMesh {
+                    if step == RejoinPromotionStep::Promoted {
+                        println!(
+                            "GUEST mesh-drain start_ns={} observed_ns={}",
+                            initial.elapsed_nanos, now.elapsed_nanos
+                        );
+                    }
+                    return Ok(step);
+                }
+            }
+        }
         for elapsed in [start, start + DRAIN - 1] {
             self.gate.set(elapsed);
             let step = self

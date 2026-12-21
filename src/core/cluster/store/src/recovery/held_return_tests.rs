@@ -203,10 +203,10 @@ impl Executions {
 
 /// What the return must leave exactly as the selected source held it.
 pub(super) struct Watch<'a> {
-    held: &'a HeldGrants,
-    executions: &'a Executions,
+    pub(super) held: &'a HeldGrants,
+    pub(super) executions: &'a Executions,
     /// The old epoch, which every held grant still names.
-    old_epoch: u64,
+    pub(super) old_epoch: u64,
 }
 
 impl Watch<'_> {
@@ -330,7 +330,7 @@ use super::rejoin_stage::return_lost::{enroll, enrolled_lone, Frozen};
 /// One survivor of two, holding one real keyed confirmation and its
 /// admission and no other hold, frozen on a planted roster whose lost
 /// voter's row records an enrolment key.
-async fn held_lone(frozen: Frozen) -> Survivor {
+pub(super) async fn held_lone(frozen: Frozen) -> Survivor {
     let lone = held_grant::renewed(CANDIDATE).await;
     plant_roster(&[&lone], 2, lone.membership().log_id().unwrap());
     enroll(&lone, frozen);
@@ -345,7 +345,7 @@ async fn held_return_run(survivors: &[&Survivor]) -> Result<Report, Refusal> {
 
 /// The driver's derive, intake, held publication and read-back on a private
 /// copy of one survivor of two, keeping the source's executions.
-async fn held_publication(
+pub(super) async fn held_publication(
     lone: &Survivor,
 ) -> (
     tempfile::TempDir,

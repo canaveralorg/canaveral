@@ -216,6 +216,15 @@ async fn run_with_commands(
     now: u64,
     commands: ReturnCommands,
 ) -> Result<Report, Refusal> {
+    let (root, work) = work_copy(root)?;
+    let result = run_in(&root, work.path(), stage, digest, now, commands).await;
+    // The copies may hold credentials: they never outlive the invocation.
+    work.close()
+        .or_else(|_| refuse("could not remove the private work directory"))?;
+    result
+}
+
+fn work_copy(root: &Path) -> Result<(PathBuf, tempfile::TempDir), Refusal> {
     let root =
         fs::canonicalize(root).or_else(|_| refuse("the temporary directory is unreadable"))?;
     for name in ["identity.json", STORE, "store"] {
@@ -228,11 +237,7 @@ async fn run_with_commands(
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(&root)
         .or_else(|_| refuse("could not create the private work directory"))?;
-    let result = run_in(&root, work.path(), stage, digest, now, commands).await;
-    // The copies may hold credentials: they never outlive the invocation.
-    work.close()
-        .or_else(|_| refuse("could not remove the private work directory"))?;
-    result
+    Ok((root, work))
 }
 
 async fn run_in(
@@ -1760,6 +1765,23 @@ async fn seed_publish_and_read_back(
     held: Option<&held_grant::HeldGrants>,
     report: &mut Report,
 ) -> Result<VerifiedPublication, Refusal> {
+    publish_after_wait(cut, taken, held, report, SeedWait::Fixture).await
+}
+
+enum SeedWait {
+    Fixture,
+    // Only the two-guest rehearsal elects a real wait. It refuses any
+    // maintenance hold before this point and certifies no stop allowance.
+    Guest(fn() -> Option<crate::replication::RenewalInstant>),
+}
+
+async fn publish_after_wait(
+    cut: &Cut,
+    taken: &Taken,
+    held: Option<&held_grant::HeldGrants>,
+    report: &mut Report,
+    wait: SeedWait,
+) -> Result<VerifiedPublication, Refusal> {
     let selected = &cut.survivors[cut.selected];
     let candidate = &cut.survivors[taken.candidate].copy;
     let source = &selected.copy;
@@ -1776,6 +1798,11 @@ async fn seed_publish_and_read_back(
     let refused = |what: &str, error: SurrenderError| {
         Refusal(format!("{what} was refused ({})", refusal_reason(error)))
     };
+    let (ordinary_wait_ns, certified_hold_ns, maintenance_stop_tail_ns) = match wait {
+        SeedWait::Fixture => (10, 20, 2),
+        // Allow two extra 10 ms ticks for the guest uptime's precision.
+        SeedWait::Guest(_) => (125_020_000_000, 0, 0),
+    };
     let mut prepared = prepare_seed(
         &candidate.path,
         candidate.marker,
@@ -1784,30 +1811,45 @@ async fn seed_publish_and_read_back(
             selected: PeerIdentity::from_marker(source.marker, incarnation),
             policy,
         },
-        // Stand-in timing: no maintenance offer is replayed, so only the
-        // ordinary wait applies, measured on the test clock below. A keyed
-        // renewal confirmation does not lengthen the drain.
         RecoveryTiming {
-            ordinary_wait_ns: 10,
-            certified_hold_ns: 20,
+            ordinary_wait_ns,
+            certified_hold_ns,
             slow_host_ppm: 1_000_000,
             fast_controller_ppm: 1_000_000,
-            maintenance_stop_tail_ns: 2,
+            maintenance_stop_tail_ns,
         },
         0,
     )
     .await
     .map_err(|error| refused("preparing the seed", error))?;
+    let start = match wait {
+        SeedWait::Fixture => clock_sample(1, 0),
+        SeedWait::Guest(sample) => sample(),
+    }
+    .ok_or_else(|| Refusal("missing initial recovery clock".into()))?;
     if prepared
-        .journal(clock_sample(1, 0))
+        .journal(Some(start))
         .await
         .map_err(|error| refused("the seed journal", error))?
         .is_some()
     {
         return refuse("the seed was written before the drain");
     }
+    let end = match wait {
+        SeedWait::Fixture => clock_sample(1, ordinary_wait_ns),
+        SeedWait::Guest(sample) => {
+            tokio::time::sleep(std::time::Duration::from_nanos(ordinary_wait_ns)).await;
+            let end = sample().ok_or_else(|| Refusal("missing final recovery clock".into()))?;
+            if end.origin != start.origin {
+                return refuse("the recovery clock changed boot");
+            }
+            report.put("guest_seed_start_ns", start.elapsed_nanos);
+            report.put("guest_seed_end_ns", end.elapsed_nanos);
+            Some(end)
+        }
+    };
     let seed = prepared
-        .journal(clock_sample(1, 10))
+        .journal(end)
         .await
         .map_err(|error| refused("the seed journal", error))?
         .ok_or_else(|| Refusal("the seed was not written after the drain".into()))?;
