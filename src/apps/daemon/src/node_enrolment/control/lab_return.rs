@@ -947,6 +947,18 @@ fn read_clean(boot: Uuid) {
     }
 }
 
+/// The admission checkpoint pins the other voter. It can predate our own
+/// promotion from learner. The store's lost_voter check proves our voting
+/// membership separately from the approved cut and frozen Raft roster.
+fn pinned_survivor(voter_sets: &[BTreeSet<Uuid>], local: Uuid) -> Option<Uuid> {
+    let [voters] = voter_sets else {
+        return None;
+    };
+    let mut others = voters.iter().copied().filter(|id| *id != local);
+    let peer = others.next()?;
+    (!peer.is_nil() && others.next().is_none()).then_some(peer)
+}
+
 /// The returning node's side. Run it as the daemon user on a freshly created
 /// `c2`, after its actual power-off and power-on, with no regular daemon
 /// running and the operator's preflight file in place.
@@ -993,19 +1005,8 @@ async fn c2_return_trial() {
         node_id: marker.node_id,
         incarnation: own.incarnation,
     };
-    let voters: BTreeSet<Uuid> = checkpoint.voter_sets.iter().flatten().copied().collect();
-    let others: Vec<Uuid> = voters
-        .iter()
-        .copied()
-        .filter(|node| *node != marker.node_id)
-        .collect();
-    let [survivor] = others[..] else {
-        panic!("expected exactly one other control node");
-    };
-    assert!(
-        voters.contains(&marker.node_id),
-        "this node was not a control node"
-    );
+    let survivor = pinned_survivor(&checkpoint.voter_sets, marker.node_id)
+        .expect("expected one stable checkpoint with exactly one other voter");
 
     // Dial `c1`, pinned to the CA the checkpoint recorded for that survivor.
     let endpoint = SocketAddr::new(IpAddr::V4(c1), PORT);
@@ -1408,6 +1409,21 @@ mod tests {
             certificate: &certificate,
         };
         assert_eq!(serde_json::to_value(frame).unwrap(), value["promotion"]);
+    }
+
+    #[test]
+    fn the_return_pins_one_other_voter_before_or_after_local_promotion() {
+        let local = Uuid::from_u128(1);
+        let peer = Uuid::from_u128(2);
+        let third = Uuid::from_u128(3);
+        let pin = |sets: &[BTreeSet<Uuid>]| pinned_survivor(sets, local);
+        assert_eq!(pin(&[[peer].into()]), Some(peer));
+        assert_eq!(pin(&[[local, peer].into()]), Some(peer));
+        assert_eq!(pin(&[]), None);
+        assert_eq!(pin(&[[local].into()]), None);
+        assert_eq!(pin(&[[Uuid::nil()].into()]), None);
+        assert_eq!(pin(&[[peer, third].into()]), None);
+        assert_eq!(pin(&[[peer].into(), [peer, local].into()]), None);
     }
 
     #[test]
