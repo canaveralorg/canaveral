@@ -104,6 +104,22 @@ start() {
     sleep 0.5
   done
   [[ $(cat run/running) == "$generation" ]]
+  # Inventory can say Running while Jellyfin is still migrating or its
+  # startup check is failing. Readiness is an HTTP result on this task.
+  local pid
+  pid=$(task)
+  grep -q '^0::/canaveral-pilot/r-' "/proc/$pid/cgroup"
+  nsenter -t "$pid" -n ip link set lo up
+  until healthy "$pid"; do
+    [[ -f run/running && $(task) == "$pid" ]] && (( SECONDS < deadline )) || exit 1
+    sleep 1
+  done
+}
+
+healthy() {
+  local body
+  body=$(nsenter -t "$1" -n curl --noproxy '*' -fs --max-time 4 http://127.0.0.1:8096/health) || return 1
+  [[ $body == Healthy && $(task) == "$1" ]]
 }
 
 # The socket lives on the guest's loopback. Only the proxy joins the private
@@ -113,11 +129,12 @@ listen() {
   [[ -f run/running ]]
   pid=$(task)
   grep -q '^0::/canaveral-pilot/r-' "/proc/$pid/cgroup"
-  nsenter -t "$pid" -n ip link set lo up
-  [[ $(nsenter -t "$pid" -n curl -fsS --max-time 4 http://127.0.0.1:8096/health) == Healthy ]]
+  healthy "$pid"
+  [[ -z $(ss -H -tlpn "sport = :8096") ]]
   systemd-run --quiet --collect --unit="$service-http" --socket-property=ListenStream=127.0.0.1:8096 \
     -p "NetworkNamespacePath=/proc/$pid/ns/net" -p DynamicUser=yes -p NoNewPrivileges=yes \
     /usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:8096
+  [[ $(curl --noproxy '*' -fsS --max-time 8 http://127.0.0.1:8096/health) == Healthy ]]
 }
 
 stop() {
