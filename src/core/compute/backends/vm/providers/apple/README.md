@@ -23,12 +23,16 @@ They are at tag `v0.9.0`.
 
 ## Evidence
 
-**No record in this repository shows `CanaveralVMHelper` or `AppleDriver`
-running a guest on real hardware.** Every 0.9 trial below used
-`CanaveralVMRunner`, which was deleted on 15 December 2026 and is at tag
-`v0.9.0`. The trials show that the approach works on a Mac. They do
-not accept the new driver, whose own trials are listed in
-[Apple driver qualification](../../TRIAL-apple.md).
+The [20 December Linux guest rehearsal](../../../../../../../tools/lab/cluster-results.md#apple-helper-on-20-december-2026)
+ran `AppleDriver` and a development-signed `CanaveralVMHelper` on one
+Apple silicon Mac. All four modes booted. Three exercised the vsock relay
+and the fourth omitted the socket device. After the launcher exited, a
+fresh driver checked the stop proof against the generation and helper PID
+and verified cleanup. [Apple driver qualification](../../TRIAL-apple.md)
+still requires the wider hardware trials, including sleep and wake.
+
+The 0.9 trials below used `CanaveralVMRunner`, which was deleted on
+15 December 2026 and is available at tag `v0.9.0`.
 
 ### Seen on real hardware in 0.9
 
@@ -50,7 +54,7 @@ entitlement, mostly with one guest at a time.
 
 | Behaviour | Why hardware evidence is missing |
 | --- | --- |
-| `AppleDriver` and `CanaveralVMHelper`: launch, attach, arm, pause, resume, stop proof, relaunch | Covered by the Rust driver tests and the Swift helper tests with fake guests and processes. |
+| Protected renewal, reattachment to a running instance, pause and resume across a sleep | The four Linux guest modes used a single arm. They exercised launcher loss and cleanup. |
 | macOS guests: install, boot, slots, the assigned guest app and its TLS server, display, input, files, shells, accessibility | The 0.9 macOS trial [did not run][macos]. The new install path was merged without a hardware run. |
 | `AppleDriver` removal after a crash | Covered by the Rust driver tests, which interrupt a destroy. |
 | Host sleep and wake across a deadline | Not exercised in any record. |

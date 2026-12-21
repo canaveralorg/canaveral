@@ -1339,7 +1339,7 @@ mod tests {
         let subject = SubjectId {
             installation_id: authority.installation,
             node_id: Uuid::new_v4(),
-            incarnation: 2,
+            incarnation: 5,
         };
         let enrolment = key().unwrap();
         let mesh = TrialMesh::new().public();
@@ -1352,7 +1352,7 @@ mod tests {
             panic!("missing trial subject");
         };
         let expected = format!(
-            "urn:canaveral:lab-return:{}:2:{}:2:",
+            "urn:canaveral:lab-return:{}:2:{}:5:",
             authority.installation, subject.node_id
         );
         let payload = uri.strip_prefix(&expected).unwrap();
@@ -1362,6 +1362,52 @@ mod tests {
                 .unwrap(),
             STANDARD.decode(mesh).unwrap()
         );
+    }
+
+    #[test]
+    fn the_guest_return_frames_match_the_shared_example() {
+        let value: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../core/cluster/store/src/recovery/guest_return_wire.json"
+        ))
+        .unwrap();
+        let node_id = Uuid::from_u128(0x4000_8000_0000_0000_0002);
+        let join = JoinFrame {
+            node: NodeActor {
+                node_id,
+                incarnation: 4,
+            },
+            epoch: 1,
+            enrolment_public_key: "enrolled",
+            mesh_public_key: "fresh",
+        };
+        assert_eq!(serde_json::to_value(join).unwrap(), value["join"]);
+        let cleanup = EmptyCleanup {
+            node: NodeActor {
+                node_id,
+                incarnation: 5,
+            },
+            mesh_public_key: "fresh".into(),
+            enrolment_public_key: "enrolled".into(),
+            ledger_revision: 7,
+            revocations_through: 23,
+            executions: [],
+            ephemeral: [],
+            attached: [],
+            stale_copies: [],
+        };
+        let certificate = CertificateFrame {
+            issuer: ControlCaIssuer {
+                node_id: Uuid::from_u128(0x4000_8000_0000_0000_0001),
+                ca_fingerprint: "issuer".into(),
+            },
+            fingerprint: "leaf".into(),
+        };
+        let frame = Promotion {
+            sender: cleanup.node,
+            cleanup: &cleanup,
+            certificate: &certificate,
+        };
+        assert_eq!(serde_json::to_value(frame).unwrap(), value["promotion"]);
     }
 
     #[test]

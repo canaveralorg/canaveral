@@ -1532,6 +1532,41 @@ launcher gone. Successful live reattachment, EFI, host sleep,
 bridged networking, timing guarantees under load and independent-machine
 acceptance require other trials.
 
+### Protected renewal on an Apple host
+
+The [separate supervisor test](../src/apps/daemon/src/node_enrolment/vm_placement_tests/process/apple_tests.rs)
+uses an Apple silicon Mac, a development-signed helper and the same
+isolated Linux guest as the echo rehearsal. It needs no host sleep
+or guest network. The four launcher-loss modes do not include renewal.
+
+The test checks the base disk, kernel and rehearsal initrd against
+their SHA-256 pins before launch. The operator must keep the staged
+files private and unchanged for the whole run. The test controller
+delivers a fresh grant over mutual TLS. The supervisor must observe the
+same generation running and a second guest echo after the original
+deadline and before the renewed deadline. It then withholds ticks and
+requires the matching framework proof and a stopped observation within
+the renewed completion bound. The proof names the helper and generation.
+It carries no boot timestamp. The 25 ms polling interval and scheduling
+delay limit what the first observation can establish about stop time.
+
+Use the ignored test only on an approved host. Pass `CNV_APPLE_DRIVER_RENEWAL=1`,
+an absolute `CNV_APPLE_HELPER` path and a private `CNV_APPLE_ARTIFACTS`
+directory containing `base.raw`, `raw.sha256`, `kernel` and
+`rehearsal-initrd`. Set `CNV_APPLE_BASE_SHA256`, `CNV_APPLE_KERNEL_SHA256`
+and `CNV_APPLE_INITRD_SHA256` to the corresponding digests.
+
+```sh
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald -- \
+  --ignored --exact --nocapture --test-threads=1 \
+  node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_echoes_past_the_first_lease_after_renewal_then_confirms_apple_framework_stop
+```
+
+Keep the final test result with the `APPLE_RENEWAL` boot-clock line.
+The line precedes supervisor confirmation and cleanup. This exercise
+does not qualify an installed Mac host, multi-machine timings or a
+controller handover between machines.
+
 ### macOS restore guests
 
 Fetch the IPSW to an empty private evidence directory. The fetch command

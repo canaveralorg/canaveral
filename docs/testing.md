@@ -1004,6 +1004,9 @@ recovered epoch, returning incarnation and fresh mesh key. The regular
 node certificate decoder must refuse it. The store receives only the
 issuer and fingerprint, and c2 receives no certificate. This covers the
 test exchange. It grants no membership or runtime authority.
+Both crates check the [same two example frames](../src/core/cluster/store/src/recovery/guest_return_wire.json).
+The daemon serializes them, and the store decodes them into the domain
+types and checks the round trip. The store alone uses the persistence API.
 
 The opt-in `compete` stage requires two survivors of four and uses the two
 existing CLI-signed approvals, one naming each survivor. Two tasks in the

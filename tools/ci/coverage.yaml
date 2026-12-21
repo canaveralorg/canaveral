@@ -2297,6 +2297,7 @@ coverage:
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_never_replaces_a_missing_boot_clock_with_fixture_time
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_refuses_a_reboot_or_discontinuity_during_a_drain
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_requires_measured_mesh_and_execution_bounds_in_a_lab_bootstrap
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_guest_return_frames_match_the_shared_example
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_guest_clock_keeps_hundredths_and_refuses_missing_or_malformed_samples
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_return_companion_refuses_partial_or_oversized_frames_and_a_missing_confirmation
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_local_companion_binds_the_return_to_the_approved_voter_and_cleanup
@@ -2366,6 +2367,7 @@ coverage:
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_never_replaces_a_missing_boot_clock_with_fixture_time
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_refuses_a_reboot_or_discontinuity_during_a_drain
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_requires_measured_mesh_and_execution_bounds_in_a_lab_bootstrap
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_guest_return_frames_match_the_shared_example
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_guest_clock_keeps_hundredths_and_refuses_missing_or_malformed_samples
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_return_companion_refuses_partial_or_oversized_frames_and_a_missing_confirmation
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_local_companion_binds_the_return_to_the_approved_voter_and_cleanup
@@ -15442,6 +15444,8 @@ unhosted:
     reason: The installer that loads the block anchor at boot is specified, not built; the hosted fixture provisions pf itself
   - capability: macos-mesh-packet-filter-real-interfaces-and-third-party-filters
     reason: Real Wi-Fi or Ethernet egress, third-party VPNs, network extensions and MDM pf configuration need an approved real Mac
+  - capability: vm-apple-native-protected-renewal
+    reason: The separate_supervisor_echoes_past_the_first_lease_after_renewal_then_confirms_apple_framework_stop test needs a development-signed helper, pinned Linux media and an approved Apple silicon host
   - capability: vm-apple-native-boot-and-guest-relay
     reason: Requires an authorized physical Mac, an entitled helper, and pinned Linux boot inputs
   - capability: agent-workspace-own-mount

@@ -104,14 +104,26 @@ impl Guest for Apple {
             "raw.sha256 does not match CNV_APPLE_BASE_SHA256"
         );
         for (name, file) in [
+            ("CNV_APPLE_BASE_SHA256", "base.raw"),
             ("CNV_APPLE_KERNEL_SHA256", "kernel"),
             ("CNV_APPLE_INITRD_SHA256", "rehearsal-initrd"),
         ] {
-            let digest = ring::digest::digest(
-                &ring::digest::SHA256,
-                &fs::read(artifacts.join(file)).unwrap(),
+            let mut reader = fs::File::open(artifacts.join(file)).unwrap();
+            assert!(reader.metadata().unwrap().is_file());
+            let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+            let mut buffer = vec![0; 1024 * 1024];
+            loop {
+                let count = reader.read(&mut buffer).unwrap();
+                if count == 0 {
+                    break;
+                }
+                digest.update(&buffer[..count]);
+            }
+            assert_eq!(
+                digest.finish().as_ref(),
+                pinned_digest(name),
+                "{file} is not pinned"
             );
-            assert_eq!(digest.as_ref(), pinned_digest(name), "{file} is not pinned");
         }
         let backend = NativeBackend::new(helper).expect("configure the Apple helper");
         let driver = AppleDriver::new(root.to_path_buf(), installation, backend)
@@ -175,17 +187,12 @@ impl Guest for Apple {
             }
             thread::sleep(POLL_INTERVAL);
         };
-        eprintln!(
-            "Apple run {} ready at boot-clock {} ns (first due {} ns)",
-            run.generation, ready.0, first.due.0
-        );
         // A first echo, inside the first lease, proves the relay and the guest.
         exchange(&agent, BEFORE);
         // Renew late enough that the renewed lease outlasts the first by a
         // whole echo, and early enough that the exchange finishes before the
         // first lease ends.
-        let earliest =
-            (first.due.0 + AFTER_FIRST.as_nanos() as u64).saturating_sub(LEASE_DURATION_NS);
+        let earliest = first.sent.0 + AFTER_FIRST.as_nanos() as u64;
         loop {
             let now = self.now();
             assert!(
@@ -241,14 +248,10 @@ impl Guest for Apple {
             self.helper.get().unwrap(),
             "the helper changed across the renewal"
         );
-        eprintln!(
-            "Apple run {} echoed at boot-clock {} ns and reported Running at {} ns (first due {} ns, renewed due {} ns)",
-            run.generation, echoed.0, running.0, first.due.0, renewed.due.0
-        );
         let (proof, stopped) = self.framework_stop(driver, run, renewed);
         eprintln!(
-            "Apple run {} framework stop proof at boot-clock {} ns (renewed completion bound {} ns); Stopped observed at {} ns",
-            run.generation, proof.0, renewed.complete_by.0, stopped.0
+            "APPLE_RENEWAL first_due_ns={} renewed_due_ns={} echo_ns={} proof_seen_ns={} complete_by_ns={} stopped_seen_ns={}",
+            first.due.0, renewed.due.0, echoed.0, proof.0, renewed.complete_by.0, stopped.0
         );
         Some(NativeHalt {
             running_ns: running.0,
@@ -355,7 +358,8 @@ impl Apple {
     /// Wait for the helper's framework stop proof of `run`, from the armed
     /// deadline to its completion bound, validate it against the generation
     /// and the helper recorded before the renewal, and observe `Stopped`.
-    /// Returns the boot-clock times of the proof and the observation.
+    /// Both times are observations. The file carries no boot timestamp,
+    /// so a stop just before the deadline can fall between polls.
     fn framework_stop(
         &self,
         driver: &AppleDriver<NativeBackend>,
@@ -405,6 +409,10 @@ impl Apple {
             .observe(&run.instance)
             .expect("observe the stopped Apple instance");
         let stopped = self.now();
+        assert!(
+            stopped <= armed.complete_by,
+            "driver observed Stopped after the completion bound"
+        );
         assert_eq!(
             observation,
             Observation::new(VmState::Stopped, Some(run.generation))

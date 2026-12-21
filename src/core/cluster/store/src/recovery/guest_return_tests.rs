@@ -464,6 +464,26 @@ fn a_guest_requires_measured_mesh_and_execution_bounds_in_a_lab_bootstrap() {
 }
 
 #[test]
+fn the_guest_return_frames_match_the_shared_example() {
+    let value: serde_json::Value =
+        serde_json::from_str(include_str!("guest_return_wire.json")).unwrap();
+    let join: RejoinRequest = serde_json::from_value(value["join"].clone()).unwrap();
+    let promotion: Evidence = serde_json::from_value(value["promotion"].clone()).unwrap();
+    assert_eq!(join.epoch, Some(1));
+    assert_eq!(promotion.sender.node_id, join.node.node_id);
+    assert_eq!(promotion.sender.incarnation, join.node.incarnation + 1);
+    assert_eq!(promotion.cleanup.node, promotion.sender);
+    assert_eq!(promotion.cleanup.mesh_public_key, join.mesh_public_key);
+    assert_eq!(
+        promotion.cleanup.enrolment_public_key,
+        join.enrolment_public_key
+    );
+    assert_eq!(promotion.certificate.issuer.ca_fingerprint, "issuer");
+    assert_eq!(serde_json::to_value(join).unwrap(), value["join"]);
+    assert_eq!(serde_json::to_value(promotion).unwrap(), value["promotion"]);
+}
+
+#[test]
 fn the_guest_clock_keeps_hundredths_and_refuses_missing_or_malformed_samples() {
     assert_eq!(uptime_ns("678.02 1983.32\n"), Some(678_020_000_000));
     assert_eq!(uptime_ns("0.90"), Some(900_000_000));
