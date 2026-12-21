@@ -1,0 +1,299 @@
+//! Private, single-replica directory attachment exercise. This is a local
+//! runtime owner with synthetic identities, no cluster placement or failover.
+//! Only tools/lab/directory-replica.sh prepares the required guest layout.
+
+#[cfg(not(all(target_os = "linux", feature = "native-fixture")))]
+fn main() {
+    eprintln!("requires Linux and the native-fixture feature");
+    std::process::exit(2);
+}
+
+#[cfg(all(target_os = "linux", feature = "native-fixture"))]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    pilot::run()
+}
+
+#[cfg(all(target_os = "linux", feature = "native-fixture"))]
+mod pilot {
+    use canaveral_container::{registry::*, *};
+    use std::{
+        collections::BTreeMap, fs, io::Write, num::NonZeroU64, os::unix::fs::MetadataExt,
+        path::Path, sync::Arc, thread, time::Duration,
+    };
+    use uuid::Uuid;
+
+    const ROOT: &str = "/srv/cvl-pilot";
+    const TOOLS: &str = "/opt/canaveral-container-runtime";
+    const LIMITS: Limits = Limits {
+        cpu_millis: 1800,
+        memory_bytes: 2560 << 20,
+        processes: 384,
+    };
+    type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+    struct Anonymous;
+    impl RegistryCredentials for Anonymous {
+        fn bearer_login(
+            &self,
+            _: RegistryProject,
+            _: &str,
+            _: &str,
+            _: &reqwest::Url,
+        ) -> std::result::Result<Option<RegistryLogin>, PullError> {
+            Ok(None)
+        }
+    }
+
+    fn fetch(project: RegistryProject, image: &ImageDigest) -> Result<PulledImage> {
+        let reference = RegistryReference::parse(image.as_str())?;
+        let client = RegistryClient::new(
+            project,
+            Arc::new(Anonymous),
+            Path::new(ROOT).join("staging"),
+            PullLimits {
+                timeout: Duration::from_secs(300),
+                concurrent: 1,
+                ..Default::default()
+            },
+        )?;
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let pin = executor.block_on(client.resolve(&reference))?;
+        // Require the native leaf digest, not a mutable tag or an index.
+        if &pin.image_digest()? != image {
+            return Err("select the Linux guest's platform manifest".into());
+        }
+        Ok(executor.block_on(client.pull(&pin))?)
+    }
+
+    fn open(project: RegistryProject, floors: &AuthorityFloors) -> Result<(Runtime, OutputReader)> {
+        let base = Path::new(TOOLS);
+        let receipt = fs::read_to_string(base.join("binaries.sha256"))?;
+        let tool = |name: &str| -> Result<VerifiedTool> {
+            let rel = format!("bin/{name}");
+            let digest = receipt
+                .lines()
+                .filter_map(|line| line.split_once("  "))
+                .find_map(|(digest, file)| (file == rel).then_some(digest))
+                .ok_or("runtime pin missing")?;
+            Ok(VerifiedTool::new(base.join(rel), digest.into())?)
+        };
+        let root = Path::new(ROOT);
+        let config = ContainerdConfig {
+            organisation: project.organisation,
+            supervisor_key: None,
+            cgroups: CgroupBudget {
+                parent: "/sys/fs/cgroup/canaveral-pilot".into(),
+                limits: LIMITS,
+            },
+            image_disk: ImageDiskBudget {
+                root: root.join("images"),
+                max_cache_bytes: 8 << 30,
+                max_image_bytes: 2 << 30,
+            },
+            socket: root.join("run/containerd.sock"),
+            version: fs::read_to_string(base.join("version"))?.trim().to_owned(),
+            ctr: tool("ctr")?,
+            shim: tool("containerd-shim-runc-v2")?,
+            runc: tool("runc")?,
+        };
+        Ok(Runtime::open_with_output(
+            &root.join("journal"),
+            config,
+            floors,
+            |_| {
+                eprintln!("pilot member output unavailable");
+            },
+        )?)
+    }
+
+    // Only the guest operator chooses backing stores. Require each to be
+    // an actual mount. An empty directory exposed by an unmount is invalid.
+    fn attach(
+        rt: &mut Runtime,
+        project: RegistryProject,
+        execution: Execution,
+        member: &MemberName,
+    ) -> Result<Vec<VolumeMount>> {
+        let info = fs::read_to_string("/proc/self/mountinfo")?;
+        let mut volumes = Vec::new();
+        for (name, read_only) in [("config", false), ("cache", false), ("media", true)] {
+            let path = format!("{ROOT}/{name}");
+            let mut rows = info.lines().filter_map(|row| {
+                let mut fields = row.split_ascii_whitespace();
+                (fields.nth(4)? == path).then(|| fields.next()).flatten()
+            });
+            let options = rows.next().ok_or("missing directory mount")?;
+            if rows.next().is_some()
+                || ![
+                    "nosuid",
+                    "nodev",
+                    "noexec",
+                    if read_only { "ro" } else { "rw" },
+                ]
+                .iter()
+                .all(|required| options.split(',').any(|value| &value == required))
+            {
+                return Err("unexpected backing mount".into());
+            }
+            volumes.push(rt.bind_directory(
+                project,
+                execution,
+                member,
+                &format!("/{name}"),
+                Path::new(&path),
+                read_only,
+            )?);
+        }
+        Ok(volumes)
+    }
+
+    fn applied(outcome: Outcome, effect: Effect) -> Result<()> {
+        if outcome != Outcome::Applied(effect) {
+            return Err(format!("pilot {effect:?} returned {outcome:?}").into());
+        }
+        println!("pilot {effect:?} applied");
+        Ok(())
+    }
+
+    fn check_guest() -> Result<()> {
+        let marker = fs::symlink_metadata("/etc/canaveral-lab-guest")?;
+        let root = fs::symlink_metadata(ROOT)?;
+        if !rustix::process::geteuid().is_root()
+            || !matches!(
+                fs::read_to_string("/etc/hostname")?.trim(),
+                "lima-cvl-lab-jf" | "lima-cvl-lab-vol-c"
+            )
+            || !marker.is_file()
+            || marker.uid() != 0
+            || marker.gid() != 0
+            || marker.mode() & 0o7777 != 0o600
+            || marker.len() != 0
+            || !root.is_dir()
+            || root.uid() != 0
+            || root.mode() & 0o7777 != 0o700
+            || fs::canonicalize(ROOT)? != Path::new(ROOT)
+        {
+            return Err("disposable Linux guest required".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn run() -> Result<()> {
+        check_guest()?;
+        let args: Vec<_> = std::env::args().skip(1).collect();
+        let [action, generation, reference] = args.as_slice() else {
+            return Err("expected serve GENERATION IMAGE".into());
+        };
+        let generation: NonZeroU64 = generation.parse()?;
+        if action != "serve" || generation.get() > 999_999_999 {
+            return Err("invalid pilot run".into());
+        }
+        let image = ImageDigest::try_from(reference.to_owned())?;
+        let id = |n| Id::try_from(Uuid::from_u128(n)).unwrap();
+        let project = RegistryProject {
+            organisation: id(1),
+            project: id(2),
+        };
+        let execution = Execution {
+            organisation: project.organisation,
+            workload: id(3),
+            generation,
+            slot: 0,
+            node_incarnation: NonZeroU64::MIN,
+            permit: id(10 + u128::from(generation.get())),
+        };
+        let request = |step| Request {
+            operation: NonZeroU64::new(generation.get() * 10 + step).unwrap(),
+            execution,
+        };
+        let member = MemberName::try_from("server".to_owned())?;
+        let floors =
+            AuthorityFloors::new(None, BTreeMap::new(), Default::default(), BTreeMap::new());
+        let run = Path::new(ROOT).join("run");
+        let closed = run.join(format!("closed-{generation}"));
+        let running = run.join("running");
+        let stop = run.join("stop");
+        if closed.try_exists()? || running.try_exists()? || stop.try_exists()? {
+            return Err("previous run or stop marker present".into());
+        }
+        let (mut runtime, _) = open(project, &floors)?;
+        let volumes = attach(&mut runtime, project, execution, &member)?;
+        let pulled = fetch(project, &image)?;
+        let process = pulled
+            .process_for_mounts(&volumes)
+            .map_err(|why| why.field())?;
+        let command = process
+            .command()
+            .ok_or("image requires an explicit command")?;
+        let mut environment = process.environment;
+        environment.insert("HOME".into(), "/config".into());
+        let spec = ReplicaSpec {
+            containers: vec![ContainerSpec {
+                name: member.clone(),
+                image,
+                command,
+                environment,
+                limits: LIMITS,
+                ports: vec![Port {
+                    number: 8096,
+                    protocol: Protocol::Tcp,
+                }],
+                volumes: volumes.clone(),
+                secrets: Vec::new(),
+            }],
+        };
+        applied(
+            runtime.create_with_registry_images(
+                project,
+                request(1),
+                spec,
+                vec![pulled],
+                &floors,
+            )?,
+            Effect::Create,
+        )?;
+        drop(runtime);
+        // Re-establish ownership from disk before any task can run.
+        let (mut runtime, output) = open(project, &floors)?;
+        if attach(&mut runtime, project, execution, &member)? != volumes {
+            return Err("directory identity changed on reopen".into());
+        }
+        println!("pilot bindings verified after reopen");
+        let result = (|| -> Result<()> {
+            applied(runtime.start(request(2), &floors)?, Effect::Start)?;
+            let mut announced = false;
+            while !stop.try_exists()? {
+                let state = runtime.observe_current(execution, &floors)?;
+                if state.held || state.replica != Lifecycle::Running || !state.foreign.is_empty() {
+                    return Err(format!("pilot inventory: {:?}", state.replica).into());
+                }
+                if !announced {
+                    writeln!(fs::File::create_new(&running)?, "{generation}")?;
+                    announced = true;
+                }
+                thread::sleep(Duration::from_secs(2));
+            }
+            Ok(())
+        })();
+        // Keep captured text out of the system journal and lab evidence.
+        if result.is_err() {
+            if let Ok(mut file) = fs::File::create_new(run.join(format!("failure-{generation}"))) {
+                for tail in output.snapshot(execution) {
+                    let _ = writeln!(file, "{}\n{}", tail.stdout.text, tail.stderr.text);
+                }
+            }
+        }
+        applied(runtime.stop(request(3), &floors)?, Effect::Stop)?;
+        applied(runtime.destroy(request(4), &floors)?, Effect::Destroy)?;
+        if running.try_exists()? {
+            fs::remove_file(running)?;
+        }
+        if stop.is_dir() {
+            fs::remove_dir(stop)?;
+        }
+        fs::File::create_new(closed)?;
+        result
+    }
+}
