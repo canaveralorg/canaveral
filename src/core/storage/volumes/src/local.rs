@@ -120,6 +120,26 @@ impl CopyFloor {
         }
     }
 
+    /// The floor of a live copy, rebuilt from committed state: the copy's
+    /// fixed engine generation and the epoch the engine last confirmed for
+    /// it. Typed identifiers and non-zero counters are the only checks the
+    /// caller owes; the engine still compares the floor with its root and
+    /// refuses a root that is older.
+    ///
+    /// A rebuilt floor is never deleted. A deleted volume is committed
+    /// separately and passed to [`Floors::committed`] as a retired volume,
+    /// which bars every copy of it whatever its generation. The engine's own
+    /// outcomes remain the only source of a deleted copy floor.
+    pub fn live(volume: VolumeId, copy: CopyId, generation: NonZeroU64, epoch: NonZeroU64) -> Self {
+        Self {
+            volume,
+            copy,
+            generation,
+            epoch,
+            deleted: false,
+        }
+    }
+
     fn key(self) -> (VolumeId, CopyId) {
         (self.volume, self.copy)
     }
@@ -686,7 +706,24 @@ impl LocalVolumes {
         }
         let id = request.identity;
         let Some(slot) = journal.slot(id) else {
-            return Ok(Outcome::Refused(Refusal::Missing));
+            // A name the engine would create for this copy that it did not
+            // create is unowned, not absent: provision refuses it the same
+            // way, so reporting it missing would invite the same refusal.
+            let prefix = id.prefix();
+            let name = self
+                .root
+                .scan(self.limits.directory_entries())?
+                .into_iter()
+                .find(|name| name.starts_with(prefix.as_bytes()));
+            return Ok(match name {
+                Some(name) => Outcome::Observed(Observation {
+                    identity: None,
+                    state: VolumeState::Unowned,
+                    usage: None,
+                    unowned_name: Some(name),
+                }),
+                None => Outcome::Refused(Refusal::Missing),
+            });
         };
         let entry = journal.entries[slot];
         if !entry.accepts(id) {

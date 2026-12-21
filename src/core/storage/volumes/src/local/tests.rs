@@ -940,6 +940,123 @@ fn committed_floors_refuse_a_consistent_restore() {
     ));
 }
 
+/// The live floor a caller rebuilds from committed identifiers and counters.
+fn live(generation: u64, epoch: u64) -> CopyFloor {
+    CopyFloor::live(
+        id(1).volume,
+        id(1).copy,
+        sequence(generation),
+        sequence(epoch),
+    )
+}
+
+#[test]
+fn a_rebuilt_live_floor_equals_the_floor_the_engine_issued() {
+    let (_dir, engine) = fixture();
+    let provisioned = issued(&provision(&engine));
+    let grown = issued(&engine.grow(req(2, 5), 16 * BLOCK, NO).unwrap());
+    let reply = engine.attach(req(3, 2), SEALED, NO).unwrap();
+    let attached = issued(&reply.outcome);
+    let mut holder = reply.attachment.unwrap();
+    let detached = issued(&detach(&engine, req(4, 2), &mut holder));
+    for floor in [provisioned, grown, attached, detached] {
+        let rebuilt = CopyFloor::live(
+            floor.volume(),
+            floor.copy(),
+            floor.generation(),
+            floor.epoch(),
+        );
+        assert_eq!(rebuilt, floor);
+        assert!(!rebuilt.deleted());
+        // The committed form is the serialized form of the engine's floor.
+        assert_eq!(
+            serde_json::to_value(rebuilt).unwrap(),
+            serde_json::to_value(floor).unwrap()
+        );
+    }
+    // The grow's request epoch was above the copy's own; its floor was not.
+    assert_eq!(live(1, 1), grown);
+    assert_eq!(live(1, 2), detached);
+    // A rebuilt floor is never the deleted floor of a deleted copy.
+    let removed = issued(&engine.delete(req(5, 2), NO).unwrap());
+    assert!(removed.deleted());
+    assert_ne!(live(1, 2), removed);
+    assert_eq!(live(1, 2).key(), removed.key());
+}
+
+#[test]
+fn rebuilt_live_floors_keep_the_generation_and_deletion_ranking() {
+    let key = live(1, 1).key();
+    let only = |floors: Floors| *floors.copies.get(&key).unwrap();
+    // A higher generation wins whatever epochs the lower one carries, in
+    // either order of arrival.
+    assert_eq!(
+        only(Floors::committed([live(2, 1), live(1, 9)], [])),
+        live(2, 1)
+    );
+    assert_eq!(
+        only(Floors::committed([live(1, 9), live(2, 1)], [])),
+        live(2, 1)
+    );
+    // Within one generation the higher epoch wins.
+    assert_eq!(
+        only(Floors::committed([live(1, 3), live(1, 2)], [])),
+        live(1, 3)
+    );
+    // A live floor never lifts the deleted floor the engine issued.
+    for floors in [
+        Floors::committed([fl(1, 1, true), live(1, 9)], []),
+        Floors::committed([live(1, 9), fl(1, 1, true)], []),
+    ] {
+        assert_eq!(only(floors), fl(1, 1, true));
+    }
+    // It does not stand in for a retired volume either: that is committed
+    // apart, and bars every copy of the volume whatever floors exist.
+    let retired = Floors::committed([live(1, 1)], [id(1).volume]);
+    assert!(retired.copies.contains_key(&key));
+    assert!(!retired.admits(id(1)));
+    assert!(Floors::committed([live(1, 1)], []).admits(id(1)));
+}
+
+#[test]
+fn rebuilt_live_floors_refuse_a_root_that_is_behind() {
+    let (_dir, engine) = fixture();
+    let provisioned = issued(&provision(&engine));
+    let rebuilt = |floors: &[CopyFloor], retired: &[VolumeId]| {
+        LocalVolumes::open(
+            &engine.root.path,
+            LIMITS,
+            &Floors::committed(floors.iter().copied(), retired.iter().copied()),
+        )
+        .map(drop)
+    };
+    assert_eq!(live(1, 1), provisioned);
+    assert!(rebuilt(&[live(1, 1)], &[]).is_ok());
+    // The root has not seen this epoch or generation: it is behind.
+    assert!(matches!(
+        rebuilt(&[live(1, 2)], &[]),
+        Err(Error::JournalBehind)
+    ));
+    assert!(matches!(
+        rebuilt(&[live(2, 1)], &[]),
+        Err(Error::JournalBehind)
+    ));
+    // A live copy of a volume whose deletion committed is behind as well.
+    assert!(matches!(
+        rebuilt(&[live(1, 1)], &[id(1).volume]),
+        Err(Error::JournalBehind)
+    ));
+    // A copy the root has never held is behind. A fresh root is.
+    let (_fresh, root) = private_root();
+    assert!(matches!(
+        LocalVolumes::open(&root, LIMITS, &Floors::committed([live(1, 1)], [])),
+        Err(Error::JournalBehind)
+    ));
+    // The deletion's own floor lets the root open once the copy is deleted.
+    let removed = issued(&engine.delete(req(2, 1), NO).unwrap());
+    assert!(rebuilt(&[removed], &[id(1).volume]).is_ok());
+}
+
 #[test]
 fn confinement_is_recorded_and_never_exposes_the_path() {
     let (_dir, engine) = fixture();
@@ -1219,6 +1336,63 @@ fn unowned_and_missing_are_distinct_and_never_adopted() {
         engine.delete(req(4, 1), NO).unwrap(),
         Outcome::Refused(Refusal::Missing)
     );
+}
+
+#[test]
+fn observing_a_copy_whose_name_is_taken_reports_it_unowned() {
+    let (_dir, engine) = fixture();
+    assert_eq!(
+        engine.observe(req(1, 1), NO).unwrap(),
+        Outcome::Refused(Refusal::Missing)
+    );
+    let taken = path(&engine);
+    std::fs::write(&taken, b"unowned").unwrap();
+    // Provision refuses the name as unowned, so a caller that is told the
+    // copy is missing would only provision again and be refused again.
+    assert_eq!(
+        engine.provision(req(1, 1), 8 * BLOCK, NO).unwrap(),
+        Outcome::Refused(Refusal::Ownership)
+    );
+    let unowned = Outcome::Observed(Observation {
+        identity: None,
+        state: VolumeState::Unowned,
+        usage: None,
+        unowned_name: Some(id(1).name().into_bytes()),
+    });
+    assert_eq!(engine.observe(req(2, 1), NO).unwrap(), unowned);
+    // Observing writes nothing and never adopts the entry.
+    assert_eq!(engine.observe(req(2, 1), NO).unwrap(), unowned);
+    assert_eq!(std::fs::read(&taken).unwrap(), b"unowned");
+    // The entry belongs to one copy: another copy of the volume is absent.
+    let other = Identity {
+        copy: CopyId::try_from(Uuid::from_u128(3)).unwrap(),
+        ..id(1)
+    };
+    let neighbour = Request {
+        operation: sequence(3),
+        identity: other,
+    };
+    assert_eq!(
+        engine.observe(neighbour, NO).unwrap(),
+        Outcome::Refused(Refusal::Missing)
+    );
+    // Once the name is free the copy is absent again, then provisioned.
+    std::fs::remove_file(&taken).unwrap();
+    assert_eq!(
+        engine.observe(req(2, 1), NO).unwrap(),
+        Outcome::Refused(Refusal::Missing)
+    );
+    assert!(matches!(
+        engine.provision(req(4, 1), 8 * BLOCK, NO).unwrap(),
+        Outcome::Provisioned(..)
+    ));
+    assert!(matches!(
+        engine.observe(req(2, 1), NO).unwrap(),
+        Outcome::Observed(Observation {
+            state: VolumeState::Ready,
+            ..
+        })
+    ));
 }
 
 #[test]
