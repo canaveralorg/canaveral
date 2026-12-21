@@ -144,6 +144,23 @@ trait Guest {
         before: Deadline,
         observe: impl Fn() -> Observation,
     ) -> Option<u64>;
+    /// Called once the renewal has reached the driver, so that a simulated
+    /// clock can move on before the supervisor's second challenge: a real
+    /// clock needs nothing. See [`election`].
+    fn before_second_request(&self, _: &Self::Backend) {}
+    /// As [`Guest::after_disconnect`], once the supervisor's second challenge
+    /// has drawn no grant: the armed deadline is still `renewed`, and
+    /// `first` is the lease the run must outlive.
+    fn after_succession(
+        &self,
+        driver: &Self::Backend,
+        run: &RunRef,
+        first: Deadline,
+        renewed: Deadline,
+        observe: impl Fn() -> Observation,
+    ) -> Option<NativeHalt> {
+        self.after_disconnect(driver, run, first, renewed, observe)
+    }
     /// Return only once the driver's own watchdog has halted the run at
     /// `armed`, the deadline it carries. `running` is `live_beyond`'s answer.
     fn halt_at(
@@ -208,6 +225,25 @@ impl Guest for Portable {
         );
         driver.advance(Duration::from_nanos(1));
         None
+    }
+
+    fn before_second_request(&self, driver: &MemoryDriver) {
+        // The next challenge must be stamped later than the granted one.
+        driver.advance(Duration::from_millis(1));
+    }
+
+    fn after_succession(
+        &self,
+        driver: &MemoryDriver,
+        run: &RunRef,
+        first: Deadline,
+        renewed: Deadline,
+        observe: impl Fn() -> Observation,
+    ) -> Option<NativeHalt> {
+        // Past the first lease, completion included, and still running; then
+        // halted exactly at the once-renewed deadline.
+        let running = self.live_beyond(driver, run, first, renewed, &observe);
+        self.halt_at(driver, run, renewed, running, observe)
     }
 
     fn after_extension(
@@ -650,13 +686,29 @@ fn run_guest<G: Guest>(
             assert_eq!(inventory.armed().unwrap().deadline, renewed);
             assert_eq!(inventory.armed().unwrap().request, Some(request.request));
 
-            let eof = rt.block_on(async {
-                tokio::time::timeout(DEADLINE, channel.read(&mut [0]))
-                    .await
-                    .unwrap()
-                    .unwrap()
-            });
-            assert_eq!(eof, 0, "renewal transport still open");
+            if let Some(successor) = successor {
+                // The supervisor's own second challenge. Control deposes the
+                // successor too, so nothing may renew or replace the deadline.
+                guest.before_second_request(&driver);
+                let second = binding.renewal_client().record_request(None).unwrap();
+                successor.assert_next(request, second);
+                rt.block_on(send(channel, &second));
+                rt.block_on(election::no_later_grant(channel));
+                let inventory = binding.report().inventory;
+                assert_eq!(inventory.generation(), Some(run.generation));
+                assert_eq!(inventory.state(), VmState::Running);
+                assert_eq!(inventory.armed().unwrap().deadline, renewed);
+                assert_eq!(inventory.armed().unwrap().request, Some(request.request));
+            } else {
+                let eof = rt.block_on(async {
+                    tokio::time::timeout(DEADLINE, channel.read(&mut [0]))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                });
+                assert_eq!(eof, 0, "renewal transport still open");
+            }
+
             eprintln!(
                 "run {} first due {} ns, renewed request {} ns, renewed due {} ns",
                 run.generation, first.due.0, renewed.sent.0, renewed.due.0
@@ -664,9 +716,12 @@ fn run_guest<G: Guest>(
 
             // Withhold all supervisor ticks. Require the independent driver
             // timer to halt the exact generation before asking for a report.
-            let halt = guest.after_disconnect(&driver, &run, first, renewed, || {
-                host.observe_fixture(&*driver, work).unwrap()
-            });
+            let observe = || host.observe_fixture(&*driver, work).unwrap();
+            let halt = if G::SUCCESSION {
+                guest.after_succession(&driver, &run, first, renewed, observe)
+            } else {
+                guest.after_disconnect(&driver, &run, first, renewed, observe)
+            };
             assert_eq!(
                 driver.observe(&run.instance).unwrap(),
                 Observation::new(VmState::Stopped, Some(run.generation))

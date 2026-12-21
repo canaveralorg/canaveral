@@ -14,10 +14,16 @@
 //! committed in the new term and applied by all four voters. The host is told
 //! the issuer and term to expect, checks them in the grant it accepts, and
 //! then keeps its tick withheld until the renewed deadline halts the guest.
-//! The stop is reported to the current leader.
 //!
-//! Where a second cut would depose the successor as well, it would need a
-//! second challenge from the supervisor. This test cuts once.
+//! Once that renewal has reached the driver, the supervisor sends a second
+//! challenge of its own. Control heals the first cut, cuts the successor off
+//! in both directions and waits for another election. The deposed successor
+//! refuses the heartbeat and signs nothing. Control records the refusal,
+//! sends no grant and closes its half of the transport. The
+//! supervisor sees no later grant. The deadline of the first renewal stays
+//! armed unchanged, the same generation runs past the first lease, and the
+//! driver halts it at the once-renewed deadline. The stop is reported to the
+//! current leader after the second cut is healed.
 //!
 //! The Apple driver adds nothing here but [`Elected`]: the same real guest, the
 //! protected deadline checks of `apple_tests.rs` and the boot clock, never a
@@ -38,6 +44,28 @@ impl Succession {
         assert_eq!(grant.renewal.leader, self.issuer);
         assert_eq!(grant.renewal.term, self.term, "wrong term of the renewal");
     }
+
+    /// The supervisor's second challenge, after the grant of this succession:
+    /// the same execution and origin, a later request, and the term of that
+    /// grant as its floor.
+    pub(super) fn assert_next(self, granted: Heartbeat, next: Heartbeat) {
+        assert_eq!(next.execution, granted.execution);
+        assert_eq!(next.request.origin, granted.request.origin);
+        assert_eq!(next.policy, granted.policy);
+        assert!(next.request.challenge > granted.request.challenge);
+        assert!(next.request.sent > granted.request.sent);
+        assert_eq!(next.term_floor, self.term, "the floor is the granted term");
+    }
+}
+
+/// The supervisor's side of the second challenge: Control answers nothing and
+/// closes its half of the transport, so no grant ever follows.
+pub(super) async fn no_later_grant(channel: &mut UnixStream) {
+    let read = tokio::time::timeout(SETUP + DEADLINE, channel.read(&mut [0]))
+        .await
+        .expect("Control neither refused nor closed after the second challenge")
+        .unwrap();
+    assert_eq!(read, 0, "a later grant followed the second challenge");
 }
 
 /// The host's side of the exchange: the expected issuer and term, which must
@@ -98,18 +126,26 @@ impl<G: Guest> Guest for Elected<G> {
         let halt = self
             .0
             .after_disconnect(driver, run, first, renewed, observe);
-        if let Some(halt) = &halt {
-            eprintln!(
-                "APPLE_ELECTION phase=halt generation={} first_due_ns={} renewed_due_ns={} complete_by_ns={} running_ns={} proof_seen_ns={} stopped_seen_ns={}",
-                run.generation,
-                first.due.0,
-                renewed.due.0,
-                renewed.complete_by.0,
-                halt.running_ns,
-                halt.halt_record_ns,
-                halt.stopped_ns
-            );
-        }
+        report_halt(run, first, renewed, &halt);
+        halt
+    }
+
+    fn before_second_request(&self, driver: &Self::Backend) {
+        self.0.before_second_request(driver);
+    }
+
+    fn after_succession(
+        &self,
+        driver: &Self::Backend,
+        run: &RunRef,
+        first: Deadline,
+        renewed: Deadline,
+        observe: impl Fn() -> Observation,
+    ) -> Option<NativeHalt> {
+        let halt = self
+            .0
+            .after_succession(driver, run, first, renewed, observe);
+        report_halt(run, first, renewed, &halt);
         halt
     }
 
@@ -145,6 +181,21 @@ impl<G: Guest> Guest for Elected<G> {
         observe: impl Fn() -> Observation,
     ) -> Option<NativeHalt> {
         self.0.halt_at(driver, run, armed, running, observe)
+    }
+}
+
+fn report_halt(run: &RunRef, first: Deadline, renewed: Deadline, halt: &Option<NativeHalt>) {
+    if let Some(halt) = halt {
+        eprintln!(
+            "APPLE_ELECTION phase=halt generation={} first_due_ns={} renewed_due_ns={} complete_by_ns={} running_ns={} proof_seen_ns={} stopped_seen_ns={}",
+            run.generation,
+            first.due.0,
+            renewed.due.0,
+            renewed.complete_by.0,
+            halt.running_ns,
+            halt.halt_record_ns,
+            halt.stopped_ns
+        );
     }
 }
 
@@ -302,11 +353,70 @@ pub(super) async fn control(stream: &mut UnixStream, native: bool) {
     )
     .await;
     send(stream, &reply).await;
+    note("delivered", format!("new_voter={new}"));
+    assert_eq!(
+        unassign(&stores[new], voters[new].subject.actor(), subject, work).await,
+        Applied::Rejected(ErrorCode::PermanentBusy)
+    );
+
+    // The supervisor's second challenge, sent once the renewal has reached its
+    // driver. Cut the successor off in both directions: it still believes it
+    // leads, refuses the heartbeat and signs nothing. Control sends no reply.
+    let renewed_through = grant.renewal;
+    note(
+        "second_cut",
+        format!("old_voter={new} old_term={}", elected.term),
+    );
+    let (third, second) = partition
+        .refuse_with(Cut::WhileRunning, request, admitted, work, async || {
+            let second: Heartbeat =
+                tokio::time::timeout(SETUP + DEADLINE, read_frame(stream, REQUEST_LIMIT))
+                    .await
+                    .expect("the supervisor sent no second heartbeat")
+                    .unwrap();
+            note(
+                "second_request",
+                format!(
+                    "sent_ns={} term_floor={}",
+                    second.request.sent.0, second.term_floor
+                ),
+            );
+            second
+        })
+        .await;
+    assert_eq!(second.execution, claim.heartbeat.execution);
+    assert_eq!(second.term_floor, elected.term);
+    let reelected = stores[third].leader_command_authority().await.unwrap();
+    assert!(reelected.term > elected.term);
+    assert_eq!(reelected.membership, authority.membership);
+    assert_ne!(third, new);
+    note(
+        "second_refused",
+        format!(
+            "old_voter={new} old_term={} new_voter={third} new_term={}",
+            elected.term, reelected.term
+        ),
+    );
     // The parent can read the halt report but can no longer send grants.
     stream.shutdown().await.unwrap();
-    note("delivered", format!("new_voter={new}"));
-    let successor = &stores[new];
-    let controller = voters[new].subject.actor();
+    note("closed", format!("new_voter={third}"));
+
+    // Heal the second cut. Nothing renewed: every voter, the deposed successor
+    // included, still has the grant of the first cut as its newest renewal.
+    partition.split(&[]);
+    partition.old = third;
+    partition.endpoint = addresses[third];
+    partition.lane = &lanes[third];
+    partition.authority = reelected;
+    partition.wait_for_replicas().await;
+    for replica in &stores {
+        let cutoff = replica.renewal_cutoff().await.unwrap().unwrap();
+        assert_eq!(cutoff.through.leader, renewed_through.leader);
+        assert_eq!(cutoff.through.term, renewed_through.term);
+        assert_eq!(cutoff.through.index, renewed_through.index);
+    }
+    let successor = &stores[third];
+    let controller = voters[third].subject.actor();
     assert_eq!(
         unassign(successor, controller, subject, work).await,
         Applied::Rejected(ErrorCode::PermanentBusy)
@@ -318,7 +428,7 @@ pub(super) async fn control(stream: &mut UnixStream, native: bool) {
             .await
             .expect("missing halt report after lease and cleanup window")
             .unwrap();
-    note("stopped", format!("new_voter={new}"));
+    note("stopped", format!("new_voter={third}"));
     assert_eq!(report.work, work);
     assert_eq!(report.execution, renewal::execution(request));
     assert_eq!(
@@ -336,7 +446,7 @@ pub(super) async fn control(stream: &mut UnixStream, native: bool) {
     );
 
     // The current leader takes the report and releases the reservation.
-    source.state = MemberState::vm_lab(addresses[new], issued.clone(), &checkpoint);
+    source.state = MemberState::vm_lab(addresses[third], issued.clone(), &checkpoint);
     source.report(&report).await.unwrap();
     partition.wait_for_replicas().await;
     for replica in &stores {
