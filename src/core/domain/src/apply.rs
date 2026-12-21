@@ -9,7 +9,7 @@ use uuid::Uuid;
 pub(crate) mod compose;
 pub(crate) mod compute;
 mod container;
-mod database;
+use storage::database;
 mod endpoint_projection;
 mod environment;
 pub(crate) mod execution;

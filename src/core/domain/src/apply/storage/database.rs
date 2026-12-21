@@ -8,7 +8,7 @@ fn scope(object: Object) -> Decision<ProjectScope> {
     }
 }
 
-pub(super) fn access(object: Object, route: HttpRoute, create: bool) -> Decision<Access> {
+pub(in crate::apply) fn access(object: Object, route: HttpRoute, create: bool) -> Decision<Access> {
     let project = scope(object)?;
     Ok(Access {
         action: route.action(),
@@ -22,7 +22,7 @@ pub(super) fn access(object: Object, route: HttpRoute, create: bool) -> Decision
     })
 }
 
-pub(super) fn prepare(reader: &impl Reader, command: &CommandV2) -> Decision<Plan> {
+pub(in crate::apply) fn prepare(reader: &impl Reader, command: &CommandV2) -> Decision<Plan> {
     match &command.mutation {
         Mutation::CreateDatabase { object, spec } => create(reader, *object, spec),
         Mutation::BindDatabase { object, service_id } => {
@@ -126,14 +126,14 @@ fn bind(
     Ok(plan)
 }
 
-pub(super) fn require_unbound(reader: &impl Reader, service: Object) -> Decision<()> {
+pub(in crate::apply) fn require_unbound(reader: &impl Reader, service: Object) -> Decision<()> {
     if bindings(reader, service)? != 0 {
         return Err(ErrorCode::ParentNotEmpty.into());
     }
     Ok(())
 }
 
-pub(super) fn project_has_databases(
+pub(in crate::apply) fn project_has_databases(
     reader: &impl Reader,
     project: ProjectScope,
 ) -> StorageResult<bool> {
