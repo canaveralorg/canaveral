@@ -71,6 +71,7 @@ flowchart LR
   canaverald --> canaveral_supervisor
   canaverald --> canaveral_domain
   canaverald --> canaveral_network
+  canaverald --> canaveral_volume
   canaveral_install --> canaveral_store
   canaveral_domain_access --> canaveral_capability
   canaveral_domain_access --> canaveral_domain_identity
@@ -117,7 +118,7 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | `canaveral-cli` | `src/apps/cli/` | root | `canaveral-domain (dev)`, `canaveral-sdk` |  |
 | `canaveral-console` | `src/apps/console/` | `src/apps/console/` | `canaveral-sdk` |  |
-| `canaverald` | `src/apps/daemon/` | root | `canaveral-install`, `canaveral-domain-access`, `canaveral-capability`, `canaveral-api`, `canaveral-mesh`, `canaveral-store`, `canaveral-container`, `canaveral-vm`, `canaveral-agent-protocol`, `canaveral-supervisor`, `canaveral-domain`, `canaveral-network` |  |
+| `canaverald` | `src/apps/daemon/` | root | `canaveral-install`, `canaveral-domain-access`, `canaveral-capability`, `canaveral-api`, `canaveral-mesh`, `canaveral-store`, `canaveral-container`, `canaveral-vm`, `canaveral-agent-protocol`, `canaveral-supervisor`, `canaveral-domain`, `canaveral-network`, `canaveral-volume` |  |
 | `canaveral-install` | `src/apps/daemon/install/` | root | `canaveral-store` | `canaverald` |
 | `canaveral-domain-access` | `src/core/access/` | root | `canaveral-capability`, `canaveral-domain-identity`, `canaveral-domain-cluster`, `canaveral-agent-protocol`, `canaveral-domain-environment`, `canaveral-domain-foundation` | `canaverald` |
 | `canaveral-capability` | `src/core/access/capabilities/` | root |  | `canaverald`, `canaveral-domain-access`, `canaveral-agent`, `canaveral-agent-protocol` |
@@ -145,7 +146,7 @@ flowchart LR
 | `canaveral-domain-network` | `src/core/networking/domain/` | root | `canaveral-domain-foundation` | `canaveral-domain` |
 | `canaveral-network` | `src/core/networking/workloads/` | root | `canaveral-mesh (dev)` | `canaverald` |
 | `canaveral-domain-storage` | `src/core/storage/domain/` | root | `canaveral-domain-cluster`, `canaveral-domain-foundation` | `canaveral-domain` |
-| `canaveral-volume` | `src/core/storage/volumes/` | root |  |  |
+| `canaveral-volume` | `src/core/storage/volumes/` | root |  | `canaverald` |
 | `canaveral-sdk` | `src/sdk/rust/` | root | `canaveral-domain (dev)` | `canaveral-cli`, `canaveral-console` |
 | `canaveral-api-gen` | `tools/build/api-gen/` | root |  | `canaveral-contract-probe` |
 | `canaveral-sdk-codegen` | `tools/build/sdk-codegen/` | root |  |  |
