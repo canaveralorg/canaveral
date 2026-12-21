@@ -3029,8 +3029,9 @@ async fn database_binding_and_receipts_survive_restart_and_snapshot() {
 
     let store = crate::SqliteStore::open(&path, marker).await.unwrap();
     let mut image = build(&store.database).await.unwrap();
+    let receiver_directory = tempfile::tempdir().unwrap();
     let receiver = crate::SqliteStore::create_empty_member(
-        directory.path().join("receiver.db"),
+        receiver_directory.path().join("receiver.db"),
         StoreMarker {
             node_id: Uuid::new_v4(),
             ..marker
