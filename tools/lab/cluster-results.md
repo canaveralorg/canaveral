@@ -3643,3 +3643,90 @@ a host clock up to 10% fast, a controller clock up to 10% slow and a
 ten-second stop tail. The run did not qualify those bounds or exercise
 a shipping shutdown command. The observations cover VM continuity,
 with gaps between samples. There was no in-guest progress counter.
+
+## Voter crash before acknowledgement on 21 December 2026
+
+**The original workload stopped on its ordinary lease. The first
+replacement became Ready after the voter restarted.** Together with the
+[planned stop](#a-planned-outage-with-the-installed-supervisor-on-20-december-2026)
+and the [unplanned outage](#ordinary-expiry-with-one-voter-on-20-december-2026),
+this covers the three outcomes of item 10 in the Linux VM lab.
+
+We followed the [crash procedure](cluster.md#crash-the-voter-before-acknowledgement)
+on fresh Ubuntu 24.04 ARM64 guests on one Mac. The sole voter c1 served
+two hosts. Only h1 had a placement budget. A single stateless Linux VM ran under
+nested KVM. The installed software came from `923374e74`. The unoptimised
+test executable from `f35b95238` had SHA-256
+`f33467ba436aec3b4dd6c7b79cdd77ff69fec1c03be251ad9d5a418a86756b45`.
+It used the same installed watchdog and test-only maintenance path as
+the planned stop. The supervisor passed its acknowledgement to the
+companion, which withheld it from c1. Preparation alone conferred no
+new lease.
+
+### A worker that survived the voter
+
+An earlier run on 20 December failed the return check. After a SIGKILL
+the core unit lost its runtime directory. The old mesh worker still
+listened in its namespace, but the socket at `/run/canaveral-core/mesh.sock`
+was gone. Both hosts reported no verified direct path to c1. The voter
+granted the same initial authority 23 times for the next execution.
+It never started. Restarting just the mesh worker restored both paths.
+A later execution started with under two seconds of authority left and
+stopped. The fourth permit reached Ready. We discarded those guests.
+
+With `9218a52be` the managed worker stops on a core failure. The fresh
+run observed its PID become zero and its socket disappear while c1 was
+down. Starting only the installed core service brought up a different
+worker, restored the socket and re-established both paths. No manual
+worker restart was needed.
+
+### The ordinary deadline still controlled the stop
+
+The supervisor on h1 prepared a 200 s offer at 00:06:30.125 UTC.
+After a three-second quiet interval, c1 found the offer at index 1096,
+no activation, the same single admitted execution and no placement in
+flight. The companion confirmed the same marker and exited successfully.
+Only then did the operator send SIGKILL to the test voter. Systemd
+reported signal 9 and no remaining main PID. There was no shutdown
+clearance or clean-stop marker.
+
+| Observation | Guest | Time since boot (s) |
+| --- | --- | ---: |
+| Maintenance request sent | h1 | 395.620488024 |
+| Preparation complete | h1 | 395.702014384 |
+| No activation observed | c1 | 434.516071805 |
+| Voter process gone | c1 | 434.87 |
+| Last ordinary grant deadline | h1 | 487.329101480 |
+| Calculated watchdog deadline | h1 | 487.075 |
+| Supervisor confirmed the stop | h1 | 487.195046834 |
+| First sample after the stop with an empty scope list | h1 | 487.22 |
+| Installed voter listening again | c1 | 539.36 |
+| First replacement grant decision | c1 | 555.438940521 |
+| First sample of the new QEMU process | h1 | 523.81 |
+| Deadline had maintenance activated | h1 | 594.6 |
+
+Each clock is local to its guest. Uptime samples have 10 ms resolution.
+The operator held the voter down for 104 s. The interval from observing
+the old process gone to finding the listener was 104.49 s. On h1 ordinary
+renewals continued until the crash. The calculated watchdog deadline
+subtracts 250 ms from the last ordinary deadline and rounds down to
+25 ms. The supervisor confirmed an unrequested halt 120.046834 ms
+after that calculated time. We did not observe the watchdog timer
+directly. Both hosts were empty before the installed voter started.
+
+The installed voter returned in term 3. The next execution launched
+at 00:08:38.243184 UTC. Control recorded 64 successful renewals for
+that execution. The supervisor recorded 65 distinct ordinary deadlines
+including the initial one. The final control read showed one Ready
+replica with zero exits and restarts.
+
+From 00:06 to 00:11 UTC each host recorded 1,651 scope samples. On h1
+the final sample of the original VM was at 487.02 s, and the replacement
+was present through 698.02 s. On h2 every sample was empty. There were
+no observed overlaps or races. The largest sample gaps were 220 ms on
+h1 and 210 ms on h2. These observations cover process presence with
+gaps. They do not measure progress inside the VM. The pre-acknowledgement
+marker had SHA-256
+`c3f0c4ca90d6a42d8429d077033309b90e84bccae627d445322d42b8110d640f`.
+The maintenance path still uses a test companion and assumed timing.
+The run grants no production shutdown authority.
