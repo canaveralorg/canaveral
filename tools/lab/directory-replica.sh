@@ -12,7 +12,7 @@ service=cvl-pilot
 marker=/etc/canaveral-lab-guest
 guard() {
   [[ $EUID -eq 0 && $# -eq 1 && $1 == disposable-guest ]]
-  [[ $(hostname) == lima-cvl-lab-jf || $(hostname) == lima-cvl-lab-vol-c ]]
+  [[ $(hostname) == lima-cvl-lab-jf || $(hostname) == lima-cvl-lab-vol-c || $(hostname) == lima-cvl-lab-db ]]
   [[ -f $marker && ! -L $marker && $(stat -c %u:%g:%a:%s "$marker") == 0:0:600:0 ]]
   [[ -d $root && $(realpath -e "$root") == "$root" && $(stat -c %u:%g:%a "$root") == 0:0:700 ]]
   cd "$root"
