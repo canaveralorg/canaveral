@@ -767,17 +767,17 @@
 
     // Form results
     addFailed: function (title, message) {
-      return 'Could not add ' + q(title) + '. ' + (message ? sentence(message) + ' ' : '') + 'Your entry is back in the field.';
+      return 'Could not add ' + q(title) + '. ' + (message ? sentence(message) + ' ' : '') + 'Check the title before trying again.';
     },
     addUnconfirmed: function (title) {
       return 'Could not confirm ' + q(title) + ' was added. Checking the list before you add it again.';
     },
     addResolvedFound: function (title) { return q(title) + ' is on your list.'; },
     addResolvedMissing: function (title) {
-      return q(title) + ' was not added. Your entry is back in the field.';
+      return q(title) + ' was not added. Check the title before trying again.';
     },
     addNotSent: function (title) {
-      return q(title) + ' was not sent because the service is not responding. Your entry is back in the field.';
+      return q(title) + ' was not sent because the service is not responding. Check the title before trying again.';
     },
 
     // Row details

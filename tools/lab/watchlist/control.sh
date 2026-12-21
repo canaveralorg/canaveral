@@ -26,7 +26,7 @@ if [[ $2 == init ]]; then
   install -m 700 "$bin"/{canaveral,canaverald} .
   echo '{}' >config.json
   systemd-run --quiet --collect --unit=cvl-watchlist-control -p UMask=0077 \
-    -p StandardOutput=null "$state/canaverald" --output json serve --bind 127.0.0.1:18088 \
+    -E "HOME=$state" -p StandardOutput=null -p StandardError=journal "$state/canaverald" --output json serve --bind 127.0.0.1:18088 \
     --config "$state/config.json" --state-dir "$state/state" --runtime-dir "$state/run" --control true --host false
   until [[ -s state/operator-setup.token ]] && curl --noproxy '*' -s -o /dev/null "$api"; do
     (( SECONDS < 60 )) || exit 1
@@ -61,13 +61,38 @@ fi
 cd "$state"
 read -r org project service pg localdb <identities
 verify() {
+  cmp -s identities prepared || [[ ! -e prepared ]] || return 1
   app show "$service" | jq -e --arg id "$service" --slurpfile spec spec.json \
-    '.id==$id and .spec==$spec[0] and .state=="desired"' >/dev/null
+    '.id==$id and .spec==$spec[0] and .state=="desired"' >/dev/null || return 1
   db list | jq -e --arg pg "$pg" --arg localdb "$localdb" --arg service "$service" '
     .nextCursor==null and (.items|length)==2 and
     all(.items[]; .serviceId==$service) and
     any(.items[]; .id==$pg and .spec=={name:"library",engine:"postgresql"}) and
     any(.items[]; .id==$localdb and .spec=={name:"queue",engine:"sqlite"})' >/dev/null
+}
+start() {
+  cmp -s identities prepared
+  verify
+  local generation=0
+  if [[ -f generation ]]; then generation=$(cat generation); fi
+  [[ $generation =~ ^[0-9]{1,8}$ ]]
+  ((generation+=1))
+  echo "$generation" >generation
+  pilot start "$generation" "$image"
+  if ! verify || ! pilot listen; then pilot stop; exit 1; fi
+  echo "Ready on guest loopback, generation $generation."
+}
+
+# Check the actual service and both bindings before admitting a generation.
+# On any mismatch or read failure, contain the task through its owner. A
+# missing control reply never permits a new launch or a disk replacement.
+reconcile() {
+  local running=/srv/cvl-pilot/run/running
+  if verify; then
+    if [[ ! -f $running ]]; then start; fi
+  elif [[ -f $running ]]; then
+    pilot stop
+  fi
 }
 case $2 in
   login) cli login "$(cat account)" --password-file password >/dev/null ;;
@@ -78,16 +103,31 @@ case $2 in
     pilot prepare local
     cp identities prepared
     ;;
-  start)
-    cmp -s identities prepared
+  start) start ;;
+  reconcile) reconcile ;;
+  watch)
+    # Keep the root worker independent of future source syncs in the guest.
     verify
-    generation=$(cat generation 2>/dev/null || echo 0)
-    [[ $generation =~ ^[0-9]{1,8}$ ]]
-    ((generation+=1))
-    echo "$generation" >generation
-    pilot start "$generation" "$image"
-    if ! verify || ! pilot listen; then pilot stop; exit 1; fi
-    echo "Ready on guest loopback, generation $generation."
+    cmp -s identities prepared
+    mkdir -m 700 worker
+    install -m 700 "$src/directory-replica.sh" worker/
+    install -m 700 "$src/watchlist/control.sh" worker/
+    systemd-run --quiet --unit=cvl-watchlist-bindings --on-active=1s --on-unit-inactive=15s \
+      --timer-property=AccuracySec=1s -E "HOME=$state" --working-directory="$state" \
+      /bin/bash "$state/worker/control.sh" disposable-guest tick
+    ;;
+  tick)
+    src=$state/worker
+    reconcile
+    ;;
+  disconnect)
+    verify
+    version=$(db show "$pg" | jq -er .version)
+    db disconnect "$pg" --version "$version" >/dev/null
+    ;;
+  connect)
+    version=$(db show "$pg" | jq -er 'select(.serviceId==null) | .version')
+    db connect "$pg" --version "$version" --service "$service" >/dev/null
     ;;
   stop) pilot stop ;;
   *) exit 2 ;;

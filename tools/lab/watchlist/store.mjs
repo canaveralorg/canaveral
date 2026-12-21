@@ -69,7 +69,10 @@ export function openList(file) {
         // A request can commit locally while the network read is in flight.
         // Never replace a view containing edits missing from this snapshot.
         const items = await remote.snapshot();
-        if (!pending()) {
+        // Avoid rewriting the WAL on every healthy, idle poll.
+        const differs = () => rows.all().length !== items.length ||
+          items.some(item => find.get(item.id)?.body !== JSON.stringify(item));
+        if (!pending() && differs()) {
           transaction(() => {
             db.exec('DELETE FROM items');
             for (const item of items) save.run(item.id, JSON.stringify(item));

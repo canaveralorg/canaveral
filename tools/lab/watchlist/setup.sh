@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # A fresh, dedicated, single-tenant Linux lab guest. No credentials in argv.
 set -euo pipefail
+umask 022
 export PATH=/opt/canaveral-lab/bin:/usr/sbin:/usr/bin:/sbin:/bin
 marker=/etc/canaveral-lab-guest
 [[ $EUID == 0 && $* == disposable-guest && $(hostname) == lima-cvl-lab-db ]]

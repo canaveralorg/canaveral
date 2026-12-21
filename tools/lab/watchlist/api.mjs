@@ -38,7 +38,7 @@ export function server(list, page, sync) {
       if (method === 'POST' && url === '/api/items') {
         const data = await input(req);
         const title = typeof data?.title === 'string' ? data.title.trim() : '';
-        if (!title || title.length > 120 || /[\x00-\x1f]/.test(title) || !title.isWellFormed()) {
+        if (!title || [...title].length > 120 || /[\x00-\x1f]/.test(title) || !title.isWellFormed()) {
           return fail(400, 'Enter a title of 1 to 120 characters');
         }
         list.add(title);
