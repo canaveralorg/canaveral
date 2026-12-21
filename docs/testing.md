@@ -384,6 +384,9 @@ Its stop bound is three seconds. The portable and KVM cases retain their
 two-second bound. All three add 200 ms to initiate a stop. The ordinary
 lease stays at 90 seconds. Hosted tests cover the reserved launch, the
 portable election and the offline grading of maintenance and move receipts.
+The election test waits for exclusive use of the shared cluster fixture
+before spawning the supervisor. Its 45-second setup window starts in the
+child, so it only covers the test's own setup.
 Only a signed native run exercises the helper, guest echo and framework
 stop. Record it [separately](../tools/lab/cluster-results.md#supervised-apple-host-on-21-december-2026)
 from the Linux VM trials.

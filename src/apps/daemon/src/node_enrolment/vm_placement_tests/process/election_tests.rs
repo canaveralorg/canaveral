@@ -222,9 +222,9 @@ fn separate_supervisor_echoes_past_the_first_lease_after_an_elected_leader_renew
     );
 }
 
-/// The controlling half. `native` selects the `APPLE_ELECTION` lines.
+/// The parent already holds `CLUSTER` when it starts the supervisor.
+/// `native` selects the `APPLE_ELECTION` lines.
 pub(super) async fn control(stream: &mut UnixStream, native: bool) -> Option<String> {
-    let _cluster = CLUSTER.lock().await;
     let FourVoterLab {
         voters,
         stores,

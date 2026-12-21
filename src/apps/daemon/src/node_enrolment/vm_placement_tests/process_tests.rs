@@ -359,6 +359,14 @@ fn exercise<G: Guest>(case: &str, native: bool) {
         return;
     }
     rt.block_on(async {
+        // Waiting behind other cluster tests can exceed the supervisor's
+        // setup deadline. Acquire the slot before spawning the child and
+        // hold it through voter shutdown.
+        let _cluster = if G::SUCCESSION {
+            Some(CLUSTER.lock().await)
+        } else {
+            None
+        };
         let module = module_path!().split_once("::").unwrap().1;
         let (mut channel, socket) = UnixStream::pair().unwrap();
         let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
