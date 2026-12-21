@@ -18,8 +18,8 @@ pub mod local;
 use canaveral_domain::{
     volume_engine_id, Actor, Applied, Command, CommandV2, ErrorCode, Fingerprint, Mutation,
     NodeActor, Object, Operation, Outcome, Query, QueryKind, Store, StoreError, Version, View,
-    Volume, VolumeDispatch, VolumeEngineFloor, VolumeEvent, VolumeOperation, VolumeRefusal,
-    VolumeReport, VolumeState,
+    Volume, VolumeDispatch, VolumeEngineFloor, VolumeEngineState, VolumeEvent, VolumeOperation,
+    VolumeRefusal, VolumeReport, VolumeState,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -84,7 +84,7 @@ pub trait VolumeDriver {
     ) -> Result<VolumeEvent, VolumeFault>;
 }
 
-/// Why the host made no engine call for a volume this step.
+/// Why the host could not complete a step for this volume.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VolumeHold {
     /// The copy has an attachment grant. This host cannot attach.
@@ -93,7 +93,7 @@ pub enum VolumeHold {
     Refused(VolumeRefusal),
     /// The copy is stale after a forced node removal.
     Stale,
-    /// The committed floor does not match the committed dispatch.
+    /// The committed floor cannot support the dispatch or its answer.
     Floor,
     /// The driver could not answer. The dispatch stays outstanding.
     Fault(VolumeFault),
@@ -145,6 +145,7 @@ struct Copy {
     epoch: Version,
     provision_started: bool,
     provisioned: bool,
+    answered_epoch: Option<Version>,
     ownership_uncertain: bool,
     refusal: Option<VolumeRefusal>,
     stale: bool,
@@ -346,6 +347,7 @@ impl<D: VolumeDriver> StorageHost<D> {
             epoch: copy.epoch,
             provision_started: copy.provision_started,
             provisioned: copy.provisioned,
+            answered_epoch: copy.answered_epoch,
             ownership_uncertain: copy.ownership_uncertain,
             refusal: copy.refusal,
             stale: copy.stale,
@@ -361,6 +363,14 @@ impl<D: VolumeDriver> StorageHost<D> {
         }
         if copy.stale {
             return Ok(StorageStep::Held(VolumeHold::Stale));
+        }
+        // An outstanding observation can coexist with a writer grant.
+        // Leave even its replay to the consumer adapter.
+        if copy.attached {
+            return Ok(StorageStep::Held(VolumeHold::Attachment));
+        }
+        if copy.provisioned && copy.answered_epoch.is_none() {
+            return Ok(StorageStep::Held(VolumeHold::Floor));
         }
         // Open before committing a dispatch, so a root that is behind its
         // floors holds the copy without an outstanding dispatch.
@@ -432,6 +442,20 @@ impl<D: VolumeDriver> StorageHost<D> {
                 return Ok(StorageStep::Held(VolumeHold::Fault(fault)));
             }
         };
+        // An observation carries no engine-confirmed epoch. Publishing Ready
+        // after an uncertain first provision would allow use of the copy
+        // without any floor to reject an older root on the next open.
+        if floor.answered_epoch.is_none()
+            && matches!(
+                event,
+                VolumeEvent::Observed {
+                    state: VolumeEngineState::Ready,
+                    ..
+                }
+            )
+        {
+            return Ok(StorageStep::Held(VolumeHold::Floor));
+        }
         let report = VolumeReport {
             operation_id: dispatch.operation_id,
             copy_id: copy.id,
@@ -490,6 +514,7 @@ mod tests {
             epoch: 1,
             provision_started: true,
             provisioned: true,
+            answered_epoch: Some(1),
             ownership_uncertain: false,
             refusal: None,
             stale: false,

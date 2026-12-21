@@ -11681,6 +11681,8 @@ coverage:
           - canaverald::storage_host::local::tests::an_impossible_committed_floor_is_not_replaced_by_a_default
           - canaverald::storage_compose::substitution::fake::a_root_behind_committed_floors_is_held
           - canaverald::storage_compose::substitution::local::a_root_behind_committed_floors_is_held
+          - canaverald::storage_compose::substitution::fake::ready_without_a_confirmed_provision_never_publishes_a_copy
+          - canaverald::storage_compose::substitution::local::ready_without_a_confirmed_provision_never_publishes_a_copy
   - capabilities:
       - feature:volume-storage-host-unowned-entry
     checks:

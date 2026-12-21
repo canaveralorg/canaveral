@@ -709,6 +709,65 @@ async fn a_root_behind_committed_floors_is_held(mut root: impl Root) {
     );
 }
 
+/// Simulate a partially successful first operation. Bytes exist on the
+/// engine, but the committed reply contains no confirmed epoch. A later
+/// observation of those bytes cannot stand in for the provision receipt.
+async fn ready_without_a_confirmed_provision_never_publishes_a_copy(root: impl Root) {
+    struct Uncertain<D>(D);
+    impl<D: VolumeDriver> VolumeDriver for Uncertain<D> {
+        fn open(&mut self, floors: &[VolumeEngineFloor]) -> Result<(), VolumeFault> {
+            self.0.open(floors)
+        }
+
+        fn call(
+            &mut self,
+            call: VolumeCall,
+            floor: VolumeEngineFloor,
+        ) -> Result<VolumeEvent, VolumeFault> {
+            let event = self.0.call(call, floor)?;
+            assert_eq!(
+                event,
+                VolumeEvent::Provisioned {
+                    size_bytes: 2 * BLOCK
+                }
+            );
+            Ok(VolumeEvent::Refused {
+                reason: VolumeRefusal::OwnershipMismatch,
+            })
+        }
+    }
+
+    let f = Fixture::new().await;
+    let mut host = storage_host(f.node, Uncertain(root.driver()));
+    assert!(matches!(
+        host.allocate(&f.store, f.object).await.unwrap(),
+        StorageStep::Allocated { .. }
+    ));
+    assert!(matches!(
+        host.step(&f.store, f.object).await.unwrap(),
+        StorageStep::Reported {
+            operation: VolumeOperation::Provision,
+            event: VolumeEvent::Refused {
+                reason: VolumeRefusal::OwnershipMismatch
+            },
+        }
+    ));
+    drop(host);
+    let (mut host, calls) = root.counted(f.node);
+    for _ in 0..2 {
+        assert_eq!(
+            host.step(&f.store, f.object).await.unwrap(),
+            StorageStep::Held(VolumeHold::Floor)
+        );
+        assert_eq!(f.floor().await.unwrap().answered_epoch, None);
+        assert_eq!(f.volume().await.1, Some((2 * BLOCK, None, true)));
+    }
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(calls[0].effect, crate::storage_host::VolumeEffect::Observe);
+}
+
 macro_rules! both {
     ($($test:ident),* $(,)?) => {
         mod fake {
@@ -737,6 +796,7 @@ both!(
     out_of_date_dispatch_is_refused_before_the_engine,
     superseded_incarnation_cannot_step,
     a_root_behind_committed_floors_is_held,
+    ready_without_a_confirmed_provision_never_publishes_a_copy,
 );
 
 /// Cases that need the real root's directory, where the fake has no

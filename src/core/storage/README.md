@@ -194,9 +194,12 @@ call advances one volume by at most one engine call.
   node, read at one floor revision. A copy the engine has confirmed becomes a
   `CopyFloor::live` of its fixed engine generation and its `answeredEpoch`,
   never its committed epoch, which a grant can raise ahead of the engine. A
-  copy with no answered epoch has no floor. A deleted floor retires its whole
-  volume and is never rebuilt as a live copy. A root that is behind them is
-  held as `Behind` with no dispatch committed, and is not reinitialised.
+  copy with no answered epoch has no floor. If a first provision ends in
+  doubt and the driver later observes `Ready`, the host holds the observation
+  for inspection. Only a confirmed provision can establish the first floor.
+  The host also holds any provisioned copy that lacks this confirmation.
+  A deleted floor retires its whole volume. A root behind its floors is held
+  as `Behind` before dispatch and stays intact.
 - **Replay.** A dispatch stays outstanding until its report commits. A lost
   report, a failed engine call or a restarted host replays the same operation
   ID and the engine returns its recorded answer, so a grow or delete never
