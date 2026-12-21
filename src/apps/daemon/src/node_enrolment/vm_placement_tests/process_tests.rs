@@ -25,6 +25,9 @@ mod handoff;
 #[path = "process/pre_ack_tests.rs"]
 mod pre_ack;
 
+#[path = "process/election_tests.rs"]
+mod election;
+
 #[path = "process/extension_tests.rs"]
 mod extension;
 
@@ -98,6 +101,12 @@ trait Guest {
     fn move_media() -> Option<[u8; 32]> {
         None
     }
+
+    /// Four voters instead of one: Control cuts the leader off while the guest
+    /// runs, and the renewal comes from its successor. The supervisor is told
+    /// the issuer and term to expect before the grant arrives. See [`election`].
+    const SUCCESSION: bool = false;
+
     type Backend: Driver + 'static;
     fn setup(root: &Path, installation: Uuid) -> (Self, Self::Backend, VmSpec)
     where
@@ -340,7 +349,7 @@ fn exercise<G: Guest>(case: &str, native: bool) {
         let budget = SETUP + LEASE * 2 + CLEANUP + DEADLINE * 4;
         let result = std::panic::AssertUnwindSafe(tokio::time::timeout(
             budget,
-            Box::pin(control(&mut channel)),
+            controlling::<G>(&mut channel, native),
         ))
         .catch_unwind()
         .await;
@@ -354,6 +363,19 @@ fn exercise<G: Guest>(case: &str, native: bool) {
             .expect("transport test timed out");
         assert!(status.success(), "supervisor process failed: {status}");
     });
+}
+
+/// Control's half of the run. Erased: inline, the four-voter lab's future
+/// overflows the compiler's layout depth.
+fn controlling<G: Guest>(
+    channel: &mut UnixStream,
+    native: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + '_>> {
+    if G::SUCCESSION {
+        Box::pin(election::control(channel, native))
+    } else {
+        Box::pin(control(channel))
+    }
 }
 
 async fn send<T: Serialize>(stream: &mut UnixStream, message: &T) {
@@ -588,6 +610,8 @@ fn run_guest<G: Guest>(
             let request = binding.renewal_client().record_request(None).unwrap();
             assert_eq!(renewal::execution(request), admitted.execution);
             rt.block_on(send(channel, &request));
+            let successor = G::SUCCESSION
+                .then(|| rt.block_on(election::expectation(channel, &checkpoint, controller)));
             let Reply::Renewal {
                 envelope,
                 signature,
@@ -611,7 +635,10 @@ fn run_guest<G: Guest>(
                         panic!("no grant");
                     };
                     assert_eq!(grant.heartbeat, request);
-                    assert_eq!(grant.issuer, controller.node_id);
+                    match successor {
+                        None => assert_eq!(grant.issuer, controller.node_id),
+                        Some(successor) => successor.assert_grant(grant),
+                    }
                     assert_eq!(grant.required_revocation, admitted.required_revocation);
                     binding.renewal_client().deliver(&verified)
                 },

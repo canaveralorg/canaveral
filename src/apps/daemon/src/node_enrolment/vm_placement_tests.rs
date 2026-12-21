@@ -1485,6 +1485,32 @@ impl Partition<'_> {
         admission: LeaseAdmission,
         work: PermanentWork,
     ) -> (usize, Heartbeat) {
+        // Only a live, armed guest can originate this new challenge.
+        let (new, fresh) = self
+            .refuse_with(cut, last_granted, admission, work, async || {
+                transport.record_request(None).await.unwrap().unwrap()
+            })
+            .await;
+        assert_eq!(
+            transport
+                .record_request(Some(fresh.request.challenge))
+                .await,
+            Some(Ok(fresh))
+        );
+        (new, fresh)
+    }
+
+    /// Cut the old leader off, wait for its successor, then have the old leader
+    /// refuse the host's next heartbeat. `fresh` yields that heartbeat once the
+    /// successor is elected: a live supervisor's own challenge.
+    async fn refuse_with(
+        &self,
+        cut: Cut,
+        last_granted: Heartbeat,
+        admission: LeaseAdmission,
+        work: PermanentWork,
+        fresh: impl AsyncFnOnce() -> Heartbeat,
+    ) -> (usize, Heartbeat) {
         let (old, voters, stores, authority) = (self.old, self.voters, self.stores, self.authority);
         let store = &stores[old];
         let calls = &self.lane.signing_calls;
@@ -1525,9 +1551,10 @@ impl Partition<'_> {
         })
         .await
         .expect("no successor and matching local role before the heartbeat window");
+        let fresh = fresh().await;
+        // A native guest can spend seconds booting before its next request.
+        // Open the connection only when the heartbeat is ready to send.
         let mut stream = self.connect().await;
-        // Only a live, armed guest can originate this new challenge.
-        let fresh = transport.record_request(None).await.unwrap().unwrap();
         assert_eq!(fresh.execution, last_granted.execution);
         assert_eq!(fresh.request.origin, last_granted.request.origin);
         assert_eq!(fresh.policy, last_granted.policy);
@@ -1622,12 +1649,6 @@ impl Partition<'_> {
             )
             .await,
             Applied::Rejected(ErrorCode::PermanentBusy)
-        );
-        assert_eq!(
-            transport
-                .record_request(Some(fresh.request.challenge))
-                .await,
-            Some(Ok(fresh))
         );
         assert_eq!(calls.load(Ordering::SeqCst), signed);
         (new, fresh)

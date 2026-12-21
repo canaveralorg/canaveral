@@ -11112,6 +11112,7 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::move_rejects_crossed_roles_and_stale_runs_before_placement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::separate_supervisors_move_only_after_a_committed_halt
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_renewed_vm_halt_after_transport_closes
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::election::separate_supervisor_renews_from_the_elected_leader_after_a_one_way_raft_cut
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::pre_ack::separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::extension::separate_supervisor_outlives_the_ordinary_deadline_on_an_installed_extension_without_control
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::restart::separate_supervisor_renews_over_mtls_after_control_restarts_past_the_ordinary_deadline
@@ -13241,6 +13242,7 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::move_rejects_crossed_roles_and_stale_runs_before_placement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::separate_supervisors_move_only_after_a_committed_halt
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_renewed_vm_halt_after_transport_closes
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::election::separate_supervisor_renews_from_the_elected_leader_after_a_one_way_raft_cut
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::pre_ack::separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
       - job: core/foundation-store
@@ -15580,6 +15582,8 @@ unhosted:
     reason: Real Wi-Fi or Ethernet egress, third-party VPNs, network extensions and MDM pf configuration need an approved real Mac
   - capability: vm-apple-native-protected-renewal
     reason: The separate_supervisor_echoes_past_the_first_lease_after_renewal_then_confirms_apple_framework_stop test needs a development-signed helper, pinned Linux media and an approved Apple silicon host
+  - capability: vm-apple-native-election
+    reason: The separate_supervisor_echoes_past_the_first_lease_after_an_elected_leader_renews_then_confirms_apple_framework_stop case requires an approved Apple silicon host, a development-signed helper and pinned media
   - capability: vm-apple-native-maintenance
     reason: The three real_apple cases for pre-acknowledgement loss, installed extension and voter restart need an approved Apple silicon host, a development-signed helper and pinned Linux media
   - capability: vm-apple-native-supervised-move
