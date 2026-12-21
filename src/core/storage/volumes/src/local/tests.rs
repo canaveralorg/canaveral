@@ -340,6 +340,14 @@ fn retiring_an_unprovisioned_copy_requires_same_copy_receipts_and_an_empty_prefi
     );
     let restored = reopen(&engine).unwrap();
     assert!(restored.confirms_unprovisioned_delete(delete, NO).unwrap());
+    // Once control has committed retirement, even the exact old receipts
+    // must not serve as fresh proof, including after a caller omits the floor.
+    let retired = reopen(&engine).unwrap();
+    let floor = Floors::committed([], [delete.identity.volume]);
+    assert!(!retired
+        .confirms_unprovisioned_delete(delete, &floor)
+        .unwrap());
+    assert!(!retired.confirms_unprovisioned_delete(delete, NO).unwrap());
     assert!(!restored
         .confirms_unprovisioned_delete(req(1, 1), NO)
         .unwrap());

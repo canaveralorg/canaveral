@@ -706,8 +706,11 @@ impl LocalVolumes {
         floors: &Floors,
     ) -> Result<bool, Error> {
         let _lock = self.root.lock_existing()?;
-        let journal = self.current_journal(floors)?;
+        let (journal, known) = self.current_journal(floors)?;
         let id = request.identity;
+        if !known.admits(id) {
+            return Ok(false);
+        }
         let Some(receipt) = journal.receipts.get(&request.operation) else {
             return Ok(false);
         };
@@ -747,7 +750,7 @@ impl LocalVolumes {
     }
 
     // The caller holds the root lock through the subsequent directory checks.
-    fn current_journal(&self, floors: &Floors) -> Result<Journal, Error> {
+    fn current_journal(&self, floors: &Floors) -> Result<(Journal, Floors), Error> {
         let floors = self.raise(floors);
         let bytes = self.root.read_current(self.limits.journal_bytes())?;
         let journal = Journal::decode(&bytes, self.limits)?;
@@ -757,14 +760,14 @@ impl LocalVolumes {
         if journal.pending.is_some() {
             return Err(Error::Busy);
         }
-        Ok(journal)
+        Ok((journal, floors))
     }
 
     /// Sample the copy without using the operation ID or writing to disk.
     /// Returns `Error::Busy` if an interrupted operation needs recovery.
     pub fn observe(&self, request: Request, floors: &Floors) -> Result<Outcome, Error> {
         let _lock = self.root.lock_existing()?;
-        let journal = self.current_journal(floors)?;
+        let (journal, _) = self.current_journal(floors)?;
         let id = request.identity;
         let Some(slot) = journal.slot(id) else {
             // A name the engine would create for this copy that it did not
