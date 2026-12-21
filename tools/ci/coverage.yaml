@@ -1221,6 +1221,29 @@ coverage:
           - "lab::tools/lab/apple opts in to maintenance as a separate mode over the same three cases"
           - "lab::tools/lab/apple picks each case's entry and grader from its mode"
           - "lab::tools/lab/apple maintenance takes no extra arguments and still needs development signing first"
+  - capabilities:
+      - feature:lab_mixed_move_evidence
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::mixed move grade accepts an Apple source and a KVM destination"
+          - "lab::mixed move grade accepts a KVM source and an Apple destination"
+          - "lab::mixed move grade refuses swapped roles in both directions"
+          - "lab::mixed move grade refuses a bound that is not exact for either side"
+          - "lab::mixed move grade refuses a missing or bogus Apple role"
+          - "lab::mixed move grade shares the identity, position, timing and media checks"
+          - "lab::plain move grade stays KVM on both sides whatever else it is given"
+          - "lab::mixed and plain grades return evidence of the same shape"
+      - job: core/lab-macos
+        tests:
+          - "lab::mixed move grade accepts an Apple source and a KVM destination"
+          - "lab::mixed move grade accepts a KVM source and an Apple destination"
+          - "lab::mixed move grade refuses swapped roles in both directions"
+          - "lab::mixed move grade refuses a bound that is not exact for either side"
+          - "lab::mixed move grade refuses a missing or bogus Apple role"
+          - "lab::mixed move grade shares the identity, position, timing and media checks"
+          - "lab::plain move grade stays KVM on both sides whatever else it is given"
+          - "lab::mixed and plain grades return evidence of the same shape"
   # Loopback and fragmented frames. The KVM and Linux packet paths need the lab.
   - capabilities:
       - feature:lab_linux_ingress_stream_frames

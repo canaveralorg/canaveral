@@ -2,6 +2,10 @@ const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const nil = '00000000-0000-0000-0000-000000000000';
 const maxU64 = 0xffffffffffffffffn;
 const lease = 90_000_000_000n;
+// The grace beyond renewed_due_ns in which a native halt must be confirmed.
+const kvmBound = 2_200_000_000n;
+const appleBound = 3_200_000_000n;
+const roles = ['source', 'destination'];
 const positions = [
   'source_grant', 'after_source_retirement', 'after_destination_permit',
   'destination_grant', 'after_destination_release',
@@ -69,7 +73,7 @@ function checkPositions(control) {
   }
 }
 
-function checkOwner(owner, role, control, media) {
+function checkOwner(owner, role, control, media, grace) {
   requireEvidence(hasFields(owner, [
     'session', 'host', 'boot', 'workload', 'execution', 'permit', 'native_halt', ...ownerTimes,
   ]), role);
@@ -88,7 +92,7 @@ function checkOwner(owner, role, control, media) {
   const [running, recorded, stopped] = haltTimes.map(field => halt[field]);
   requireEvidence(first === start + lease && marker >= start && marker < start + 30_000_000_000n &&
     sent >= marker && sent >= start + 12_000_000_000n && sent < first &&
-    due === sent + lease && bound === due + 2_200_000_000n &&
+    due === sent + lease && bound === due + grace &&
     running > first && running < due && recorded >= due && recorded <= stopped &&
     stopped <= bound && confirmed >= due && confirmed <= bound, `${role} timing`);
 
@@ -97,11 +101,10 @@ function checkOwner(owner, role, control, media) {
   return owner;
 }
 
-export function moveEvidence(options) {
-  const { run, media, receipts } = options ?? {};
+function grade({ run, media, receipts }, graces) {
   requireEvidence(isUuid(run), 'run');
   requireEvidence(typeof media === 'string' && media.length === 64 && /^[0-9a-f]+$/.test(media), 'media pin');
-  requireEvidence(hasFields(receipts, ['control', 'source', 'destination']), 'receipts');
+  requireEvidence(hasFields(receipts, ['control', ...roles]), 'receipts');
 
   const control = parseReceipt(receipts.control, 'control');
   requireEvidence(hasFields(control, ['media', ...identities, ...permits, ...positions]), 'control');
@@ -112,10 +115,30 @@ export function moveEvidence(options) {
     control.source_permit !== control.destination_permit, 'control permits');
   control.media = checkMedia(control.media, media, 'control media');
   checkPositions(control);
-  const source = checkOwner(parseReceipt(receipts.source, 'source'), 'source', control, media);
-  const destination = checkOwner(parseReceipt(receipts.destination, 'destination'), 'destination', control, media);
-  for (const [role, receipt] of Object.entries({ source, destination })) {
+  const owners = {};
+  for (const role of roles) {
+    owners[role] = checkOwner(parseReceipt(receipts[role], role), role, control, media, graces[role]);
+  }
+  for (const [role, receipt] of Object.entries(owners)) {
     control[`${role}_permit`] = receipt.permit = String(receipt.permit);
   }
-  return { control, source, destination };
+  return { control, source: owners.source, destination: owners.destination };
+}
+
+// Two KVM owners. Anything but run, media and receipts is ignored, so no
+// option can widen a bound.
+export function moveEvidence(options) {
+  const { run, media, receipts } = options ?? {};
+  return grade({ run, media, receipts }, { source: kvmBound, destination: kvmBound });
+}
+
+// One Apple owner and one KVM owner. The Apple side is appointed, not
+// inferred from the receipts, so swapped roles fail on the timing bound.
+export function mixedMoveEvidence(options) {
+  const { run, media, receipts, apple } = options ?? {};
+  requireEvidence(roles.includes(apple), 'apple role');
+  return grade({ run, media, receipts }, {
+    source: apple === 'source' ? appleBound : kvmBound,
+    destination: apple === 'destination' ? appleBound : kvmBound,
+  });
 }

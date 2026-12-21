@@ -23,6 +23,7 @@ import './service-probe.test.mjs';
 import './ingress-vm/streams.test.mjs';
 import './service-probe-analyze.test.mjs';
 import './apple-renewal.test.mjs';
+import './mixed-move.test.mjs';
 import { maintenanceGeneration, maintenanceLibtest, maintenanceObservations } from './maintenance-probe.test.mjs';
 import { maintenanceCases, maintenanceEvidence } from './maintenance-probe.mjs';
 import assert from 'node:assert/strict';
