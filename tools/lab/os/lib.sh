@@ -78,11 +78,18 @@ node_wait() {
 # static mirror.
 publish() {
   valid_name "$1" || { echo "invalid version: $1" >&2; return 1; }
-  _rel=$releases/$1
   mkdir -p "$work/mirror"
-  cp "$_rel/canaveral_$1.efi" "$work/mirror/"
-  if [ -f "$_rel/canaveral_$1.root-arm64.raw" ]; then cp "$_rel/canaveral_$1.root-arm64.raw" "$work/mirror/"; fi
-  (cd "$work/mirror" && sha256sum canaveral_* > SHA256SUMS)
+  for _f in "$releases/$1/canaveral_$1.efi" "$releases/$1/canaveral-ram_$1.efi" "$releases/$1/canaveral_$1.root-arm64.raw"; do
+    if [ -f "$_f" ]; then cp "$_f" "$work/mirror/"; fi
+  done
+  (cd "$work/mirror" && sha256sum canaveral* > SHA256SUMS)
+}
+
+# Put files on the mirror that a node must not install, such as a newer release
+# of the other layout. publish() adds them to the checksums.
+decoy() {
+  mkdir -p "$work/mirror"
+  for _f in "$@"; do echo decoy > "$work/mirror/$_f"; done
 }
 
 # Serve the mirror in the foreground of a background job we own.

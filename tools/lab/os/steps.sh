@@ -31,9 +31,31 @@ booted() {
     sleep 3
   done
 }
+# Wait until systemd-boot's entry for release VERSION is marked good. A busy
+# console can lose the message about it, so ask systemd.
+blessed() {
+  run "for _ in \$(seq 60); do systemctl -q is-active systemd-bless-boot.service && break; sleep 1; done; systemctl is-active systemd-bless-boot.service" 90 ||
+    die "release $1 was not blessed"
+}
 update() {
   update_out=$(run "/usr/lib/systemd/systemd-sysupdate --verify=no update" 900) || die "sysupdate failed:
 $update_out"
   printf "%s\n" "$update_out" | grep -a "Successfully installed" || die "sysupdate installed nothing"
 }
 reboot_node() { reboot_off=$(log_size "$node"); node_send "$node" "systemctl reboot"; }
+
+# What a node in the RAM layout says about itself, and the checks shared by the
+# boots that keep nothing.
+# shellcheck disable=SC2016 # the node expands these
+ram_facts='findmnt -n -r -o SOURCE,FSTYPE,OPTIONS /; findmnt -n -r -o SOURCE,FSTYPE,OPTIONS /var; grep IMAGE_VERSION /usr/lib/os-release; echo core: $(systemctl is-active canaveral-core); echo disks: $(ls /sys/block | grep -v ^loop); echo mounted: $(findmnt -n -r -o SOURCE | grep -E "^/dev/(vd|sd|nvme)"); free -m'
+in_memory() { # in_memory VERSION OUTPUT
+  expect "release $1 runs" "$2" "^IMAGE_VERSION=\"$1\"\$"
+  expect "root is a read-only erofs in memory" "$2" '^/dev/loop[0-9]* erofs ro'
+  expect "/var is in memory" "$2" '^tmpfs tmpfs rw'
+  expect "no disk is mounted" "$2" '^mounted:$'
+  expect "canaverald runs" "$2" '^core: active$'
+}
+power_off() {
+  run "systemctl poweroff" 20 >/dev/null 2>&1 || true
+  node_wait "$node" "reboot: Power down" 0 "${1:-120}" || die "the node did not power off"
+}

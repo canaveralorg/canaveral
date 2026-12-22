@@ -30,6 +30,8 @@ fi
   echo "$br is not Buildroot $br_tag ($br_commit)" >&2; exit 1; }
 
 out=$work/buildroot-output/${defconfig%_defconfig}
+# Both layouts and every release of an architecture share this tree.
+mkdir -p "$work/buildroot-output"; exec 9> "$out.lock"; flock -n 9 || { echo "another build is using $out" >&2; exit 1; }
 export BR2_DL_DIR="$work/buildroot-dl"
 make -s -C "$br" O="$out" BR2_EXTERNAL="$src/buildroot" "$defconfig" >/dev/null
 export CANAVERAL_OS_LAYOUT="$layout" CANAVERAL_OS_VERSION="$version" CANAVERAL_OS_BROKEN="$broken"
@@ -38,14 +40,14 @@ export CANAVERAL_OS_LAYOUT="$layout" CANAVERAL_OS_VERSION="$version" CANAVERAL_O
 make -C "$br" O="$out" BR2_JLEVEL="${CANAVERAL_OS_JOBS:-0}" canaveral-core-reinstall
 make -C "$br" O="$out" BR2_JLEVEL="${CANAVERAL_OS_JOBS:-0}"
 
-rel=$work/releases-buildroot-$arch/$version
-set -- "canaveral_$version.root-$arch.raw"
+rel=$work/releases-buildroot-$arch/$version name=canaveral_$version
+set -- "$name.root-$arch.raw"
 if [ "$layout" = ram ]; then
-  rel=$work/releases-buildroot-$arch-ram/$version
-  set -- "canaveral_$version.usb.raw"
+  rel=$work/releases-buildroot-$arch-ram/$version name=canaveral-ram_$version
+  set -- "$name.usb.raw"
 fi
 rm -rf "$rel"; mkdir -p "$rel"
-for f in "canaveral_$version.raw" "canaveral_$version.efi" "$@"; do
+for f in "$name.raw" "$name.efi" "$@"; do
   cp --sparse=always "$out/images/$f" "$rel/"
 done
 ls -l "$rel"

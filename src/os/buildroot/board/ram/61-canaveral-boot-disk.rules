@@ -1,0 +1,4 @@
+# /dev/canaveral/esp and /dev/canaveral/canaveral-var: the partitions on the
+# disk this system was started from. Labels alone would also match another
+# installed disk or a Canaveral USB stick.
+SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{ID_PART_ENTRY_NAME}=="esp|canaveral-var", PROGRAM=="/usr/lib/canaveral-os/boot-disk %k", SYMLINK+="canaveral/$env{ID_PART_ENTRY_NAME}"

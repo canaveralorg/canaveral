@@ -7,7 +7,12 @@
 set -eu
 bin=$1 efiarch=$2 console=$3 roottype=$4 arch=$5
 : "${CANAVERAL_OS_VERSION:?set CANAVERAL_OS_VERSION}"
-name=canaveral_$CANAVERAL_OS_VERSION
+layout=${CANAVERAL_OS_LAYOUT:-ab}
+case $layout in
+ab) name=canaveral_$CANAVERAL_OS_VERSION ;;
+ram) name=canaveral-ram_$CANAVERAL_OS_VERSION ;;
+*) echo "unknown CANAVERAL_OS_LAYOUT: $layout" >&2; exit 2 ;;
+esac
 
 # Kconfig silently drops options it does not know or whose dependencies are
 # missing, so check that the built kernel has every option the fragments set.
@@ -34,7 +39,6 @@ build_uki() { # build_uki CMDLINE [UKIFY OPTIONS...]
     --os-release=@"$TARGET_DIR/usr/lib/os-release" \
     --cmdline="$cmdline ro console=$console panic=10" "$@" --output="$bin/$name.efi"
 }
-layout=${CANAVERAL_OS_LAYOUT:-ab}
 case $layout in
 ab)
   # The kernel with no initrd, and a command line that only boots this
@@ -60,11 +64,10 @@ ram)
   (cd "$ram" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) > "$bin/ram.cpio"
   build_uki "canaveral.layout=ram canaveral.release=$CANAVERAL_OS_VERSION systemd.gpt_auto=0" \
     --initrd="$bin/ram.cpio" ;;
-*) echo "unknown CANAVERAL_OS_LAYOUT: $layout" >&2; exit 2 ;;
 esac
 
 # The release's root, as sysupdate writes it into the inactive slot.
-cp "$bin/rootfs.erofs" "$bin/$name.root-$arch.raw"
+if [ "$layout" = ab ]; then cp "$bin/rootfs.erofs" "$bin/$name.root-$arch.raw"; fi
 
 # ESP: systemd-boot and this release's UKI. No default entry, so
 # systemd-boot picks the newest release that still has tries left.
@@ -78,12 +81,13 @@ echo 'timeout 0' > "$bin/esp/loader/loader.conf"
 if [ "$layout" = ram ]; then
   # Two media with the same release. The USB image is only an ESP, so the node
   # keeps nothing. The disk image adds a state partition and an add-on that
-  # systemd-boot applies to every release: it mounts that partition, and a
-  # node whose state is missing stops instead of starting blank.
+  # systemd-boot applies to every release: it mounts that partition from the
+  # disk the node was started from (see board/ram), and a node whose state is
+  # missing stops instead of starting blank.
   mkdir -p "$bin/esp-disk/loader/addons"
   cp -R "$bin/esp/." "$bin/esp-disk/"
   "$ukify" build --stub="$(dirname "$stub")/addon$efiarch.efi.stub" \
-    --cmdline="canaveral.state=disk systemd.mount-extra=PARTLABEL=canaveral-var:/var:ext4:nosuid,nodev systemd.mount-extra=PARTLABEL=esp:/efi:vfat:umask=0077,noauto,x-systemd.automount" \
+    --cmdline="canaveral.state=disk systemd.mount-extra=/dev/canaveral/canaveral-var:/var:ext4:nosuid,nodev systemd.mount-extra=/dev/canaveral/esp:/efi:vfat:umask=0077,noauto,x-systemd.automount" \
     --output="$bin/esp-disk/loader/addons/state.addon.efi"
   cfg=$bin/genimage-$name.cfg
   cat > "$cfg" <<CFG

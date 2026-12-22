@@ -48,24 +48,28 @@ control_start() {
 }
 
 # The boot server's decision for SERIAL: refuse while its node is online, else
-# retire the old incarnation and publish a fresh one-time token.
+# retire the old incarnation and publish a fresh one-time token. It returns 3
+# only for a refusal; any other failure ends the test.
 offer() {
   known=$(cat "$ctl/node-$1" 2>/dev/null || true); offer_args=
   if [ -n "$known" ]; then
-    record=$(cli node show "$known")
+    record=$(cli node show "$known") || die "cannot read node $known"
     age=$(( $(date +%s) - $(printf '%s' "$record" | jq .inventory.health.reportedAt) ))
-    if [ "$age" -lt "$offline_after" ]; then echo "refused: $1 reported $age s ago"; return 1; fi
+    if [ "$age" -lt "$offline_after" ]; then echo "refused: $1 reported $age s ago"; return 3; fi
     incarnation=$(printf '%s' "$record" | jq .cluster.incarnation)
-    cli node remove "$known" --version "$(printf '%s' "$record" | jq .version)" --force >/dev/null
+    cli node remove "$known" --version "$(printf '%s' "$record" | jq .version)" --force >/dev/null || die "cannot remove node $known"
     offer_args="--node-id $known --previous-incarnation $incarnation"
   fi
-  (umask 022; cli join-token create --name "$1" --ttl-seconds 300 | jq -r .joinString > "$ctl/www/offer")
+  token=$(cli join-token create --name "$1" --ttl-seconds 300) || die "no join token"
+  token=$(printf "%s" "$token" | jq -r .joinString)
+  case $token in cnv1.?*) ;; *) die "the join token is empty" ;; esac
+  (umask 022; printf "%s\n" "$token" > "$ctl/www/offer")
 }
 
 boot() { # boot NODE: a machine with the serial number and no disk
   node=$1; dir=$(node_dir "$node"); node_stop "$node"; sleep 1
   rm -rf "$dir"; mkdir -p "$dir"; cp /usr/share/AAVMF/AAVMF_VARS.fd "$dir/vars.fd"
-  node_start_network "$node" "$releases/1" canaveral_1.efi -smbios "type=1,serial=$serial"
+  node_start_network "$node" "$releases/1" canaveral-ram_1.efi -smbios "type=1,serial=$serial"
   booted 1 0
   # shellcheck disable=SC2016 # the node expands it
   out=$(run 'cat /sys/class/dmi/id/product_serial; echo disks: $(ls /sys/block | grep -v ^loop)')
@@ -102,7 +106,8 @@ boot join-2
 if out=$(join); then die "a used token was accepted"; fi
 printf '%s\n' "$out"
 expect "canaverald refuses the used token" "$out" 'invalid_credentials'
-if out=$(offer "$serial"); then die "the serial number got a second token while its node was online"; fi
+code=0; out=$(offer "$serial") || code=$?
+[ "$code" -eq 3 ] || die "expected a refusal while the node is online, got status $code: $out"
 echo "ok: $out"
 [ "$(members | wc -l)" -eq 1 ] || die "the second machine became a node"
 node_stop join-2
@@ -110,7 +115,13 @@ node_stop join-2
 step "3. power loss, then back as the same node"
 node_stop join-1
 waited=$(date +%s)
-until offer "$serial"; do sleep 10; done
+while :; do
+  code=0; offer "$serial" || code=$?
+  [ "$code" -eq 0 ] && break
+  [ "$code" -eq 3 ] || die "the boot server failed"
+  [ "$(( $(date +%s) - waited ))" -lt 180 ] || die "the serial number is still refused after 180 s"
+  sleep 10
+done
 echo "ok: offered again $(( $(date +%s) - waited )) s after the power loss"
 boot join-1
 join "$offer_args" || die "rejoin failed"

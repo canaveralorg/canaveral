@@ -16,11 +16,20 @@ printf 'IMAGE_ID=canaveral\nIMAGE_VERSION="%s"\n' "$CANAVERAL_OS_VERSION" >> "$r
 sed -i "s/\.root-arm64\.raw/.root-$5.raw/" "$target/usr/lib/sysupdate.d/10-root.transfer"
 
 # The RAM layout has no root slots, and mounts no disk unless the boot
-# partition's add-on asks for one (see post-image.sh). Buildroot copies the
-# overlay again on every build, so the A/B layout gets these files back.
+# partition's add-on asks for one (see post-image.sh). Its releases have their
+# own name, so neither layout ever installs the other's from a shared mirror.
+# Buildroot copies the overlay again on every build, so the A/B layout gets
+# these files back.
+ram=$(dirname "$0")/../board/ram
+boot_disk=$target/usr/lib/canaveral-os/boot-disk
+rules=$target/usr/lib/udev/rules.d/61-canaveral-boot-disk.rules
+rm -f "$boot_disk" "$rules"
 if [ "${CANAVERAL_OS_LAYOUT:-ab}" = ram ]; then
   rm -f "$target/usr/lib/sysupdate.d/10-root.transfer"
+  sed -i "s/canaveral_@/canaveral-ram_@/" "$target/usr/lib/sysupdate.d/20-uki.transfer"
   : > "$target/etc/fstab"
+  install -m 0755 "$ram/boot-disk" "$boot_disk"
+  install -m 0644 "$ram/61-canaveral-boot-disk.rules" "$rules"
 fi
 
 # Mount point for the ESP on the read-only root.
