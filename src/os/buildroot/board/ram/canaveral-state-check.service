@@ -1,0 +1,12 @@
+# Required by local-fs.target, which opens the emergency shell when this fails,
+# by sysinit.target, without which no ordinary service starts, and by canaverald.
+[Unit]
+Description=Check that an installed node uses its state
+DefaultDependencies=no
+After=systemd-udevd.service systemd-udev-trigger.service
+Before=local-fs.target sysinit.target canaveral-core.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/canaveral-os/state-check

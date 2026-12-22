@@ -141,20 +141,37 @@ missing() {
 
 addon() {
   step "addon: installed, but the add-on that asks for the state is gone"
+  lost_addon -device virtio-blk-pci,drive=disk
+  step "addon: the same on a USB disk that appears 15 seconds late"
+  # An add-on that only slows USB disks down takes the place of the lost one.
+  lost_addon -device qemu-xhci -device usb-storage,drive=disk
+}
+lost_addon() { # lost_addon QEMU_ARGUMENTS...: how the disk is attached
   fresh; media 1 raw disk.raw
   start=$(/usr/sbin/sfdisk --json "$dir/disk.raw" | jq ".partitiontable.partitions[0].start")
-  mdel -i "$dir/disk.raw@@$((start * 512))" ::/loader/addons/state.addon.efi
-  node_start "$node"
-  node_wait "$node" "canaveral-state: FAIL" 0 300 || die "the node ignored its state partition"
-  node_wait "$node" "You are in emergency mode" 0 60 || die "the node did not stop"
-  sleep 30
-  if node_log "$node" 0 | grep -a -q "canaveral-health: OK"; then die "the node came up blank"; fi
-  # canaverald may have started before the disk was found; it must be stopped.
-  if node_log "$node" 0 | grep -a -q "Started Canaveral Core"; then
-    node_log "$node" 0 | grep -a -q "Stopped Canaveral Core" || die "canaverald is still running"
-    echo "note: canaverald had started, and was stopped"
-  fi
-  echo "ok: the node stopped instead of starting blank"
+  esp="$dir/disk.raw@@$((start * 512))"
+  mdel -i "$esp" ::/loader/addons/state.addon.efi
+  ukify build --stub=/usr/lib/systemd/boot/efi/addonaa64.efi.stub \
+    --cmdline="usb_storage.delay_use=15" --output="$dir/slow.addon.efi" >/dev/null
+  mcopy -i "$esp" "$dir/slow.addon.efi" ::/loader/addons/
+  node_start "$node" -nic user,model=virtio-net-pci -drive "if=none,id=disk,format=raw,file=$dir/disk.raw" "$@"
+  node_wait "$node" "canaveral-state: FAIL: this disk has a state partition" 0 300 || die "the node ignored its state partition"
+  node_wait "$node" "Press Enter for system maintenance" 0 60 || die "the node did not stop"
+  sleep 20
+  node_send "$node" ""
+  until run "stty -echo" 10 >/dev/null 2>&1; do
+    [ "$((tries = ${tries:-0} + 1))" -lt 10 ] || die "no emergency shell"
+  done
+  # systemd's own account: never started since boot, and nothing waiting to.
+  out=$(run "systemctl show -p ActiveState,ExecMainStartTimestampMonotonic canaveral-core | cat; echo jobs: \$(systemctl list-jobs --no-legend | grep -c canaveral); echo processes: \$(ps | grep -c [c]anaverald)"); echo "$out"
+  expect "canaverald is not active" "$out" "^ActiveState=inactive\$"
+  expect "canaverald was never started" "$out" "^ExecMainStartTimestampMonotonic=0\$"
+  expect "canaverald is not waiting to start" "$out" "^jobs: 0\$"
+  expect "canaverald is not running" "$out" "^processes: 0\$"
+  if node_log "$node" 0 | grep -a "canaveral-health: OK"; then die "the probe passed"; fi
+  node_log "$node" 0 | grep -a "Attached SCSI disk\|canaveral-state: FAIL" || true
+  node_stop "$node"
+  echo "ok: the node stopped before canaverald could start"
 }
 
 for name in "$@"; do

@@ -2,8 +2,3 @@
 # disk this system was started from. Labels alone would also match another
 # installed disk or a Canaveral USB stick.
 SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{ID_PART_ENTRY_NAME}=="esp|canaveral-var", PROGRAM=="/usr/lib/canaveral-os/boot-disk %k", SYMLINK+="canaveral/$env{ID_PART_ENTRY_NAME}"
-
-# A state partition on that disk belongs to an installed node. If the boot did
-# not ask for it, the add-on is lost, and the node must not run without state.
-SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", IMPORT{cmdline}="canaveral.state"
-SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{ID_PART_ENTRY_NAME}=="canaveral-var", ENV{canaveral.state}!="disk", PROGRAM=="/usr/lib/canaveral-os/boot-disk %k", TAG+="systemd", ENV{SYSTEMD_WANTS}+="canaveral-state-ignored.service"

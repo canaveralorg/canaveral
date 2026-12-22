@@ -1,0 +1,23 @@
+#!/bin/sh
+# Fails if the disk this system was started from has a state partition that
+# the boot did not ask for: an installed node whose boot add-on is lost must not
+# run without its state. Fails too if that disk cannot be found.
+set -eu
+fail() { echo "canaveral-state: FAIL: $*" >/dev/console; exit 1; }
+# With the add-on, mounting /var is what requires the partition.
+if tr ' ' '\n' < /proc/cmdline | grep -qxF canaveral.state=disk; then exit 0; fi
+# systemd-boot records the partition it was started from. A network boot has none.
+booted=/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+[ -e "$booted" ] || exit 0
+uuid=$(tail -c +5 "$booted" | tr -d '\0' | tr 'A-F' 'a-f')
+[ -n "$uuid" ] || fail "cannot read which partition this system was started from"
+# Once at boot, and "again" for the health probe, when a USB stick may be gone.
+part=/dev/disk/by-partuuid/$uuid
+if [ "${1:-}" != again ]; then
+  udevadm wait --timeout=90 --settle "$part" || fail "the disk this system was started from did not appear"
+fi
+[ -e "$part" ] || exit 0
+disk=$(dirname "$(readlink -f "/sys/class/block/$(basename "$(readlink -f "$part")")")")
+if grep -qxF PARTNAME=canaveral-var "$disk"/*/uevent; then
+  fail "this disk has a state partition, but its boot add-on is missing"
+fi

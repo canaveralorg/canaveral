@@ -42,10 +42,11 @@ node_stop() {
 }
 
 # Send one shell line to the node's serial console. The connection stays open
-# for 3 seconds, because a busy node reads a long line slowly.
+# for 3 seconds, because a busy node reads a long line slowly. What it
+# prints meanwhile is dropped: callers read the log.
 node_send() {
   _d=$(node_dir "$1") || return 1
-  printf '%s\n' "$2" | socat -t 3 - "UNIX-CONNECT:$_d/serial.sock"
+  printf '%s\n' "$2" | socat -t 3 - "UNIX-CONNECT:$_d/serial.sock" >/dev/null
 }
 
 # Send one command to the node's QEMU monitor.
@@ -79,13 +80,12 @@ node_wait() {
 publish() {
   valid_name "$1" || { echo "invalid version: $1" >&2; return 1; }
   mkdir -p "$work/mirror"
-  _n=0
-  for _f in "canaveral-ram_$1.efi" "canaveral_$1.efi" "canaveral_$1.root-arm64.raw"; do
-    if [ -f "$releases/$1/$_f" ]; then cp "$releases/$1/$_f" "$work/mirror/"; _n=$((_n + 1)); fi
-  done
   # One file in the RAM layout, two in the A/B layout.
-  if [ -f "$releases/$1/canaveral-ram_$1.efi" ]; then _want=1; else _want=2; fi
-  [ "$_n" -eq "$_want" ] || { echo "release $1 is not complete in $releases" >&2; return 1; }
+  if [ -f "$releases/$1/canaveral-ram_$1.efi" ]; then
+    cp "$releases/$1/canaveral-ram_$1.efi" "$work/mirror/" || return 1
+  else
+    cp "$releases/$1/canaveral_$1.efi" "$releases/$1/canaveral_$1.root-arm64.raw" "$work/mirror/" || return 1
+  fi
   (cd "$work/mirror" && sha256sum canaveral* > SHA256SUMS)
 }
 
