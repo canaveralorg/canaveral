@@ -96,7 +96,8 @@ either half of that pair is lost: the add-on asks for a state partition that is
 missing, or the disk it was started from has a state partition that no add-on
 asked for. [`state-check`](board/ram/state-check) decides the second case before
 any ordinary service starts. It waits up to 90 seconds for the disk systemd-boot
-was started from, and a node whose disk does not appear stops too. If both
+was started from. A node whose disk does not appear, or goes away during the
+check, stops too. If both
 halves are gone, nothing marks the disk as installed, and the node starts from
 memory as it would from a USB stick.
 
@@ -133,7 +134,7 @@ Lab results on 22 December 2026, arm64 under KVM unless noted:
 | `x86-boot.sh`: x86-64 under emulation, booted from a stick that stays in, beside an NVMe disk with another release | **Pass.** The release on the stick ran, brought up its e1000e NIC, mounted no disk and left the NVMe disk unchanged |
 | `disk`: installed, updated to 2, then the broken 3, with a second installed disk found first | **Pass.** `/var` and `/efi` came from the disk it was started from, and the other did not change. A newer A/B release on the mirror was ignored. Release 2 was blessed, release 3 booted three times and fell back, and `/var` survived both |
 | `missing`: installed, state partition deleted, with another installed disk and a USB stick attached | **Pass.** It stopped in emergency mode, canaverald did not start, and the other disk did not change |
-| `addon`: installed, add-on deleted, on a virtio disk and on a USB disk that appears 15 seconds late | **Pass.** Both stopped in emergency mode before canaverald could start |
+| `addon`: installed, add-on deleted, on a virtio disk and on a USB disk that appears 15 seconds late | **Pass.** Both stopped in emergency mode before canaverald could start, and again after `systemctl default` and `systemctl start canaveral-core`. So did the USB disk when it went away during the check |
 
 The UKI is 144 MB: 43 MB of kernel and the 98 MB compressed root, which stays
 in memory. On x86-64 it is 85 MB. A 2 GB node with canaverald running has 1.7 GB available.

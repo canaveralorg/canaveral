@@ -25,7 +25,8 @@ else
 fi
 if karg canaveral.layout=ram && ! karg canaveral.state=disk; then
   [ "$(findmnt -n -o FSTYPE /var)" = tmpfs ] || fail "/var is not in memory"
-  /usr/lib/canaveral-os/state-check again || fail "the state partition of this disk is not in use"
+  # Decided once, before startup: a USB stick may be gone by now.
+  systemctl -q is-active canaveral-state-check.service || fail "nothing checked this disk for a state partition"
 else
   [ "$(findmnt -n -o PARTLABEL /var)" = "canaveral-var" ] || fail "/var is not the state partition"
 fi

@@ -142,9 +142,20 @@ missing() {
 addon() {
   step "addon: installed, but the add-on that asks for the state is gone"
   lost_addon -device virtio-blk-pci,drive=disk
+  node_stop "$node"
   step "addon: the same on a USB disk that appears 15 seconds late"
   # An add-on that only slows USB disks down takes the place of the lost one.
   lost_addon -device qemu-xhci -device usb-storage,drive=disk
+  # Losing the disk must not read as a disk without state. Stand-ins take it
+  # away at two moments of the real check: while it reads the partitions, and
+  # right after it waited for the disk.
+  step "addon: the USB disk goes away during the check"
+  # shellcheck disable=SC2016 # the node expands it
+  run 'mkdir -p /run/lab /run/systemd/system/canaveral-state-check.service.d; printf "#!/bin/sh\nexit 0\n" > /run/lab/udevadm; printf "#!/bin/sh\necho 1 > /sys/block/sda/device/delete\nexec /usr/bin/cat \"\$@\"\n" > /run/lab/cat; chmod +x /run/lab/*; printf "[Service]\nEnvironment=PATH=/run/lab:/usr/sbin:/usr/bin:/sbin:/bin\n" > /run/systemd/system/canaveral-state-check.service.d/lab.conf; systemctl daemon-reload; test -e /sys/block/sda' ||
+    die "cannot prepare the check"
+  still_stopped "start canaveral-core" "the disk this system was started from went away"
+  run "rm /run/lab/cat; test ! -e /sys/block/sda" || die "the check did not lose the disk"
+  still_stopped "start canaveral-core" "the disk this system was started from went away"
 }
 lost_addon() { # lost_addon QEMU_ARGUMENTS...: how the disk is attached
   fresh; media 1 raw disk.raw
@@ -155,23 +166,33 @@ lost_addon() { # lost_addon QEMU_ARGUMENTS...: how the disk is attached
     --cmdline="usb_storage.delay_use=15" --output="$dir/slow.addon.efi" >/dev/null
   mcopy -i "$esp" "$dir/slow.addon.efi" ::/loader/addons/
   node_start "$node" -nic user,model=virtio-net-pci -drive "if=none,id=disk,format=raw,file=$dir/disk.raw" "$@"
-  node_wait "$node" "canaveral-state: FAIL: this disk has a state partition" 0 300 || die "the node ignored its state partition"
-  node_wait "$node" "Press Enter for system maintenance" 0 60 || die "the node did not stop"
+  stopped 0 "this disk has a state partition"
+  node_log "$node" 0 | grep -a "Attached SCSI disk" || true
+  # Leaving the emergency shell runs the check again.
+  still_stopped default "this disk has a state partition"
+  still_stopped "start canaveral-core" "this disk has a state partition"
+}
+still_stopped() { # still_stopped "SYSTEMCTL ARGUMENTS" REASON
+  retry_off=$(log_size "$node")
+  node_send "$node" "systemctl --no-block $1"
+  stopped "$retry_off" "$2"
+  echo "ok: systemctl $1 did not start it"
+}
+# Wait after byte OFFSET for the check to fail for REASON, then ask systemd in
+# the emergency shell: canaverald never started since boot, nor is it about to.
+stopped() { # stopped OFFSET REASON
+  node_wait "$node" "canaveral-state: FAIL: $2" "$1" 300 || die "the check did not fail: $2"
   sleep 20
-  node_send "$node" ""
+  node_send "$node" ""; tries=0
   until run "stty -echo" 10 >/dev/null 2>&1; do
-    [ "$((tries = ${tries:-0} + 1))" -lt 10 ] || die "no emergency shell"
+    [ "$((tries += 1))" -lt 10 ] || die "no emergency shell"
   done
-  # systemd's own account: never started since boot, and nothing waiting to.
   out=$(run "systemctl show -p ActiveState,ExecMainStartTimestampMonotonic canaveral-core | cat; echo jobs: \$(systemctl list-jobs --no-legend | grep -c canaveral); echo processes: \$(ps | grep -c [c]anaverald)"); echo "$out"
   expect "canaverald is not active" "$out" "^ActiveState=inactive\$"
   expect "canaverald was never started" "$out" "^ExecMainStartTimestampMonotonic=0\$"
   expect "canaverald is not waiting to start" "$out" "^jobs: 0\$"
   expect "canaverald is not running" "$out" "^processes: 0\$"
   if node_log "$node" 0 | grep -a "canaveral-health: OK"; then die "the probe passed"; fi
-  node_log "$node" 0 | grep -a "Attached SCSI disk\|canaveral-state: FAIL" || true
-  node_stop "$node"
-  echo "ok: the node stopped before canaverald could start"
 }
 
 for name in "$@"; do

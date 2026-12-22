@@ -1,7 +1,7 @@
 #!/bin/sh
-# Fails if the disk this system was started from has a state partition that
-# the boot did not ask for: an installed node whose boot add-on is lost must not
-# run without its state. Fails too if that disk cannot be found.
+# Succeeds only if it is certain that this boot leaves no node state unused: an
+# installed node whose boot add-on is lost must not run without its state. A
+# disk that cannot be found, or that goes away while it is read, fails too.
 set -eu
 fail() { echo "canaveral-state: FAIL: $*" >/dev/console; exit 1; }
 # With the add-on, mounting /var is what requires the partition.
@@ -11,13 +11,14 @@ booted=/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-44
 [ -e "$booted" ] || exit 0
 uuid=$(tail -c +5 "$booted" | tr -d '\0' | tr 'A-F' 'a-f')
 [ -n "$uuid" ] || fail "cannot read which partition this system was started from"
-# Once at boot, and "again" for the health probe, when a USB stick may be gone.
 part=/dev/disk/by-partuuid/$uuid
-if [ "${1:-}" != again ]; then
-  udevadm wait --timeout=90 --settle "$part" || fail "the disk this system was started from did not appear"
-fi
-[ -e "$part" ] || exit 0
+udevadm wait --timeout=90 --settle "$part" || fail "the disk this system was started from did not appear"
 disk=$(dirname "$(readlink -f "/sys/class/block/$(basename "$(readlink -f "$part")")")")
-if grep -qxF PARTNAME=canaveral-var "$disk"/*/uevent; then
+# Every partition of the disk must be readable, with the booted one among them.
+# Anything less says nothing about the state partition.
+gone="the disk this system was started from went away"
+partitions=$(cat "$disk/${disk##*/}"*/uevent) || fail "$gone"
+printf '%s\n' "$partitions" | grep -qixF "PARTUUID=$uuid" || fail "$gone"
+if printf '%s\n' "$partitions" | grep -qxF PARTNAME=canaveral-var; then
   fail "this disk has a state partition, but its boot add-on is missing"
 fi
