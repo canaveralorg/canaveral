@@ -11701,6 +11701,34 @@ coverage:
         tests:
           - contract_lint::contract_lint
   - capabilities:
+      - cli:environment
+      - cli:environment request
+      - cli:environment list
+      - cli:environment show
+      - cli:environment explain
+      - cli:environment cancel
+      - cli:environment renew
+      - cli:environment release
+      - cli:environment policy
+      - cli:environment set-policy
+      - cli:queue
+      - cli:org policy
+      - cli:org set-policy
+      - cli:org ceiling
+      - cli:org set-ceiling
+      - cli:installation
+      - cli:installation show
+      - cli:installation rename
+      - cli:account
+      - cli:account rename
+      - cli:placement
+      - cli:member candidates
+      - cli:member audit-show
+    checks:
+      - job: core/foundation
+        tests:
+          - http::environment_cli_requests_reads_and_bounds_environments
+  - capabilities:
       - cli:database
       - cli:database list
       - cli:database show

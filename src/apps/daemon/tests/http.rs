@@ -6245,6 +6245,171 @@ async fn database_cli_connects_and_disconnects_the_project_service() {
 }
 
 #[tokio::test]
+async fn environment_cli_requests_reads_and_bounds_environments() {
+    let f = Fixture::build().await;
+    seed_ephemeral_matrix(&f, "renewEphemeral").await;
+    let server = f.serve().await;
+    let directory = tempfile::tempdir().unwrap();
+    let session = |actor: &str| {
+        let path = directory.path().join(actor);
+        let token = f.auth(actor).0.as_deref().unwrap();
+        let token = token.strip_prefix("Bearer ").unwrap();
+        private_test_file(
+            &path,
+            &json!({"token": token, "origin": server.base}).to_string(),
+        );
+        path
+    };
+    let owner = session("project_owner");
+    let org_owner = session("organisation_owner");
+    let operator = session("operator");
+    let org = f.org.to_string();
+    let project = f.project.project_id.to_string();
+    let file = |name: &str, value: Value| {
+        let path = directory.path().join(name);
+        std::fs::write(&path, value.to_string()).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let mut submit = json!(ephemeral_spec());
+    submit.as_object_mut().unwrap().remove("queueDeadline");
+    submit["queueTtlSeconds"] = json!(1800);
+    let spec = file("request.json", submit);
+    let policy = file("policy.json", json!(EphemeralPolicy::default()));
+    let request = id(6100).to_string();
+    let env = |tail: &[&str]| {
+        let mut args = vec!["environment", "--organisation", &org, "--project", &project];
+        args.extend_from_slice(tail);
+        args.into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let run = |session: &std::path::Path, args: Vec<String>| {
+        let session = session.to_owned();
+        let server = &server;
+        async move {
+            let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+            cli(server, &session, &args).await
+        }
+    };
+    let words = |args: &[&str]| args.iter().copied().map(str::to_owned).collect::<Vec<_>>();
+
+    let submitted = run(&owner, env(&["request", &request, "--spec", &spec])).await;
+    assert_eq!(submitted["id"], request);
+    let generation = submitted["generation"].as_u64().unwrap().to_string();
+    assert_eq!(run(&owner, env(&["show", &request])).await["id"], request);
+    let listed = run(&owner, env(&["list"])).await;
+    assert!(listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["id"] == request));
+    assert!(run(&owner, env(&["explain", &request])).await.is_object());
+    assert!(run(&operator, words(&["queue"])).await["waiting"].is_u64());
+    let cancelled = run(
+        &owner,
+        env(&["cancel", &request, "--generation", &generation]),
+    )
+    .await;
+    assert_eq!(cancelled["id"], request);
+    assert_ne!(cancelled["state"], submitted["state"]);
+    let leased = ephemeral_request_id("project_owner").to_string();
+    let first = ephemeral_generation("project_owner").to_string();
+    let renewed = run(
+        &owner,
+        env(&[
+            "renew",
+            &leased,
+            "--generation",
+            &first,
+            "--ttl-seconds",
+            "4000",
+        ]),
+    )
+    .await;
+    assert_eq!(renewed["id"], leased);
+    let generation = renewed["generation"].as_u64().unwrap().to_string();
+    let released = run(
+        &owner,
+        env(&["release", &leased, "--generation", &generation]),
+    )
+    .await;
+    assert_ne!(released["state"], renewed["state"]);
+
+    let impact = |value: &Value| {
+        assert!(value["waitingOverLimit"].is_u64(), "{value}");
+    };
+    impact(
+        &run(
+            &operator,
+            words(&["org", "set-ceiling", &org, "--spec", &policy]),
+        )
+        .await,
+    );
+    assert!(run(&operator, words(&["org", "ceiling", &org]))
+        .await
+        .is_object());
+    impact(
+        &run(
+            &org_owner,
+            words(&["org", "set-policy", &org, "--spec", &policy]),
+        )
+        .await,
+    );
+    assert!(run(&org_owner, words(&["org", "policy", &org]))
+        .await
+        .is_object());
+    impact(&run(&owner, env(&["set-policy", "--spec", &policy])).await);
+    assert!(run(&owner, env(&["policy"])).await.is_object());
+
+    let installation = run(&operator, words(&["installation", "show"])).await;
+    let version = installation["version"].as_u64().unwrap().to_string();
+    let renamed = run(
+        &operator,
+        words(&["installation", "rename", "Renamed", "--version", &version]),
+    )
+    .await;
+    assert_eq!(renamed["name"], "Renamed");
+    let me = run(&owner, words(&["whoami"])).await;
+    let version = me["account"]["version"].as_u64().unwrap().to_string();
+    let account = run(
+        &owner,
+        words(&["account", "rename", "New name", "--version", &version]),
+    )
+    .await;
+    assert_eq!(account["displayName"], "New name");
+    let placement = run(
+        &operator,
+        words(&[
+            "placement",
+            "--architecture",
+            "aarch64",
+            "--role",
+            "vm",
+            "--bucket",
+            "permanent",
+            "--cpu-millicores",
+            "1",
+            "--memory-bytes",
+            "0",
+        ]),
+    )
+    .await;
+    assert!(placement.get("decision").is_some());
+
+    let member = |tail: &[&str]| {
+        let mut args = vec!["member", "--organisation", &org];
+        args.extend_from_slice(tail);
+        args.into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let candidates = run(&org_owner, member(&["--project", &project, "candidates"])).await;
+    assert!(candidates["items"].is_array());
+    let audit = run(&org_owner, member(&["audit"])).await;
+    let setup = audit["items"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        run(&org_owner, member(&["audit-show", &setup])).await["id"],
+        setup
+    );
+    server.stop().await;
+}
+#[tokio::test]
 async fn volume_http_replay_watch_and_missing_foreign_match() {
     let f = Fixture::build().await;
     let server = f.serve().await;
