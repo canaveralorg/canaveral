@@ -33,7 +33,8 @@ expect "automatic updates are off" "$out" "^timers: disabled$"
 run "echo node-state-survives > /var/lib/canaveral-marker" >/dev/null || die "cannot write /var"
 
 step "2. update to release 2"
-decoy canaveral-ram_9.efi
+# With a version 9 root slot image too, only the UKI's name keeps version 9 out.
+decoy canaveral-ram_9.efi canaveral_9.root-arm64.raw
 publish 2
 update
 out=$(run "ls /efi/EFI/Linux")

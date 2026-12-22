@@ -79,9 +79,13 @@ node_wait() {
 publish() {
   valid_name "$1" || { echo "invalid version: $1" >&2; return 1; }
   mkdir -p "$work/mirror"
-  for _f in "$releases/$1/canaveral_$1.efi" "$releases/$1/canaveral-ram_$1.efi" "$releases/$1/canaveral_$1.root-arm64.raw"; do
-    if [ -f "$_f" ]; then cp "$_f" "$work/mirror/"; fi
+  _n=0
+  for _f in "canaveral-ram_$1.efi" "canaveral_$1.efi" "canaveral_$1.root-arm64.raw"; do
+    if [ -f "$releases/$1/$_f" ]; then cp "$releases/$1/$_f" "$work/mirror/"; _n=$((_n + 1)); fi
   done
+  # One file in the RAM layout, two in the A/B layout.
+  if [ -f "$releases/$1/canaveral-ram_$1.efi" ]; then _want=1; else _want=2; fi
+  [ "$_n" -eq "$_want" ] || { echo "release $1 is not complete in $releases" >&2; return 1; }
   (cd "$work/mirror" && sha256sum canaveral* > SHA256SUMS)
 }
 

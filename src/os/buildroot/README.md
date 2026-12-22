@@ -29,7 +29,7 @@ newer systemd, listed under [findings](#findings).
 | `scripts/post-build.sh` | Writes `IMAGE_VERSION`, makes `/efi` and points the sysupdate transfer at this architecture |
 | `scripts/post-image.sh` | Checks that the kernel has every option its fragments ask for, then builds the UKI, the root slot image, the ESP and the GPT disk with genimage |
 | `scripts/ram-init` | First program of the [RAM layout](#the-ram-layout): mounts the root from memory |
-| `board/ram/` | udev rule and helper that find the partitions on the booted disk |
+| `board/ram/` | udev rules, helper and unit that find the partitions on the booted disk, and stop a node that does not use its state |
 
 The layout follows Home Assistant OS, the largest Buildroot-based appliance:
 one external tree, a generic defconfig per architecture rather than per
@@ -89,9 +89,14 @@ The A/B layout stays the default.
 even one that holds an installed Canaveral OS. The disk image's boot partition
 has an add-on, `loader/addons/state.addon.efi`, that systemd-boot's stub adds to
 the command line of every release started from that partition. It mounts the
-state partition, and a node whose state partition is missing stops in
-emergency mode. A permanent node with a failed disk therefore cannot come up
-as a blank new one.
+state partition.
+
+**An installed node stops in emergency mode instead of starting blank** when
+either half of that pair is lost: the add-on asks for a state partition that is
+missing, or the disk it was started from has a state partition that no add-on
+asked for. In the second case canaverald can start before the disk is found,
+and is then stopped. If both are gone, nothing marks the disk as installed, and
+the node starts from memory as it would from a USB stick.
 
 **The state comes from the disk the node was started from.** Labels alone
 would also match a second installed disk or a USB stick. A udev rule in
@@ -126,6 +131,7 @@ Lab results on 22 December 2026, arm64 under KVM unless noted:
 | `x86-boot.sh`: x86-64 under emulation, booted from a stick that stays in, beside an NVMe disk with another release | **Pass.** The release on the stick ran, brought up its e1000e NIC, mounted no disk and left the NVMe disk unchanged |
 | `disk`: installed, updated to 2, then the broken 3, with a second installed disk found first | **Pass.** `/var` and `/efi` came from the disk it was started from, and the other did not change. A newer A/B release on the mirror was ignored. Release 2 was blessed, release 3 booted three times and fell back, and `/var` survived both |
 | `missing`: installed, state partition deleted, with another installed disk and a USB stick attached | **Pass.** It stopped in emergency mode, canaverald did not start, and the other disk did not change |
+| `addon`: installed, add-on deleted | **Pass.** It found the unused state partition, stopped in emergency mode and never passed its probe |
 
 The UKI is 144 MB: 43 MB of kernel and the 98 MB compressed root, which stays
 in memory. On x86-64 it is 85 MB. A 2 GB node with canaverald running has 1.7 GB available.

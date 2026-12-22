@@ -23,13 +23,15 @@ sed -i "s/\.root-arm64\.raw/.root-$5.raw/" "$target/usr/lib/sysupdate.d/10-root.
 ram=$(dirname "$0")/../board/ram
 boot_disk=$target/usr/lib/canaveral-os/boot-disk
 rules=$target/usr/lib/udev/rules.d/61-canaveral-boot-disk.rules
-rm -f "$boot_disk" "$rules"
+unit=$target/usr/lib/systemd/system/canaveral-state-ignored.service
+rm -f "$boot_disk" "$rules" "$unit"
 if [ "${CANAVERAL_OS_LAYOUT:-ab}" = ram ]; then
   rm -f "$target/usr/lib/sysupdate.d/10-root.transfer"
   sed -i "s/canaveral_@/canaveral-ram_@/" "$target/usr/lib/sysupdate.d/20-uki.transfer"
   : > "$target/etc/fstab"
   install -m 0755 "$ram/boot-disk" "$boot_disk"
   install -m 0644 "$ram/61-canaveral-boot-disk.rules" "$rules"
+  install -m 0644 "$ram/canaveral-state-ignored.service" "$unit"
 fi
 
 # Mount point for the ESP on the read-only root.

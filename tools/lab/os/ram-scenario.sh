@@ -9,7 +9,9 @@
 #     second installed disk in the same machine stays untouched
 #   missing: installed, but the state partition is gone; the node stops, even
 #     with another installed disk and a Canaveral USB stick attached
-# Usage: ram-scenario.sh [network|usb|disk|missing]...
+#   addon: installed, but the add-on that asks for the state is gone; the node
+#     stops too
+# Usage: ram-scenario.sh [network|usb|disk|missing|addon]...
 # Each step has its own machine, so separate runs can go side by side.
 set -eu
 CANAVERAL_OS_RELEASES=${CANAVERAL_OS_RELEASES:-${CANAVERAL_OS_WORK:-$HOME/canaveral-os}/releases-buildroot-arm64-ram}
@@ -17,7 +19,7 @@ CANAVERAL_OS_RELEASES=${CANAVERAL_OS_RELEASES:-${CANAVERAL_OS_WORK:-$HOME/canave
 node=ram
 . "$(dirname "$0")/steps.sh"
 [ "$mirror_port" = 8080 ] || { echo "the image's sysupdate transfers expect the mirror on port 8080" >&2; exit 2; }
-[ $# -gt 0 ] || set -- network usb disk missing
+[ $# -gt 0 ] || set -- network usb disk missing addon
 echo "releases: $releases"
 
 mirror=0
@@ -66,11 +68,15 @@ usb() {
   out=$(run "$ram_facts"); echo "$out"
   in_memory 1 "$out"
   expect "it sees the stick and the disk" "$out" '^disks: sda vda$'
+  core=/usr/lib/canaveral-core/canaverald
+  before=$(run "sha256sum $core") || die "cannot read $core"
   node_monitor "$node" "device_del usb-stick"; sleep 5
-  # Drop the page cache, so programs have to be read again from the image.
-  out=$(run "echo 3 > /proc/sys/vm/drop_caches; $ram_facts; cat /usr/bin/* /usr/lib/canaveral-core/* | wc -c")
+  # Drop the page cache, so the program has to be read again from the image.
+  after=$(run "sync; echo 3 > /proc/sys/vm/drop_caches && sha256sum $core") || die "cannot read $core without the stick"
+  expect "a program reads the same without the stick" "$after" "^$before\$"
+  out=$(run "$ram_facts")
   expect "the stick is gone" "$out" '^disks: vda$'
-  expect "the node still runs without it" "$out" '^core: active$'
+  in_memory 1 "$out"
   power_off
   [ "$(sum usb.raw)" = "$stick" ] || die "the stick changed"
   [ "$(sum disk.raw)" = "$disk" ] || die "the installed disk changed"
@@ -133,9 +139,27 @@ missing() {
   echo "ok: the node stopped, and did not use the other disk's state"
 }
 
+addon() {
+  step "addon: installed, but the add-on that asks for the state is gone"
+  fresh; media 1 raw disk.raw
+  start=$(/usr/sbin/sfdisk --json "$dir/disk.raw" | jq ".partitiontable.partitions[0].start")
+  mdel -i "$dir/disk.raw@@$((start * 512))" ::/loader/addons/state.addon.efi
+  node_start "$node"
+  node_wait "$node" "canaveral-state: FAIL" 0 300 || die "the node ignored its state partition"
+  node_wait "$node" "You are in emergency mode" 0 60 || die "the node did not stop"
+  sleep 30
+  if node_log "$node" 0 | grep -a -q "canaveral-health: OK"; then die "the node came up blank"; fi
+  # canaverald may have started before the disk was found; it must be stopped.
+  if node_log "$node" 0 | grep -a -q "Started Canaveral Core"; then
+    node_log "$node" 0 | grep -a -q "Stopped Canaveral Core" || die "canaverald is still running"
+    echo "note: canaverald had started, and was stopped"
+  fi
+  echo "ok: the node stopped instead of starting blank"
+}
+
 for name in "$@"; do
   case $name in
-    network|usb|disk|missing) node=ram-$name; "$name"; node_stop "$node" ;;
+    network|usb|disk|missing|addon) node=ram-$name; "$name"; node_stop "$node" ;;
     *) echo "unknown step: $name" >&2; exit 2 ;;
   esac
 done

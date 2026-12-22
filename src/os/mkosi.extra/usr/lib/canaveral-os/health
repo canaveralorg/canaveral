@@ -25,6 +25,7 @@ else
 fi
 if karg canaveral.layout=ram && ! karg canaveral.state=disk; then
   [ "$(findmnt -n -o FSTYPE /var)" = tmpfs ] || fail "/var is not in memory"
+  [ ! -e /dev/canaveral/canaveral-var ] || fail "the state partition of this disk is not in use"
 else
   [ "$(findmnt -n -o PARTLABEL /var)" = "canaveral-var" ] || fail "/var is not the state partition"
 fi
