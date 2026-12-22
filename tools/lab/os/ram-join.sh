@@ -69,7 +69,7 @@ offer() {
 boot() { # boot NODE: a machine with the serial number and no disk
   node=$1; dir=$(node_dir "$node"); node_stop "$node"; sleep 1
   rm -rf "$dir"; mkdir -p "$dir"; cp /usr/share/AAVMF/AAVMF_VARS.fd "$dir/vars.fd"
-  node_start_network "$node" "$releases/1" canaveral-ram_1.efi -smbios "type=1,serial=$serial"
+  node_start_network "$node" "$releases/1" canaveral-ram-net_1.efi -smbios "type=1,serial=$serial"
   booted 1 0
   # shellcheck disable=SC2016 # the node expands it
   out=$(run 'cat /sys/class/dmi/id/product_serial; echo disks: $(ls /sys/block | grep -v ^loop)')

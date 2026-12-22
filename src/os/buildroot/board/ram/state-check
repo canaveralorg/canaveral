@@ -1,20 +1,10 @@
 #!/bin/sh
-# Succeeds only if this boot is meant to run without a state partition: from the
-# network, or from a boot partition named canaveral-live. An installed node whose
-# boot add-on is lost has another name there and must not start blank. Only that
-# one partition is read, so nothing hangs on which others are found.
+# Every medium that starts this system says what the node keeps: the disk
+# image's add-on says canaveral.state=disk, and mounting /var then requires the
+# partition. The USB image's add-on and the network image say
+# canaveral.state=none. A boot that says neither is an installed node that lost
+# its add-on, or a release file started as it is, and must not start blank.
 set -eu
-fail() { echo "canaveral-state: FAIL: $*" >/dev/console; exit 1; }
-# With the add-on, mounting /var is what requires the partition.
-if tr ' ' '\n' < /proc/cmdline | grep -qxF canaveral.state=disk; then exit 0; fi
-# systemd-boot records the partition it was started from. A network boot has none.
-booted=/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
-[ -e "$booted" ] || exit 0
-uuid=$(tail -c +5 "$booted" | tr -d '\0' | tr 'A-F' 'a-f')
-[ -n "$uuid" ] || fail "cannot read which partition this system was started from"
-part=/dev/disk/by-partuuid/$uuid
-udevadm wait --timeout=90 "$part" || fail "the disk this system was started from did not appear"
-partition=$(cat "/sys/class/block/$(basename "$(readlink -f "$part")")/uevent") ||
-  fail "the disk this system was started from went away"
-printf '%s\n' "$partition" | grep -qxF PARTNAME=canaveral-live ||
-  fail "this is an installed disk, but its boot add-on is missing"
+if tr ' ' '\n' < /proc/cmdline | grep -qxE 'canaveral\.state=(disk|none)'; then exit 0; fi
+echo "canaveral-state: FAIL: this boot does not say whether the node keeps its state; an installed disk lost its boot add-on" >/dev/console
+exit 1

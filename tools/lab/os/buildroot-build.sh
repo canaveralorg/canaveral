@@ -44,7 +44,7 @@ rel=$work/releases-buildroot-$arch/$version name=canaveral_$version
 set -- "$name.root-$arch.raw"
 if [ "$layout" = ram ]; then
   rel=$work/releases-buildroot-$arch-ram/$version name=canaveral-ram_$version
-  set -- "$name.usb.raw"
+  set -- "$name.usb.raw" "canaveral-ram-net_$version.efi"
 fi
 rm -rf "$rel"; mkdir -p "$rel"
 for f in "$name.raw" "$name.efi" "$@"; do

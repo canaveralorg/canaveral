@@ -33,17 +33,17 @@ kernel=$bin/Image
 [ -f "$kernel" ] || kernel=$bin/bzImage
 ukify=$HOST_DIR/bin/ukify
 [ -x "$ukify" ] || ukify=ukify
-build_uki() { # build_uki CMDLINE [UKIFY OPTIONS...]
-  cmdline=$1; shift
+build_uki() { # build_uki NAME CMDLINE [UKIFY OPTIONS...]
+  uki=$bin/$1.efi cmdline=$2; shift 2
   "$ukify" build --linux="$kernel" --stub="$stub" \
     --os-release=@"$TARGET_DIR/usr/lib/os-release" \
-    --cmdline="$cmdline ro console=$console panic=10" "$@" --output="$bin/$name.efi"
+    --cmdline="$cmdline ro console=$console panic=10" "$@" --output="$uki"
 }
 case $layout in
 ab)
   # The kernel with no initrd, and a command line that only boots this
   # release's root slot.
-  build_uki "root=PARTLABEL=$name rootfstype=erofs" ;;
+  build_uki "$name" "root=PARTLABEL=$name rootfstype=erofs" ;;
 ram)
   # The whole release in one file: the initramfs carries the root image.
   # gpt_auto is off so systemd never mounts a partition it finds by itself.
@@ -62,7 +62,12 @@ ram)
   done
   cp "$bin/rootfs.erofs" "$ram/"
   (cd "$ram" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) > "$bin/ram.cpio"
-  build_uki "canaveral.layout=ram canaveral.release=$CANAVERAL_OS_VERSION systemd.gpt_auto=0" \
+  # The release file does not say whether the node keeps state: the medium it
+  # is on does, with an add-on. A network boot has no add-ons, so it gets its
+  # own copy, under a name that sysupdate never installs on a disk.
+  cmdline_ram="canaveral.layout=ram canaveral.release=$CANAVERAL_OS_VERSION systemd.gpt_auto=0"
+  build_uki "$name" "$cmdline_ram" --initrd="$bin/ram.cpio"
+  build_uki "canaveral-ram-net_$CANAVERAL_OS_VERSION" "$cmdline_ram canaveral.state=none" \
     --initrd="$bin/ram.cpio" ;;
 esac
 
@@ -79,16 +84,19 @@ cp "$bin/$name.efi" "$bin/esp/EFI/Linux/"
 echo 'timeout 0' > "$bin/esp/loader/loader.conf"
 
 if [ "$layout" = ram ]; then
-  # Two media with the same release. The USB image is only an ESP, named
-  # canaveral-live to say that the node keeps nothing. The disk image adds a state partition and an add-on that
-  # systemd-boot applies to every release: it mounts that partition from the
-  # disk the node was started from (see board/ram), and a node whose state is
-  # missing stops instead of starting blank.
-  mkdir -p "$bin/esp-disk/loader/addons"
-  cp -R "$bin/esp/." "$bin/esp-disk/"
-  "$ukify" build --stub="$(dirname "$stub")/addon$efiarch.efi.stub" \
-    --cmdline="canaveral.state=disk systemd.mount-extra=/dev/canaveral/canaveral-var:/var:ext4:nosuid,nodev systemd.mount-extra=/dev/canaveral/esp:/efi:vfat:umask=0077,noauto,x-systemd.automount" \
-    --output="$bin/esp-disk/loader/addons/state.addon.efi"
+  # Two media with the same release, each with an add-on that systemd-boot's
+  # stub applies to every release on it. The USB image is only an ESP, and its
+  # add-on says the node keeps nothing. The disk image has a state partition,
+  # and its add-on mounts that from the disk the node was started from (see
+  # board/ram). A node whose state is missing stops instead of starting blank.
+  addon() { # addon DIRECTORY NAME CMDLINE
+    mkdir -p "$bin/$1/loader/addons"
+    "$ukify" build --stub="$(dirname "$stub")/addon$efiarch.efi.stub" \
+      --cmdline="$3" --output="$bin/$1/loader/addons/$2.addon.efi"
+  }
+  cp -R "$bin/esp" "$bin/esp-disk"
+  addon esp live "canaveral.state=none"
+  addon esp-disk state "canaveral.state=disk systemd.mount-extra=/dev/canaveral/canaveral-var:/var:ext4:nosuid,nodev systemd.mount-extra=/dev/canaveral/esp:/efi:vfat:umask=0077,noauto,x-systemd.automount"
   cfg=$bin/genimage-$name.cfg
   cat > "$cfg" <<CFG
 image esp.vfat {
@@ -106,7 +114,7 @@ image var.ext4 {
 }
 image $name.usb.raw {
   hdimage { partition-table-type = "gpt" }
-  partition "canaveral-live" {
+  partition "esp" {
     partition-type-uuid = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
     image = "esp.vfat"
   }

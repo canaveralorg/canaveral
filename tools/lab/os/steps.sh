@@ -7,10 +7,17 @@ die() { echo "FAIL: $*" >&2; exit 1; }
 
 # Run a shell line on the node, print its output, and fail unless both the
 # serial round trip and the command succeed. The output starts at a marker
-# on its own line; booted() turns the console's echo off.
+# on its own line; booted() turns the console's echo off. The console sometimes
+# loses a line, so one that does not start is sent again, after Ctrl-U clears
+# what did arrive. The shell remembers the tag and never runs a line twice.
 run() {
   run_off=$(log_size "$node"); run_tag="__done_$(date +%s%N)"
-  node_send "$node" "echo; echo begin$run_tag; $1; echo $run_tag rc=\$?" || return 1
+  run_line="[ \"\$lab\" = $run_tag ] || { lab=$run_tag; echo; echo begin$run_tag; $1; echo $run_tag rc=\$?; }"
+  node_send "$node" "$run_line" || return 1
+  if ! node_wait "$node" "^begin$run_tag\$" "$run_off" 20 2>/dev/null; then
+    echo "note: the console lost a line, sending it again" >&2
+    node_send "$node" "$(printf '\025')$run_line" || return 1
+  fi
   node_wait "$node" "^$run_tag rc=" "$run_off" "${2:-120}" || return 1
   run_out=$(node_log "$node" "$run_off" | sed -n "/^begin$run_tag\$/,/^$run_tag rc=/p")
   printf '%s\n' "$run_out" | sed '1d;$d'
@@ -42,7 +49,9 @@ update() {
 $update_out"
   printf "%s\n" "$update_out" | grep -a "Successfully installed" || die "sysupdate installed nothing"
 }
-reboot_node() { reboot_off=$(log_size "$node"); node_send "$node" "systemctl reboot"; }
+# Run a shell line that ends the shell it is typed in, once that has answered.
+later() { run "(sleep 3; $1) & true" >/dev/null || die "the node did not take: $1"; }
+reboot_node() { reboot_off=$(log_size "$node"); later "systemctl reboot"; }
 
 # What a node in the RAM layout says about itself, and the checks shared by the
 # boots that keep nothing.

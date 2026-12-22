@@ -77,29 +77,29 @@ from an NVMe disk with an Intel e1000e NIC and waits for its NIC and its probe.
 `CANAVERAL_OS_LAYOUT=ram` builds a second layout, a test the owner asked for
 on 22 December 2026. The whole release is one UKI: its initramfs holds the
 erofs root, [`ram-init`](scripts/ram-init) mounts it from memory and hands
-over to systemd. The same file boots from the network, a USB stick or a disk.
-The A/B layout stays the default.
+over to systemd. It boots from the network, a USB stick or a disk. The A/B
+layout stays the default.
 
-| Started from | `/var` | After a reboot |
-| --- | --- | --- |
-| Network, or the `.usb.raw` image | Memory | The node starts from nothing |
-| The `.raw` image on a disk | The `canaveral-var` partition | State is kept |
+| Started from | Its command line says | `/var` | After a reboot |
+| --- | --- | --- | --- |
+| Network, with `canaveral-ram-net_VERSION.efi` | `canaveral.state=none` | Memory | The node starts from nothing |
+| The `.usb.raw` image | `canaveral.state=none`, from an add-on | Memory | The node starts from nothing |
+| The `.raw` image on a disk | `canaveral.state=disk`, from an add-on | The `canaveral-var` partition | State is kept |
+| Anything else | Neither | None | The node stops |
 
-**A node never picks between the two by itself.** By default it mounts no disk,
-even one that holds an installed Canaveral OS. The disk image's boot partition
-has an add-on, `loader/addons/state.addon.efi`, that systemd-boot's stub adds to
-the command line of every release started from that partition. It mounts the
-state partition.
+**A node never picks between them by itself.** It mounts no disk unless told to,
+even one that holds an installed Canaveral OS. The release file itself says
+nothing about state. Each image's boot partition has an add-on in
+`loader/addons/` that systemd-boot's stub adds to the command line of every
+release started from it, and the disk image's add-on also mounts the state
+partition. A network boot reads no add-ons, so it has its own copy of the
+release.
 
 **An installed node stops in emergency mode instead of starting blank** when
-either half of that pair is lost: the add-on asks for a state partition that is
-missing, or an installed disk starts without its add-on.
-[`state-check`](board/ram/state-check) decides the second case before any
-ordinary service starts. It waits up to 90 seconds for the disk systemd-boot
-was started from. A node whose disk does not appear, or goes away during the
-check, stops too. Only a network boot, or a boot partition named
-`canaveral-live` as in the USB image, may run without state. An installed disk's
-boot partition is named `esp`, so it stops even when both halves are gone.
+its state partition is missing, its add-on is missing, or both are.
+[`state-check`](board/ram/state-check) decides the last two before any ordinary
+service starts. It reads only the command line, so nothing depends on which
+disks or firmware variables the node finds.
 
 **The state comes from the disk the node was started from.** Labels alone
 would also match a second installed disk or a USB stick. A udev rule in
@@ -130,11 +130,11 @@ Lab results on 22 December 2026, arm64 under KVM unless noted:
 | Step | Result |
 | --- | --- |
 | `network`: no disk, booted by UEFI over TFTP | **Pass.** Root and `/var` in memory, no block device, canaverald running. A marker in `/var` was gone after a reboot. The probe refused the same system started from a file |
-| `usb`: booted from a stick beside a disk with an installed release | **Pass.** Neither was mounted or changed. The node ran on after the stick was removed and its page cache dropped |
+| `usb`: booted from a stick beside a disk with an installed release | **Pass.** Neither was mounted or changed. The node ran on and passed its probe again after the stick was removed and its page cache dropped |
 | `x86-boot.sh`: x86-64 under emulation, booted from a stick that stays in, beside an NVMe disk with another release | **Pass.** The release on the stick ran, brought up its e1000e NIC, mounted no disk and left the NVMe disk unchanged |
 | `disk`: installed, updated to 2, then the broken 3, with a second installed disk found first | **Pass.** `/var` and `/efi` came from the disk it was started from, and the other did not change. A newer A/B release on the mirror was ignored. Release 2 was blessed, release 3 booted three times and fell back, and `/var` survived both |
 | `missing`: installed, state partition deleted, with another installed disk and a USB stick attached | **Pass.** It stopped in emergency mode, canaverald did not start, and the other disk did not change |
-| `addon`: installed, add-on deleted, on a virtio disk and on a USB disk that appears 15 seconds late | **Pass.** Both stopped in emergency mode before canaverald could start, and again after `systemctl default` and `systemctl start canaveral-core`. So did the USB disk when it went away during the check, and a disk that had lost its state partition too |
+| `addon`: installed, add-on deleted; the same with the state partition deleted too; and the plain release file started over the network | **Pass.** All three stopped in emergency mode before canaverald could start, and again after `systemctl default` and `systemctl start canaveral-core` |
 
 The UKI is 144 MB: 43 MB of kernel and the 98 MB compressed root, which stays
 in memory. On x86-64 it is 85 MB. A 2 GB node with canaverald running has 1.7 GB available.
