@@ -55,13 +55,13 @@ mirror_start
 
 step "1. install and boot release 1"
 node_start "$node"; booted 1 0
-out=$(run "grep IMAGE_VERSION /usr/lib/os-release; findmnt -n -o PARTLABEL /; findmnt -n -o PARTLABEL /var; findmnt -n -o OPTIONS / | tr , '\n' | grep -x ro; systemctl is-enabled systemd-sysupdate.timer || true; ls /efi/EFI/Linux")
+out=$(run "grep IMAGE_VERSION /usr/lib/os-release; findmnt -n -o PARTLABEL /; findmnt -n -o PARTLABEL /var; findmnt -n -o OPTIONS / | tr , '\n' | grep -x ro; echo timers: \$(systemctl show -P UnitFileState systemd-sysupdate.timer systemd-sysupdate-reboot.timer | sort -u); ls /efi/EFI/Linux")
 echo "$out"
 expect "release 1 runs" "$out" 'IMAGE_VERSION="1"'
 expect "root is slot canaveral_1" "$out" '^canaveral_1$'
 expect "root is read-only" "$out" '^ro$'
 expect "/var is the state partition" "$out" '^canaveral-var$'
-expect "automatic updates are off" "$out" '^disabled$'
+expect "automatic updates are off" "$out" "^timers: disabled$"
 run "echo node-state-survives > /var/lib/canaveral-marker" >/dev/null || die "cannot write /var"
 
 step "2. update to release 2"
@@ -71,7 +71,7 @@ out=$(run "ls /efi/EFI/Linux")
 expect "release 2 staged with 3 tries" "$out" 'canaveral_2+3-0\.efi'
 reboot_node; off=$reboot_off
 booted 2 "$off"
-node_wait "$node" "Finished.*systemd-bless-boot" "$off" 60 || die "release 2 was not blessed"
+node_wait "$node" "Finished.*\\(systemd-bless-boot\\|Mark the Current Boot Loader Entry as Good\\)" "$off" 60 || die "release 2 was not blessed"
 out=$(run "grep IMAGE_VERSION /usr/lib/os-release; findmnt -n -o PARTLABEL /; ls /efi/EFI/Linux; cat /var/lib/canaveral-marker")
 echo "$out"
 expect "release 2 runs" "$out" 'IMAGE_VERSION="2"'

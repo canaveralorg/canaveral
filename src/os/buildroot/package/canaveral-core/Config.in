@@ -1,0 +1,9 @@
+config BR2_PACKAGE_CANAVERAL_CORE
+	bool "canaveral-core"
+	depends on BR2_aarch64 || BR2_x86_64
+	depends on BR2_TOOLCHAIN_USES_GLIBC
+	depends on BR2_INIT_SYSTEMD
+	help
+	  canaverald and the canaveral CLI from a published Canaveral
+	  release, installed where `canaverald install` puts them on
+	  other Linux hosts, with the same unit and service account.

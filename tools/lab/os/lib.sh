@@ -35,7 +35,9 @@ node_send() {
 }
 
 # Serial output without carriage returns and terminal escape sequences.
-strip_escapes() { tr -d '\r' | sed 's/\x1b\[[0-9;=?!]*[a-zA-Z]//g; s/\x1b\][0-9]*\x07//g'; }
+# Operating system commands (ESC ]) end with BEL or with ESC \; systemd 258
+# and later wraps every shell prompt and command in OSC 3008 context marks.
+strip_escapes() { tr -d '\r' | sed 's/\x1b\[[0-9;=?!]*[a-zA-Z]//g; s/\x1b\][^\x07\x1b]*\(\x07\|\x1b\\\)//g'; }
 
 log_size() { _d=$(node_dir "$1") || return 1; wc -c < "$_d/serial.log" 2>/dev/null || echo 0; }
 

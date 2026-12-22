@@ -28,6 +28,11 @@ Proposed direction, chosen for the prototype on 3 December 2026:
   canaverald, with no SSH, getty or shell. The prototype keeps a serial shell
   for the lab.
 
+On 22 December 2026 the owner asked for a Buildroot test. It builds the same
+image contract from source, in [`buildroot/`](buildroot/README.md), and
+runs the same lab scenario. The direction above stands until the owner
+decides from its results.
+
 Considered and not chosen:
 
 | Option | Why not |

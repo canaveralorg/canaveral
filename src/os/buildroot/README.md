@@ -1,0 +1,143 @@
+# Canaveral OS on Buildroot (test)
+
+A test, started on 22 December 2026 at the owner's request, of building
+[Canaveral OS](../README.md) with [Buildroot](https://buildroot.org) instead of
+Debian packages and mkosi. It does not change the proposed direction in
+[`src/os/README.md`](../README.md#decision); that choice stays with the owner
+and is made from what this test shows.
+
+The test keeps the image contract and changes only how the image is built:
+the same partition layout, labels and partition types, the same erofs root
+slots and unified kernel images (UKIs), the same `systemd-sysupdate`
+transfers, systemd-boot boot counting, health probe and `/var` state
+partition. The rootfs overlay is `src/os/mkosi.extra` itself, so both builds
+share one copy of those files, and the outputs have the names the mkosi
+build gives them. The lab's [`scenario.sh`](../../../tools/lab/os/scenario.sh)
+therefore runs on either build without changes.
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `external.desc`, `Config.in`, `external.mk` | The `BR2_EXTERNAL` tree `CANAVERAL_OS`. No own packages yet |
+| `configs/canaveral_aarch64_defconfig` | Generic arm64 UEFI machine |
+| `board/common/kernel.config` | Kernel fragment added to the architecture's default configuration |
+| `scripts/post-build.sh` | Writes `IMAGE_VERSION`, makes `/efi`, enables the health probe and disables the sysupdate timers |
+| `scripts/post-image.sh` | Builds the UKI, the root slot image, the ESP and the GPT disk with genimage |
+
+The layout follows Home Assistant OS, the largest Buildroot-based appliance:
+one external tree, a generic defconfig per architecture rather than per
+board, and shared kernel fragments.
+
+How the pieces map:
+
+| Piece | mkosi build | Buildroot build |
+| --- | --- | --- |
+| Packages | Debian 13 binaries | Built from source by Buildroot 2026.11, pinned by commit |
+| C library | Debian glibc | glibc from Buildroot's own toolchain |
+| Kernel | Debian `linux-image-arm64` with a generic initrd | The arm64 default configuration and `kernel.config`, booted with no initrd |
+| Root | erofs, lz4hc, written by systemd-repart | erofs, lz4hc, written by Buildroot |
+| UKI | mkosi | `ukify` with the systemd-boot stub Buildroot built |
+| Disk | systemd-repart from `mkosi.repart` | genimage, from the layout in `post-image.sh` |
+| Presets | `mkosi.finalize` | `post-build.sh` |
+| `/var` | ext4 state partition from `/etc/fstab` | The same, populated on first boot from Buildroot's `/var` factory |
+
+## Run it
+
+In the [lab VM](../README.md#lab):
+
+```sh
+sh /src/tools/lab/os/buildroot-build.sh 1
+sh /src/tools/lab/os/buildroot-build.sh 2
+sh /src/tools/lab/os/buildroot-build.sh 3 --broken
+sh /src/tools/lab/os/scenario.sh
+```
+
+The first build makes the toolchain and every package and takes about an hour
+on 8 vCPUs. Later releases reuse the build and repeat only the root, UKI and
+disk steps. The build tree, downloads and Buildroot itself stay in
+`~/canaveral-os/` on the lab disk.
+
+For x86-64, build with `CANAVERAL_OS_DEFCONFIG=canaveral_x86_64_defconfig`.
+Its releases go to `~/canaveral-os/releases-x86-64/`, and
+[`x86-boot.sh`](../../../tools/lab/os/x86-boot.sh) boots one under emulation
+from an NVMe disk with an Intel e1000e NIC and waits for its probe.
+
+## canaverald in the image
+
+The `canaveral-core` package installs a published release, `0.10.0-rc.1`,
+checked against the release's `SHA256SUMS` in `canaveral-core.hash`. It puts
+the binaries in `/usr/lib/canaveral-core`, where `canaverald install` puts them
+on other Linux hosts. It also installs that installer's unit, read from
+`src/apps/daemon/install/fixtures/canaveral-core.service`, its service account
+and the default single-node configuration, `{}`. A drop-in sets
+`CANAVERAL_HEALTH_CORE=1` for the health probe, so a release is blessed only
+once canaverald and its state store are running. The release binaries need
+glibc 2.34. Buildroot provides 2.44.
+
+## Results
+
+Lab run on 22 December 2026, on an Apple M4 Max running the Lima lab VM
+(Debian 13 arm64, 8 vCPUs, 16 GiB), Buildroot 2026.11 at `fdd5941e`.
+
+| Check | Result |
+| --- | --- |
+| `scenario.sh`, arm64 under KVM, releases 1, 2 and 3 (broken) | **Pass.** Release 1 installed with a read-only root, `/var` on `canaveral-var` and automatic updates off. sysupdate wrote slot B and staged `canaveral_2+3-0.efi`, and release 2 was blessed. Release 3 booted three times, failed its probe each time and was left as `canaveral_3+0-3.efi`, and systemd-boot fell back to release 2. The `/var` marker survived both. Every release passed only with canaverald running |
+| canaverald on the node | `0.10.0-rc.1` active after the update and the rollback, with `daemonRunning` and `raftRunning` true. Operator `setup`, `login` and `org create` through the CLI succeeded |
+| `x86-boot.sh`, x86-64 under emulation | **Pass.** Booted with no initrd from the NVMe disk, mounted the erofs root and ext4 `/var`, brought up the e1000e NIC and passed the probe with canaverald running |
+| `scenario.sh` on the mkosi build afterwards | **Pass**, with the shared files changed as described below |
+
+Sizes and times, arm64 unless noted:
+
+| | mkosi build | Buildroot build |
+| --- | --- | --- |
+| Root slot data | about 200 MB, without canaverald | 98 MB with canaverald (47 MB of it), 59 MB with zstd. x86-64: 83 MB, 56 MB with zstd |
+| UKI | 147 MB, generic initrd | 43 MB, no initrd. x86-64: 17 MB |
+| First build | minutes, from Debian packages | about 30 minutes for each architecture: toolchain, kernel and 29 target packages from source |
+| Next release | a full mkosi build | about a minute: root, UKI and disk only |
+| Build tree | small | 18 GB per architecture, plus 1.2 GB of downloads |
+
+### Findings
+
+- **Buildroot enables every unit that no preset names.** It runs
+  `systemctl preset-all` and ships no `disable *` default. That enabled
+  `systemd-sysupdate-update.service` and `systemd-sysupdate-reboot.service`,
+  and through their `Also=` lines both update timers. A node would have
+  updated and rebooted on its own, which [the
+  architecture](../../../docs/architecture.md#installation-and-updates)
+  rules out. The scenario caught it, and the shared preset now disables those
+  services and timers. A product image on Buildroot should end its preset with
+  `disable *` and list what it enables.
+- **systemd 258 and later renamed the update timer.**
+  `systemd-sysupdate.timer` is now an alias for
+  `systemd-sysupdate-update.timer`, and `systemd-sysupdate-auto-enable.service`
+  turns on suggested components before each automatic update. Debian 13's
+  systemd 257 has neither. The preset covers both names, and the scenario
+  checks the timers' `UnitFileState`, which resolves the alias.
+- **systemd 262 marks every shell prompt with OSC 3008 sequences** ending in
+  `ESC \`. The lab's `strip_escapes` removed only sequences ending in BEL, and
+  readline redrew long commands on the serial console. The lab now strips
+  both forms, and the lab shell runs without line editing.
+- **The console names the unit by its description.** The scenario now accepts
+  `Finished Mark the Current Boot Loader Entry as Good.` as well as the unit
+  name. Its check of the renamed UKI is unchanged.
+- **x86-64 kernels need host libelf** for objtool
+  (`BR2_LINUX_KERNEL_NEEDS_HOST_LIBELF`).
+
+### Not covered
+
+- **Real hardware.** Arctic, or any physical x86-64 machine, has not booted
+  the image. Its NIC driver is not known yet. `board/x86_64/kernel.config`
+  builds in the common Intel, Realtek, Broadcom and Aquantia drivers.
+- **Remote access.** canaverald listens on loopback only, and a product image
+  has no shell. A node needs its TLS listener and enrolment settings at first
+  boot before it is useful on a network
+  ([CVRL-207](https://linear.app/seventwo/issue/CVRL-207)).
+- **Workload engines.** QEMU, OVMF, swtpm, containerd and runc are Buildroot
+  packages but are not in the image yet. Firecracker, Traefik and Garage have
+  no Buildroot package. DRBD 9's kernel module is not packaged either.
+- **Upkeep.** Buildroot has no security update feed. Every package is rebuilt
+  from source for a fix, so the cost to measure next is tracking CVEs
+  (`make pkg-stats`) and moving Buildroot's quarterly LTS forward.
+- Everything in the [main gaps list](../README.md#gaps): signing, verity, TPM,
+  an installer and the control role's rollout.

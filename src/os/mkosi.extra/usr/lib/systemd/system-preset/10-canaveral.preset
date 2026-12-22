@@ -1,7 +1,18 @@
 enable canaveral-health.service
+# In images that ship canaverald.
+enable canaveral-core.service
 enable systemd-networkd.service
 enable systemd-networkd-wait-online.service
 # Also disabled in mkosi.finalize: the build applies presets in enable-only
 # mode, but a first boot applies them fully and would re-enable these.
 disable systemd-sysupdate.timer
 disable systemd-sysupdate-reboot.timer
+# systemd 258 and later: the update timer behind the old name, and the unit
+# that turns on suggested update components before each automatic update.
+disable systemd-sysupdate-update.timer
+disable systemd-sysupdate-auto-enable.service
+# Enabling these services enables the timers through Also=. Buildroot has no
+# "disable *" default preset, so a unit no preset names is enabled.
+disable systemd-sysupdate.service
+disable systemd-sysupdate-update.service
+disable systemd-sysupdate-reboot.service
