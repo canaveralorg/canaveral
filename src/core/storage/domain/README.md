@@ -11,6 +11,7 @@ The volume engine is the separate `canaveral-volume` crate. See
 
 | Item | Contract |
 | --- | --- |
+| `Database`, `DatabaseSpec`, `DatabaseEngine` | The project, name, engine, version and optional service binding of a database. |
 | `Volume`, `VolumeSpec`, `VolumeRequirements` | A project volume, its desired size and placement, and what a workload asks of it. |
 | `VolumeCopy`, `VolumeOperation`, `VolumeEvent`, `VolumeReport` | A placed copy, the operations on it and what its engine reports. |
 | `VolumeRecovery`, `VolumeRecoveryAction`, `VolumeRecoveryAudit` | Operator recovery of a volume and its audit trail. |

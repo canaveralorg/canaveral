@@ -28,6 +28,8 @@ import './volume-service.test.mjs';
 import './volume-export.test.mjs';
 import './volume-link.test.mjs';
 import './media-playback.test.mjs';
+import './watchlist/watchlist.test.mjs';
+import './watchlist/page.test.mjs';
 import './remote-volume.test.mjs';
 import './replicated-volume.test.mjs';
 import { maintenanceGeneration, maintenanceLibtest, maintenanceObservations } from './maintenance-probe.test.mjs';

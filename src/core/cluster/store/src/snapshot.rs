@@ -674,9 +674,9 @@ fn read_stored_chunks(tx: &Connection, file: &mut File) -> io::Result<u64> {
 /// Upgrade the stored image in the same transaction as the schema. The
 /// snapshot checksum covers the magic, so changing only the first chunk
 /// would leave a compacted store without a valid snapshot to serve.
-/// `CNVSNP42` (0.10.0-rc.1) and `CNVSNP43` share the current body, so
-/// both are resealed under the current marker.
-pub(crate) fn migrate_recovery_format(
+/// `CNVSNP42` (0.10.0-rc.1), `CNVSNP43` and `CNVSNP44` share the current
+/// framing and are resealed under the current marker.
+pub(crate) fn migrate_snapshot_format(
     tx: &Connection,
     directory: &std::path::Path,
 ) -> io::Result<()> {
@@ -698,7 +698,7 @@ pub(crate) fn migrate_recovery_format(
     if &magic == MAGIC {
         return Ok(());
     }
-    if &magic != b"CNVSNP42" && &magic != b"CNVSNP43" {
+    if !matches!(&magic, b"CNVSNP42" | b"CNVSNP43" | b"CNVSNP44") {
         return Err(invalid("unsupported snapshot format"));
     }
     let checksum_before = checksum(&mut file, body, || Ok(()))?;
@@ -1063,6 +1063,7 @@ fn format_version_is_checked_independently_of_checksum() {
         b"CNVSNP41",
         b"CNVSNP42",
         b"CNVSNP43",
+        b"CNVSNP44",
         b"CNVSNP06",
         b"CNVSNP07",
         b"CNVSNP08",
@@ -1375,6 +1376,7 @@ async fn install_refuses_an_image_in_the_earlier_format() {
         b"CNVSNP41",
         b"CNVSNP42",
         b"CNVSNP43",
+        b"CNVSNP44",
     ] {
         let earlier = reframe(&mut built.snapshot, magic);
         let error = install(&receiver.database, built.meta.clone(), earlier)
@@ -2231,7 +2233,7 @@ async fn permanent_snapshot_round_trips_observations_permits_and_tombstones() {
     let mut magic = [0; 8];
     image.snapshot.rewind().unwrap();
     image.snapshot.read_exact(&mut magic).unwrap();
-    assert_eq!(&magic, b"CNVSNP44");
+    assert_eq!(&magic, b"CNVSNP45");
     let limits = crate::SnapshotLimits::default();
     let (header, bytes) = envelope(&mut image.snapshot, source.marker(), limits).unwrap();
     assert_eq!(header.raft_format, crate::database::RAFT_FORMAT);
@@ -2911,7 +2913,7 @@ pub(crate) fn rewrite_test_rows(
 }
 
 /// `image` resealed under the current marker, as opening a store at schema
-/// 56 reseals a stored `CNVSNP43` image. Earlier markers never arrive over
+/// 57 reseals a stored `CNVSNP44` image. Earlier markers never arrive over
 /// the wire, because their binaries speak an earlier ALPN.
 #[cfg(test)]
 pub(crate) fn reseal_test_image(image: &[u8]) -> File {
@@ -2922,4 +2924,189 @@ pub(crate) fn reseal_test_image(image: &[u8]) -> File {
     finish(&mut out, || Ok(())).unwrap();
     out.rewind().unwrap();
     out
+}
+
+#[tokio::test]
+async fn database_binding_and_receipts_survive_restart_and_snapshot() {
+    use crate::tests::{bootstrap, command, copy_snapshot, create, operator, seed_ephemeral_queue};
+    use canaveral_domain::*;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.db");
+    let store = create(&path).await;
+    bootstrap(&store).await;
+    let (_, project, _, _) = seed_ephemeral_queue(&store).await;
+    let marker = store.marker();
+    let object = database_object(project, Uuid::from_u128(710));
+    let service = Object {
+        collection: Collection::Permanent {
+            project,
+            resource_kind: PermanentKind::Service,
+        },
+        id: Uuid::from_u128(711),
+    };
+    let service_spec = PermanentSpec {
+        schema_version: 1,
+        name: "app".into(),
+        workload: PermanentConfig::Service(ServiceSpec {
+            architecture: "aarch64".into(),
+            replicas: 1,
+            containers: vec![ServiceContainer {
+                name: "app".into(),
+                image: ImageRef {
+                    id: Uuid::from_u128(712),
+                },
+                resources: Resources {
+                    cpu_millicores: 1,
+                    ..Resources::default()
+                },
+                ports: Vec::new(),
+                health_check: None,
+                restart_policy: RestartPolicy::OnFailure,
+                volumes: Vec::new(),
+                secrets: Vec::new(),
+                command: None,
+                args: None,
+            }],
+        }),
+    };
+    let create_service = Mutation::CreatePermanent {
+        object: service,
+        spec: Box::new(service_spec),
+        manager: PermanentManager::Direct,
+    };
+    let created_service = store
+        .propose(command(operator(), 7000, None, create_service))
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            created_service,
+            Outcome::V1(Applied::Resource(Resource::Permanent(_)))
+        ),
+        "{created_service:?}"
+    );
+
+    let spec = DatabaseSpec {
+        name: "watchlist".into(),
+        engine: DatabaseEngine::Sqlite,
+    };
+    let create_database = command(
+        operator(),
+        7001,
+        None,
+        Mutation::CreateDatabase {
+            object,
+            spec: spec.clone(),
+        },
+    );
+    let bind = command(
+        operator(),
+        7002,
+        Some(1),
+        Mutation::BindDatabase {
+            object,
+            service_id: Some(service.id),
+        },
+    );
+    let desired = |version, service_id| {
+        Resource::Database(Box::new(Database {
+            id: object.id,
+            project,
+            version,
+            spec: spec.clone(),
+            service_id,
+        }))
+    };
+    let unbound = Outcome::from(Applied::Resource(desired(1, None)));
+    let bound = Outcome::from(Applied::Resource(desired(2, Some(service.id))));
+    assert_eq!(
+        store.propose(create_database.clone()).await.unwrap(),
+        unbound
+    );
+    assert_eq!(store.propose(bind.clone()).await.unwrap(), bound);
+    store.shutdown().await.unwrap();
+
+    let store = crate::SqliteStore::open(&path, marker).await.unwrap();
+    let mut image = build(&store.database).await.unwrap();
+    let receiver_directory = tempfile::tempdir().unwrap();
+    let receiver = crate::SqliteStore::create_empty_member(
+        receiver_directory.path().join("receiver.db"),
+        StoreMarker {
+            node_id: Uuid::new_v4(),
+            ..marker
+        },
+    )
+    .await
+    .unwrap();
+    install(
+        &receiver.database,
+        image.meta.clone(),
+        copy_snapshot(&mut image.snapshot),
+    )
+    .await
+    .unwrap();
+
+    let Command::V2(create_database) = create_database;
+    let Command::V2(bind) = bind;
+    for database in [store, receiver] {
+        let queries = [
+            (
+                QueryKind::Get(Subject::Object(object)),
+                View::Resource(desired(2, Some(service.id))),
+            ),
+            (
+                QueryKind::Replay(Box::new(create_database.clone())),
+                View::Replay(Some(unbound.clone())),
+            ),
+            (
+                QueryKind::Replay(Box::new(bind.clone())),
+                View::Replay(Some(bound.clone())),
+            ),
+        ];
+        for (kind, expected) in queries {
+            let query = Query {
+                actor: operator(),
+                at: 0,
+                kind,
+            };
+            // Snapshot installation in this test bypasses the Raft engine.
+            // Inspect the persisted state of that member without a read barrier.
+            let result = if database.marker() == marker {
+                database.read(query).await
+            } else {
+                database
+                    .database
+                    .snapshot(move |rows| read_view(rows, query))
+                    .await
+            };
+            assert_eq!(result.unwrap().unwrap().value, expected);
+        }
+        if database.marker() == marker {
+            let duplicate = Mutation::CreateDatabase {
+                object: database_object(project, Uuid::from_u128(713)),
+                spec: spec.clone(),
+            };
+            assert_eq!(
+                database
+                    .propose(command(operator(), 7003, None, duplicate))
+                    .await
+                    .unwrap(),
+                Applied::Rejected(ErrorCode::AlreadyExists).into()
+            );
+            assert_eq!(
+                database
+                    .propose(command(
+                        operator(),
+                        7004,
+                        Some(1),
+                        Mutation::DeletePermanent { object: service }
+                    ))
+                    .await
+                    .unwrap(),
+                Applied::Rejected(ErrorCode::ParentNotEmpty).into()
+            );
+        }
+        database.shutdown().await.unwrap();
+    }
 }

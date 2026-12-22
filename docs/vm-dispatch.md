@@ -40,8 +40,8 @@ A later voter is certified while it is a learner, before promotion can enter
 the Raft log. A membership change or leader transition cannot authorize older
 voters through a daemon flag. Certification and subsequent membership are
 persisted through log replay, leader changes and snapshots. The gate itself
-changes no file format; the store formats are now schema 56, Raft format 47
-and snapshot format `CNVSNP44` (the old-reader gate). Keep serving eligible
+changes no file format. The store now uses schema 57, Raft format 47
+and snapshot format `CNVSNP45` (the old-reader gate). Keep serving eligible
 VM creates locally until activation, and require a compatible binary for every
 Raft peer accessing an activated store.
 

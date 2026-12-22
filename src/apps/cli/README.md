@@ -18,6 +18,27 @@ first release (decision of 15 December 2026): the stored sign-in needs Unix
 permissions, and the [SDK guide](../../sdk/rust/guide.md#windows) lists what
 Windows would need.
 
+## Project databases
+
+Use a project owner or member session. A viewer can run `list` and `show`.
+The database ID and service ID below are UUIDs. Use a disposable project
+because it cannot be deleted while a database exists. Database deletion
+is not available yet.
+
+```bash
+db() { canaveral database --organisation "$org" --project "$project" "$@"; }
+db create "$id" --name library --engine postgresql
+db list
+db show "$id"
+db connect "$id" --version 1 --service "$service"
+db disconnect "$id" --version 2
+```
+
+Choose `sqlite` for an embedded database. Use the version from the latest
+response when changing a connection. These calls save the desired binding.
+The [private Linux pilot](../../../tools/lab/watchlist/README.md) shows how a
+host acts on it. Installed hosts do not provision database engines yet.
+
 ## Run locally
 
 Build the client with `cargo build -p canaveral-cli --locked`. For a local

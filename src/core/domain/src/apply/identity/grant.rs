@@ -206,6 +206,7 @@ pub(in crate::apply) fn authorize<'r>(
                                 }
                                 Collection::Permanent { .. }
                                 | Collection::Volumes { .. }
+                                | Collection::Databases { .. }
                                 | Collection::Ephemeral { .. } => project_role.is_some(),
                                 Collection::LiveVolumes { .. }
                                 | Collection::VolumeReferences { .. }

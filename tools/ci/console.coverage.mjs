@@ -6,6 +6,6 @@ export const rustRuns = [{
   job: 'core/console',
   command: 'cargo test --locked',
   cwd: 'src/apps/console',
-  targets: ['canaveral_console', 'boundaries', 'session', 'window', 'sign_in', 'profiles', 'setup', 'live', 'dialogs', 'invitations', 'installation', 'organisations', 'nodes', 'control', 'join', 'placement', 'members', 'projects', 'keys', 'vms', 'queue', 'routes'],
+  targets: ['canaveral_console', 'boundaries', 'session', 'window', 'sign_in', 'profiles', 'setup', 'live', 'dialogs', 'invitations', 'installation', 'organisations', 'nodes', 'control', 'join', 'placement', 'members', 'projects', 'keys', 'vms', 'queue', 'routes', 'databases'],
   platformJob: true,
 }];

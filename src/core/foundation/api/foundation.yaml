@@ -9,7 +9,7 @@ paths:
 
         Use scope=installation with no IDs, scope=organisation with organisationId, or scope=project with both IDs. A cursor resumes after the point it represents. With no cursor the server starts at the current checkpoint.
 
-        The server sends only UTF-8 JSON text messages matching WatchMessage in components. The client sends no application frames. The server sends a ping every 30 seconds by default and closes streams that miss two pongs. A checkpoint may follow an empty batch.
+        The server sends only UTF-8 JSON text messages matching WatchMessage in components. The client sends no application frames. The server sends a ping every 30 seconds by default and closes streams that miss two pongs. A checkpoint may follow an empty batch. Only callers with read_database access receive database events.
 
         A well-formed upgrade that offers canaveral.watch.v1 and passes the Origin, Host and connection limit checks receives 101. If the server refuses access or cannot serve the stream, it sends exactly one problem frame and then closes:
         - 4401 (unauthenticated) when there is no valid session or credential.
@@ -150,6 +150,7 @@ components:
             - service
             - route
             - volume
+            - database
         id: {$ref: '#/components/schemas/Id'}
         organisationId: {$ref: '#/components/schemas/Id'}
         projectId: {$ref: '#/components/schemas/Id'}
@@ -186,6 +187,7 @@ components:
             - {$ref: '#/components/schemas/ServiceResource'}
             - {$ref: '#/components/schemas/RouteResource'}
             - {$ref: '#/components/schemas/VolumeResource'}
+            - {$ref: '#/components/schemas/DatabaseResource'}
         resourceVersion:
           $ref: '#/components/schemas/Version'
     WatchDelete:

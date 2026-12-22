@@ -115,3 +115,71 @@ fn optional_nullable_fields_round_trip_absent_and_null() {
     missing.as_object_mut().unwrap().remove("cursor");
     refused::<FilePage>(missing);
 }
+
+#[test]
+fn database_requests_validate_engine_names_and_nullable_service_ids() {
+    for (name, engine) in [
+        ("a".into(), "postgresql"),
+        (format!("db-{}", "x".repeat(60)), "sqlite"),
+    ] {
+        let body = json!({"name": name, "engine": engine});
+        let spec: CreateDatabaseRequest = from_value(body.clone()).unwrap();
+        assert_eq!(serde_json::to_value(spec).unwrap(), body);
+    }
+
+    for name in [
+        String::new(),
+        "a".repeat(64),
+        "Uppercase".into(),
+        "has.dot".into(),
+        "has_underscore".into(),
+        "-leading".into(),
+        "trailing-".into(),
+        "newline\n".into(),
+    ] {
+        refused::<CreateDatabaseRequest>(json!({"name": name, "engine": "sqlite"}));
+    }
+    refused::<CreateDatabaseRequest>(json!({"name": "db", "engine": "mysql"}));
+
+    for service_id in [Value::Null, json!("00000000-0000-4000-8000-000000000001")] {
+        let body = json!({"serviceId": service_id});
+        let binding: BindDatabaseRequest = from_value(body.clone()).unwrap();
+        assert_eq!(serde_json::to_value(binding).unwrap(), body);
+    }
+    refused::<BindDatabaseRequest>(json!({}));
+    refused::<BindDatabaseRequest>(json!({"serviceId": "invalid"}));
+}
+
+#[test]
+fn a_desired_database_resource_round_trips_in_a_watch_upsert() {
+    let database = "00000000-0000-4000-8000-000000000001";
+    let organisation = "00000000-0000-4000-8000-000000000002";
+    let project = "00000000-0000-4000-8000-000000000003";
+    let body = json!({
+        "version": 1,
+        "type": "upsert",
+        "cursor": "cursor",
+        "subject": {
+            "kind": "database",
+            "id": database,
+            "organisationId": organisation,
+            "projectId": project
+        },
+        "resource": {
+            "id": database,
+            "project": {"organisationId": organisation, "projectId": project},
+            "version": 2,
+            "spec": {"name": "app-data", "engine": "postgresql"},
+            "serviceId": null
+        },
+        "resourceVersion": 2
+    });
+    let message: WatchMessage = from_value(body.clone()).unwrap();
+    assert!(matches!(
+        &message,
+        WatchMessage::WatchUpsert(upsert)
+            if upsert.subject.kind == WatchSubjectKind::Database
+                && matches!(&upsert.resource, WatchUpsertResource::DatabaseResource(_))
+    ));
+    assert_eq!(serde_json::to_value(message).unwrap(), body);
+}

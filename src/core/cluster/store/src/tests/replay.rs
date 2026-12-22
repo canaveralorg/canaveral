@@ -55,11 +55,11 @@ async fn change_bounds(store: &SqliteStore) -> (Cursor, Cursor) {
 
 #[test]
 fn golden_formats_are_the_first_release_formats() {
-    assert_eq!(crate::format::SCHEMA_VERSION, SCHEMA + 6);
+    assert_eq!(crate::format::SCHEMA_VERSION, SCHEMA + 7);
     assert_eq!(crate::format::RAFT_FORMAT, RAFT);
-    assert_eq!(crate::format::SNAPSHOT_FORMAT, "CNVSNP44");
+    assert_eq!(crate::format::SNAPSHOT_FORMAT, "CNVSNP45");
     assert_eq!(crate::format::FRAME_MAGIC, b"CNVV");
-    assert_eq!(crate::format::ALPN, b"canaveral-store/32");
+    assert_eq!(crate::format::ALPN, b"canaveral-store/33");
 }
 
 /// The SQLite store reaches the memory store's transcript, keeps its state
@@ -194,8 +194,7 @@ fn crc64(bytes: &[u8]) -> u64 {
 
 /// Opening reseals a stored snapshot under the current marker, in the same
 /// transaction as the schema: the 0.10.0-rc.1 image at schema 52 and the
-/// same body under `CNVSNP43` at schema 55, the last format before the
-/// old-reader gate.
+/// same body under `CNVSNP43` at schema 55 and `CNVSNP44` at schema 56.
 #[tokio::test]
 async fn schema_upgrade_reseals_the_first_release_snapshot() {
     let legacy = fs::read(golden("first-release.snapshot")).unwrap();
@@ -206,6 +205,13 @@ async fn schema_upgrade_reseals_the_first_release_snapshot() {
     sealed(&before_gate)
         .read_to_end(&mut sealed_before_gate)
         .unwrap();
+    let prior = fs::read(golden("recovery-format.snapshot")).unwrap();
+    let mut schema_55 = prior[..prior.len() - 16].to_vec();
+    schema_55[..8].copy_from_slice(b"CNVSNP43");
+    let mut sealed_schema_55 = Vec::new();
+    sealed(&schema_55)
+        .read_to_end(&mut sealed_schema_55)
+        .unwrap();
     for (schema, dropped, image) in [
         (
             52,
@@ -214,6 +220,7 @@ async fn schema_upgrade_reseals_the_first_release_snapshot() {
              DROP TABLE recovery_seed_chunks;",
             &legacy,
         ),
+        (55, "", &sealed_schema_55),
         (
             crate::format::before_gate::SCHEMA_VERSION,
             "",
@@ -247,11 +254,11 @@ async fn schema_upgrade_reseals_the_first_release_snapshot() {
             .unwrap();
         let mut migrated = Vec::new();
         snapshot.snapshot.read_to_end(&mut migrated).unwrap();
-        assert_eq!(
-            migrated,
-            fs::read(golden("recovery-format.snapshot")).unwrap(),
-            "schema {schema}"
-        );
+        let mut current = prior[..prior.len() - 16].to_vec();
+        current[..8].copy_from_slice(crate::format::SNAPSHOT_FORMAT.as_bytes());
+        let mut expected = Vec::new();
+        sealed(&current).read_to_end(&mut expected).unwrap();
+        assert_eq!(migrated, expected, "schema {schema}");
         reopened.shutdown().await.unwrap();
         let version: u32 = rusqlite::Connection::open(&path)
             .unwrap()
@@ -295,11 +302,14 @@ async fn first_release_snapshot_is_byte_stable() {
         bytes.len()
     );
     assert_eq!(&bytes[..8], crate::format::SNAPSHOT_FORMAT.as_bytes());
-    let path = golden("recovery-format.snapshot");
-    check_golden(&path, &bytes);
+    let previous = fs::read(golden("recovery-format.snapshot")).unwrap();
+    let mut body = previous[..previous.len() - 16].to_vec();
+    body[..8].copy_from_slice(crate::format::SNAPSHOT_FORMAT.as_bytes());
+    let mut golden = Vec::new();
+    sealed(&body).read_to_end(&mut golden).unwrap();
+    assert_eq!(bytes, golden);
 
-    // The golden is a valid image for its installation.
-    let golden = fs::read(&path).unwrap();
+    // The reframed golden is a valid image for its installation.
     let mut file = tempfile::tempfile().unwrap();
     file.write_all(&golden).unwrap();
     file.rewind().unwrap();
@@ -317,6 +327,7 @@ async fn first_release_snapshot_is_byte_stable() {
     // Older snapshot formats are refused by their magic alone.
     for older in [
         b"CNVSNP43",
+        b"CNVSNP44",
         b"CNVSNP42",
         b"CNVSNP41",
         b"CNVSNP40",

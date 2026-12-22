@@ -1859,6 +1859,8 @@ fn access_case(mutation: &Mutation) -> Option<AccessCase> {
         | Mutation::AcceptSetup { .. }
         | Mutation::SignIn { .. }
         | Mutation::SignOut
+        | Mutation::CreateDatabase { .. }
+        | Mutation::BindDatabase { .. }
         | Mutation::CreateVolume { .. }
         | Mutation::GrowVolume { .. }
         | Mutation::DeleteVolume { .. }
@@ -4657,6 +4659,8 @@ mod ephemeral_tests;
 #[path = "permanent_tests.rs"]
 mod permanent_tests;
 
+#[path = "database_tests.rs"]
+mod database_tests;
 #[path = "storage_tests.rs"]
 mod storage_tests;
 

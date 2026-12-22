@@ -157,13 +157,16 @@ mod pilot {
         Ok(())
     }
 
-    fn check_guest() -> Result<()> {
+    const NODE_IMAGE: &str = "registry-1.docker.io/library/node@sha256:d7c0d0e26a08caae4633b9be54935402065f0fa12746fbeabc4ce59a2e19c365";
+
+    fn check_guest() -> Result<bool> {
+        let hostname = fs::read_to_string("/etc/hostname")?;
         let marker = fs::symlink_metadata("/etc/canaveral-lab-guest")?;
         let root = fs::symlink_metadata(ROOT)?;
         if !rustix::process::geteuid().is_root()
             || !matches!(
-                fs::read_to_string("/etc/hostname")?.trim(),
-                "lima-cvl-lab-jf" | "lima-cvl-lab-vol-c"
+                hostname.trim(),
+                "lima-cvl-lab-jf" | "lima-cvl-lab-vol-c" | "lima-cvl-lab-db"
             )
             || !marker.is_file()
             || marker.uid() != 0
@@ -177,7 +180,7 @@ mod pilot {
         {
             return Err("disposable Linux guest required".into());
         }
-        Ok(())
+        Ok(hostname.trim() == "lima-cvl-lab-db")
     }
 
     // Keep the initiating failure and the cleanup disposition. Neither an
@@ -204,7 +207,7 @@ mod pilot {
     }
 
     pub(super) fn run() -> Result<()> {
-        check_guest()?;
+        let watchlist = check_guest()?;
         let args: Vec<_> = std::env::args().skip(1).collect();
         let [action, generation, reference] = args.as_slice() else {
             return Err("expected serve GENERATION IMAGE".into());
@@ -212,6 +215,9 @@ mod pilot {
         let generation: NonZeroU64 = generation.parse()?;
         if action != "serve" || generation.get() > 999_999_999 {
             return Err("invalid pilot run".into());
+        }
+        if watchlist && reference != NODE_IMAGE {
+            return Err("the database guest requires the pinned Node image".into());
         }
         let image = ImageDigest::try_from(reference.to_owned())?;
         let id = |n| Id::try_from(Uuid::from_u128(n)).unwrap();
@@ -249,34 +255,46 @@ mod pilot {
         let (mut runtime, _) = open(project, &floors)?;
         let volumes = attach(&mut runtime, project, execution, &member)?;
         let pulled = fetch(project, &image)?;
-        let process = pulled
-            // The guest owner probes /health on the task loopback before
-            // opening its socket. Never run an image's shell command here.
-            .process_for_mounts(
-                &volumes,
-                Some(&[
-                    "CMD-SHELL",
-                    r#"curl --noproxy 'localhost' -Lk -fsS "${HEALTHCHECK_URL}" || exit 1"#,
-                ]),
+        let (command, mut environment) = if watchlist {
+            let process = pulled
+                .process_for_mounts(&volumes, None)
+                .map_err(|why| why.field())?;
+            (
+                vec!["/usr/local/bin/node".into(), "/media/app.mjs".into()],
+                process.environment,
             )
-            .map_err(|why| why.field())?;
-        if process
-            .environment
-            .get("HEALTHCHECK_URL")
-            .map(String::as_str)
-            != Some("http://localhost:8096/health")
-        {
-            return Err("unsupported image probe target".into());
-        }
-        let command = process
-            .command()
-            .ok_or("image requires an explicit command")?;
-        let mut environment = process.environment;
+        } else {
+            let process = pulled
+                // The guest owner probes /health on the task loopback before
+                // opening its socket. Never run an image's shell command here.
+                .process_for_mounts(
+                    &volumes,
+                    Some(&[
+                        "CMD-SHELL",
+                        r#"curl --noproxy 'localhost' -Lk -fsS "${HEALTHCHECK_URL}" || exit 1"#,
+                    ]),
+                )
+                .map_err(|why| why.field())?;
+            if process
+                .environment
+                .get("HEALTHCHECK_URL")
+                .map(String::as_str)
+                != Some("http://localhost:8096/health")
+            {
+                return Err("unsupported image probe target".into());
+            }
+            let command = process
+                .command()
+                .ok_or("image requires an explicit command")?;
+            (command, process.environment)
+        };
         environment.insert("HOME".into(), "/config".into());
         environment.insert("TMPDIR".into(), "/cache".into());
         // ASP.NET can poll its configuration without requesting inotify on
         // the media tree. The isolated fixture keeps inotify unavailable.
-        environment.insert("DOTNET_USE_POLLING_FILE_WATCHER".into(), "1".into());
+        if !watchlist {
+            environment.insert("DOTNET_USE_POLLING_FILE_WATCHER".into(), "1".into());
+        }
         let spec = ReplicaSpec {
             containers: vec![ContainerSpec {
                 name: member.clone(),

@@ -29,7 +29,8 @@ Run the portable installer tests with `cargo test -p canaveral-install --locked`
 
 ### Replicated installations
 
-The move from `canaveral-store/31` to `canaveral-store/32` changes the
+The database upgrade from schema 56 to 57 also moves peers from
+`canaveral-store/32` to `canaveral-store/33`. This changes the
 replication protocol, including its VM dispatch variant. Old and new
 voters cannot replicate with each other. A rolling upgrade across this
 boundary is unsupported. Plan for loss of quorum. The installer's

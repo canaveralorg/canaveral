@@ -1,6 +1,6 @@
 //! Storage's HTTP adapter: the operations of `src/core/storage/domain/api/storage.yaml`.
 //!
-//! The eight public volume operations. The shared code in `api.rs` keeps the
+//! Public database and volume operations. The shared code in `api.rs` keeps the
 //! order of the checks, paging, timing headers and response shaping; this
 //! module decodes Storage's reads and commands. The internal volume
 //! protocols (allocation, reports, planning, copies and engine floors) are
@@ -14,6 +14,10 @@ use canaveral_domain::*;
 use uuid::Uuid;
 
 pub(super) const BINDINGS: &[Binding] = &[
+    (OperationId::ListDatabases, Endpoint::Databases),
+    (OperationId::GetDatabase, Endpoint::Database),
+    (OperationId::CreateDatabase, Endpoint::Database),
+    (OperationId::BindDatabase, Endpoint::Database),
     (OperationId::ListVolumes, Endpoint::Volumes),
     (OperationId::GetVolume, Endpoint::Volume),
     (OperationId::CreateVolume, Endpoint::Volume),
@@ -28,6 +32,14 @@ pub(super) const BINDINGS: &[Binding] = &[
 #[cfg(test)]
 pub(super) const SPECIAL: &[Endpoint] = &[];
 
+// Omission must not be interpreted as a request to disconnect.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct DatabaseBinding {
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    service_id: Option<Uuid>,
+}
+
 input!(VolumeGrow { size_bytes: u64 });
 input!(VolumeRecoveryInput {
     copy_id: Uuid,
@@ -37,8 +49,10 @@ input!(VolumeRecoveryInput {
 /// Storage's reads. `None` for an endpoint Storage does not read.
 pub(super) fn query(endpoint: Endpoint, ids: &Ids) -> ApiResult<Option<Read>> {
     Ok(Some(match endpoint {
-        Endpoint::Volumes => Read::List,
-        Endpoint::Volume => Read::Query(QueryKind::Get(Subject::Object(endpoint.object(ids)?))),
+        Endpoint::Databases | Endpoint::Volumes => Read::List,
+        Endpoint::Database | Endpoint::Volume => {
+            Read::Query(QueryKind::Get(Subject::Object(endpoint.object(ids)?)))
+        }
         Endpoint::VolumeRecovery => Read::Query(QueryKind::VolumeRecovery {
             object: endpoint.object(ids)?,
         }),
@@ -57,6 +71,7 @@ pub(super) async fn mutation(
     use Endpoint::*;
     match (endpoint, method) {
         (ClearVolumeHold | DiscardVolumeCopy, &Method::PUT)
+        | (Database, &Method::PUT | &Method::PATCH)
         | (Volume, &Method::PUT | &Method::PATCH | &Method::DELETE) => {
             Ok(decode(endpoint, method, ids, request).await)
         }
@@ -89,6 +104,14 @@ async fn decode(
                 }
             }
         }
+        (Database, &Method::PUT) => Mutation::CreateDatabase {
+            object: endpoint.object(ids)?,
+            spec: body::<DatabaseSpec>(request).await?,
+        },
+        (Database, &Method::PATCH) => Mutation::BindDatabase {
+            object: endpoint.object(ids)?,
+            service_id: body::<DatabaseBinding>(request).await?.service_id,
+        },
         (Volume, &Method::PUT) => Mutation::CreateVolume {
             object: endpoint.object(ids)?,
             spec: body::<VolumeSpec>(request).await?,

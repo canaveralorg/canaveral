@@ -153,6 +153,47 @@ pub fn check_snapshot_row(
         (RecordKey::RecoveryKey, _) | (_, Record::RecoveryKey(_)) => {
             return Err("invalid recovery key row in snapshot");
         }
+        (
+            RecordKey::Subject(Subject::Object(Object {
+                collection: Collection::Databases { project },
+                id,
+            })),
+            Record::Resource(Resource::Database(database)),
+        ) if *project == database.project
+            && *id == database.id
+            && !id.is_nil()
+            && database.version > 0
+            && database.service_id.is_none_or(|id| !id.is_nil())
+            && canaveral_domain_foundation::label(&database.spec.name) => {}
+        (
+            RecordKey::Subject(Subject::Object(Object {
+                collection: Collection::Databases { .. },
+                ..
+            })),
+            _,
+        )
+        | (_, Record::Resource(Resource::Database(_))) => {
+            return Err("invalid database row in snapshot");
+        }
+        (RecordKey::DatabaseName(_, name), Record::DatabaseName(id))
+            if !id.is_nil() && canaveral_domain_foundation::label(name) => {}
+        (RecordKey::DatabaseName(..), _) | (_, Record::DatabaseName(_)) => {
+            return Err("invalid database name row in snapshot");
+        }
+        (
+            RecordKey::DatabaseService(Object {
+                collection:
+                    Collection::Permanent {
+                        resource_kind: crate::PermanentKind::Service,
+                        ..
+                    },
+                id,
+            }),
+            Record::DatabaseServiceCount(count),
+        ) if !id.is_nil() && *count > 0 => {}
+        (RecordKey::DatabaseService(_), _) | (_, Record::DatabaseServiceCount(_)) => {
+            return Err("invalid database binding row in snapshot");
+        }
         (RecordKey::MeshFences, Record::MeshFences(fences)) if fences.valid() => {}
         (RecordKey::MeshFences, _) | (_, Record::MeshFences(_)) => {
             return Err("invalid mesh fencing row in snapshot");

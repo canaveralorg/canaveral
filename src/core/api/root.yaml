@@ -162,7 +162,7 @@ components:
     Problem412:
       headers:
         ETag:
-          description: Current resource version on authorized permanent and volume mutations.
+          description: Current resource version on authorized permanent, volume and database mutations.
           schema: {type: string}
       description: Resource version changed
       content:

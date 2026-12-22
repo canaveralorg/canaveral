@@ -51,24 +51,24 @@ it. Three decisions bound the inventory:
 | Owner | Covers | Fragment | Paths | Operations | Components |
 | --- | --- | --- | ---: | ---: | ---: |
 | Identity | Accounts, sessions, setup credentials, organisations, projects, members, project keys, grant candidates, and the lease key credential | [`src/core/access/identity/api/identity.yaml`](../src/core/access/identity/api/identity.yaml) | 19 | 34 | 59 |
-| Cluster | Installation, nodes, join tokens and material, control membership, defaults, placement and node usage | [`src/core/cluster/placement/api/cluster.yaml`](../src/core/cluster/placement/api/cluster.yaml) | 13 | 18 | 44 |
+| Cluster | Installation, nodes, join tokens and material, control membership, defaults, placement and node usage | [`src/core/cluster/placement/api/cluster.yaml`](../src/core/cluster/placement/api/cluster.yaml) | 15 | 22 | 49 |
 | Environment | Ephemeral requests, leases, policy, ceiling and queue | [`src/core/compute/environments/api/environment.yaml`](../src/core/compute/environments/api/environment.yaml) | 10 | 14 | 17 |
 | Compute | VMs | [`src/core/compute/domain/api/compute.yaml`](../src/core/compute/domain/api/compute.yaml) | 3 | 6 | 6 |
 | Container | Services, their readiness and output | [`src/core/compute/backends/container/domain/api/container.yaml`](../src/core/compute/backends/container/domain/api/container.yaml) | 3 | 6 | 13 |
 | Network | All routes, hostnames, publication and ingress | [`src/core/networking/domain/api/network.yaml`](../src/core/networking/domain/api/network.yaml) | 12 | 25 | 19 |
-| Storage | Volumes and volume recovery | [`src/core/storage/domain/api/storage.yaml`](../src/core/storage/domain/api/storage.yaml) | 5 | 8 | 12 |
+| Storage | Databases, volumes and volume recovery | [`src/core/storage/domain/api/storage.yaml`](../src/core/storage/domain/api/storage.yaml) | 7 | 12 | 17 |
 | Access | Target capabilities, their streams and the capability operation schemas | [`src/core/access/api/access.yaml`](../src/core/access/api/access.yaml) | 3 | 3 | 75 |
 | Foundation | Watch (6), contract discovery, shared definitions (46) | [`src/core/foundation/api/foundation.yaml`](../src/core/foundation/api/foundation.yaml) and [`src/core/api/root.yaml`](../src/core/api/root.yaml) | 2 | 2 | 52 |
-| **Total** | | | **70** | **116** | **297** |
+| **Total** | | | **74** | **124** | **307** |
 
 Each owner edits only its fragment. `src/core/api/openapi.yaml` and
 `src/core/api/openapi.json` are generated and never edited by hand.
 
 ## Current state
 
-The generated `src/core/api/openapi.yaml` is one 13,072-line document. It holds 70
-paths and 116 operations (each with an `operationId`), and 297 components:
-258 schemas, 20 responses, 12 parameters, 3 headers and 4 security schemes.
+The generated `src/core/api/openapi.yaml` holds 74 paths, 124 operations and
+307 components across 268 schemas, 20 responses, 12 parameters, 3 headers
+and 4 security schemes.
 It has no tags and no owner marking; the fragment a definition comes from is
 its owner. The base path is `/api/v1`. `GET /api/v1/openapi.json`
 (`getOpenApi`), for signed-in callers only, belongs to Foundation.
@@ -132,7 +132,7 @@ Notes on boundaries that the URL does not show:
 
 ### Cluster
 
-14 paths, 21 operations.
+15 paths, 22 operations.
 
 | Method | Path | Operation ID |
 | --- | --- | --- |
@@ -240,10 +240,14 @@ Notes on boundaries that the URL does not show:
 
 ### Storage
 
-5 paths, 8 operations.
+7 paths, 12 operations.
 
 | Method | Path | Operation ID |
 | --- | --- | --- |
+| GET | `$P/databases` | `listDatabases` |
+| GET | `$P/databases/{resourceId}` | `getDatabase` |
+| PUT | `$P/databases/{resourceId}` | `createDatabase` |
+| PATCH | `$P/databases/{resourceId}` | `bindDatabase` |
 | GET | `$P/volumes` | `listVolumes` |
 | GET | `$P/volumes/{resourceId}` | `getVolume` |
 | PUT | `$P/volumes/{resourceId}` | `createVolume` |
@@ -297,11 +301,11 @@ Every component sits in its owner's fragment. The table names its sole editor.
 
 ### Cluster
 
-48 components.
+49 components.
 
 | Kind | Components |
 | --- | --- |
-| Schemas (46) | `BucketUsage`, `CaFingerprint`, `ControlCaIssuer`, `ControlEndpoints`, `ControlLeafSpki`, `ControlLogPosition`, `ControlMembershipChange`, `ControlMembershipReceipt`, `ControlMembershipRequest`, `ControlPeerIdentity`, `ControlSetConfirmation`, `ControlSetReport`, `EnrolmentProblem`, `HostRoleV1`, `Installation`, `InstallationDiagnostics`, `JoinMaterial`, `JoinToken`, `JoinTokenPage`, `JoinTokenPut`, `JoinTokenState`, `Node`, `NodeBudgets`, `NodeCluster`, `NodeDefaults`, `NodeDefaultsPatch`, `NodeIdentityPatch`, `NodeInventory`, `NodePage`, `NodePatch`, `NodePlacementPut`, `NodeRoles`, `NodeState`, `NodeTenancy`, `NodeUsage`, `PlacementBlockReason`, `PlacementDecision`, `PlacementExplanation`, `PlacementNode`, `PlacementProblem`, `PublicControlCa`, `PublicNodeIdentity`, `RecoveryKeyRegistration`, `RecoveryKeyRotation`, `RecoveryKeyStatus`, `RecoveryPublicKey`, `RemotePlacementStep` |
+| Schemas (47) | `BucketUsage`, `CaFingerprint`, `ControlCaIssuer`, `ControlEndpoints`, `ControlLeafSpki`, `ControlLogPosition`, `ControlMembershipChange`, `ControlMembershipReceipt`, `ControlMembershipRequest`, `ControlPeerIdentity`, `ControlSetConfirmation`, `ControlSetReport`, `EnrolmentProblem`, `HostRoleV1`, `Installation`, `InstallationDiagnostics`, `JoinMaterial`, `JoinToken`, `JoinTokenPage`, `JoinTokenPut`, `JoinTokenState`, `Node`, `NodeBudgets`, `NodeCluster`, `NodeDefaults`, `NodeDefaultsPatch`, `NodeIdentityPatch`, `NodeInventory`, `NodePage`, `NodePatch`, `NodePlacementPut`, `NodeRoles`, `NodeState`, `NodeTenancy`, `NodeUsage`, `PlacementBlockReason`, `PlacementDecision`, `PlacementExplanation`, `PlacementNode`, `PlacementProblem`, `PublicControlCa`, `PublicNodeIdentity`, `RecoveryKeyRegistration`, `RecoveryKeyRotation`, `RecoveryKeyStatus`, `RecoveryPublicKey`, `RemotePlacementStep` |
 | Responses (1) | `JoinMaterialUnavailable` |
 | Parameters (1) | `nodeId` |
 
@@ -339,11 +343,11 @@ Every component sits in its owner's fragment. The table names its sole editor.
 
 ### Storage
 
-12 components.
+17 components.
 
 | Kind | Components |
 | --- | --- |
-| Schemas (12) | `VolumeBytes`, `VolumeCondition`, `VolumeGrow`, `VolumeObservation`, `VolumePage`, `VolumePlacement`, `VolumeRecovery`, `VolumeRecoveryInput`, `VolumeRef`, `VolumeResource`, `VolumeSpec`, `VolumeState` |
+| Schemas (17) | `DatabaseBinding`, `DatabaseEngine`, `DatabasePage`, `DatabaseResource`, `DatabaseSpec`, `VolumeBytes`, `VolumeCondition`, `VolumeGrow`, `VolumeObservation`, `VolumePage`, `VolumePlacement`, `VolumeRecovery`, `VolumeRecoveryInput`, `VolumeRef`, `VolumeResource`, `VolumeSpec`, `VolumeState` |
 
 ### Access
 

@@ -320,7 +320,7 @@ components:
       description: Resource version changed
       headers:
         ETag:
-          description: Current resource version on authorized permanent and volume mutations.
+          description: Current resource version on authorized permanent, volume and database mutations.
           schema:
             type: string
     Problem413:
@@ -1702,6 +1702,79 @@ components:
       maxLength: 2048
       minLength: 1
       type: string
+    DatabaseBinding:
+      additionalProperties: false
+      properties:
+        serviceId:
+          anyOf:
+          - $ref: '#/components/schemas/Id'
+          - type: 'null'
+          description: The same-project service ID, or null to disconnect.
+      required:
+      - serviceId
+      type: object
+    DatabaseEngine:
+      enum:
+      - postgresql
+      - sqlite
+      type: string
+    DatabasePage:
+      additionalProperties: false
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/DatabaseResource'
+          type: array
+        nextCursor:
+          anyOf:
+          - $ref: '#/components/schemas/Cursor'
+          - type: 'null'
+        watchCursor:
+          anyOf:
+          - $ref: '#/components/schemas/Cursor'
+          - type: 'null'
+      required:
+      - items
+      - nextCursor
+      - watchCursor
+      type: object
+    DatabaseResource:
+      additionalProperties: false
+      description: Desired database settings and service binding.
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        project:
+          $ref: '#/components/schemas/ProjectScope'
+        serviceId:
+          anyOf:
+          - $ref: '#/components/schemas/Id'
+          - type: 'null'
+        spec:
+          $ref: '#/components/schemas/DatabaseSpec'
+        version:
+          $ref: '#/components/schemas/Version'
+      required:
+      - id
+      - project
+      - version
+      - spec
+      - serviceId
+      type: object
+    DatabaseSpec:
+      additionalProperties: false
+      properties:
+        engine:
+          $ref: '#/components/schemas/DatabaseEngine'
+        name:
+          maxLength: 63
+          minLength: 1
+          pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
+          type: string
+      required:
+      - name
+      - engine
+      type: object
     DisplayControl:
       oneOf:
       - additionalProperties: false
@@ -6151,6 +6224,7 @@ components:
           - service
           - route
           - volume
+          - database
           type: string
         organisationId:
           $ref: '#/components/schemas/Id'
@@ -6180,6 +6254,7 @@ components:
           - $ref: '#/components/schemas/ServiceResource'
           - $ref: '#/components/schemas/RouteResource'
           - $ref: '#/components/schemas/VolumeResource'
+          - $ref: '#/components/schemas/DatabaseResource'
         resourceVersion:
           $ref: '#/components/schemas/Version'
         subject:
@@ -8985,6 +9060,258 @@ paths:
         - organisation_owner
         scope: organisation
       x-domain-binding: Mutation::CreateProject
+  /organisations/{organisationId}/projects/{projectId}/databases:
+    get:
+      operationId: listDatabases
+      parameters:
+      - $ref: '#/components/parameters/ListCursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatabasePage'
+          description: Success
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '408':
+          $ref: '#/components/responses/Problem408'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '410':
+          $ref: '#/components/responses/Problem410'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '429':
+          $ref: '#/components/responses/Problem429'
+        '500':
+          $ref: '#/components/responses/Problem500'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      security:
+      - sessionCookie: []
+      - sessionBearer: []
+      summary: List databases
+      x-authorization:
+      - action: read_database
+        actors:
+        - project_owner
+        - member
+        - viewer
+        scope: project
+      x-domain-binding: QueryKind::List(Databases)
+    parameters:
+    - $ref: '#/components/parameters/organisationId'
+    - in: path
+      name: projectId
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+  /organisations/{organisationId}/projects/{projectId}/databases/{resourceId}:
+    get:
+      operationId: getDatabase
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatabaseResource'
+          description: Success
+          headers:
+            ETag:
+              schema:
+                pattern: ^"[1-9][0-9]*"$
+                type: string
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '408':
+          $ref: '#/components/responses/Problem408'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '410':
+          $ref: '#/components/responses/Problem410'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '429':
+          $ref: '#/components/responses/Problem429'
+        '500':
+          $ref: '#/components/responses/Problem500'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      security:
+      - sessionCookie: []
+      - sessionBearer: []
+      summary: Read a database
+      x-authorization:
+      - action: read_database
+        actors:
+        - project_owner
+        - member
+        - viewer
+        scope: project
+      x-domain-binding: QueryKind::Get(Databases)
+    parameters:
+    - $ref: '#/components/parameters/organisationId'
+    - in: path
+      name: projectId
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    - in: path
+      name: resourceId
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    patch:
+      description: Records one desired connection to a service in the same project. Send serviceId as null to disconnect the service.
+      operationId: bindDatabase
+      parameters:
+      - $ref: '#/components/parameters/OperationId'
+      - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DatabaseBinding'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/DatabaseResource'
+                - $ref: '#/components/schemas/PermanentWriteReceipt'
+          description: Success
+          headers:
+            ETag:
+              schema:
+                pattern: ^"[1-9][0-9]*"$
+                type: string
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '408':
+          $ref: '#/components/responses/Problem408'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '410':
+          $ref: '#/components/responses/Problem410'
+        '412':
+          $ref: '#/components/responses/Problem412'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '428':
+          $ref: '#/components/responses/Problem428'
+        '429':
+          $ref: '#/components/responses/Problem429'
+        '500':
+          $ref: '#/components/responses/Problem500'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      security:
+      - sessionCookie: []
+      - sessionBearer: []
+      summary: Set a database service binding
+      x-authorization:
+      - action: write_database
+        actors:
+        - project_owner
+        - member
+        scope: project
+      x-domain-binding: Mutation::BindDatabase
+    put:
+      description: Records the desired database name and engine. The database starts without a service binding.
+      operationId: createDatabase
+      parameters:
+      - $ref: '#/components/parameters/OperationId'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DatabaseSpec'
+        required: true
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/DatabaseResource'
+                - $ref: '#/components/schemas/PermanentWriteReceipt'
+          description: Success
+          headers:
+            ETag:
+              schema:
+                pattern: ^"[1-9][0-9]*"$
+                type: string
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '408':
+          $ref: '#/components/responses/Problem408'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '410':
+          $ref: '#/components/responses/Problem410'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '429':
+          $ref: '#/components/responses/Problem429'
+        '500':
+          $ref: '#/components/responses/Problem500'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      security:
+      - sessionCookie: []
+      - sessionBearer: []
+      summary: Create a database
+      x-authorization:
+      - action: write_database
+        actors:
+        - project_owner
+        - member
+        scope: project
+      x-domain-binding: Mutation::CreateDatabase
   /organisations/{organisationId}/projects/{projectId}/ephemeral-policy:
     get:
       operationId: getProjectEphemeralPolicy
@@ -13246,7 +13573,7 @@ paths:
 
         Use scope=installation with no IDs, scope=organisation with organisationId, or scope=project with both IDs. A cursor resumes after the point it represents. With no cursor the server starts at the current checkpoint.
 
-        The server sends only UTF-8 JSON text messages matching WatchMessage in components. The client sends no application frames. The server sends a ping every 30 seconds by default and closes streams that miss two pongs. A checkpoint may follow an empty batch.
+        The server sends only UTF-8 JSON text messages matching WatchMessage in components. The client sends no application frames. The server sends a ping every 30 seconds by default and closes streams that miss two pongs. A checkpoint may follow an empty batch. Only callers with read_database access receive database events.
 
         A well-formed upgrade that offers canaveral.watch.v1 and passes the Origin, Host and connection limit checks receives 101. If the server refuses access or cannot serve the stream, it sends exactly one problem frame and then closes:
         - 4401 (unauthenticated) when there is no valid session or credential.

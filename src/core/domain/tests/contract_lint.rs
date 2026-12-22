@@ -574,13 +574,9 @@ fn conforms(root: &Value, schema: &Value, value: &Value) -> bool {
                     .is_some_and(|s| {
                         !s.is_empty() && s.bytes().all(|ch| ch.is_ascii_lowercase() || ch == b'_')
                     }),
-                "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$" => value.as_str().is_some_and(|s| {
-                    !s.is_empty()
-                        && !s.starts_with('-')
-                        && !s.ends_with('-')
-                        && s.bytes()
-                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-                }),
+                "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$" | "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" => value
+                    .as_str()
+                    .is_some_and(canaveral_domain_foundation::label),
                 pattern => panic!("unsupported pattern {pattern}"),
             },
             "multipleOf" => value
@@ -717,6 +713,10 @@ fn resource_event_and_problem_samples_match_the_contract() {
                     value.id,
                 ),
             ),
+            Resource::Database(value) => (
+                "DatabaseResource",
+                Subject::Object(canaveral_domain::database_object(value.project, value.id)),
+            ),
             Resource::Volume(value) => (
                 "VolumeResource",
                 Subject::Object(canaveral_domain::volume_object(value.project, value.id)),
@@ -784,6 +784,7 @@ fn resource_event_and_problem_samples_match_the_contract() {
         BTreeSet::from([
             "EphemeralRequest",
             "VmResource",
+            "DatabaseResource",
             "VolumeResource",
             "ServiceResource",
             "RouteResource",

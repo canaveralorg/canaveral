@@ -559,6 +559,46 @@ pub(crate) const DELETE_PROJECT: Route = Route {
     body: false,
 };
 
+/// `listDatabases`: `GET /organisations/{organisationId}/projects/{projectId}/databases`
+pub(crate) const LIST_DATABASES: Route = Route {
+    operation_id: "listDatabases",
+    method: "GET",
+    path: "/organisations/{organisationId}/projects/{projectId}/databases",
+    query: &["cursor", "limit"],
+    versioned: false,
+    body: false,
+};
+
+/// `getDatabase`: `GET /organisations/{organisationId}/projects/{projectId}/databases/{resourceId}`
+pub(crate) const GET_DATABASE: Route = Route {
+    operation_id: "getDatabase",
+    method: "GET",
+    path: "/organisations/{organisationId}/projects/{projectId}/databases/{resourceId}",
+    query: &[],
+    versioned: false,
+    body: false,
+};
+
+/// `createDatabase`: `PUT /organisations/{organisationId}/projects/{projectId}/databases/{resourceId}`
+pub(crate) const CREATE_DATABASE: Route = Route {
+    operation_id: "createDatabase",
+    method: "PUT",
+    path: "/organisations/{organisationId}/projects/{projectId}/databases/{resourceId}",
+    query: &[],
+    versioned: false,
+    body: true,
+};
+
+/// `bindDatabase`: `PATCH /organisations/{organisationId}/projects/{projectId}/databases/{resourceId}`
+pub(crate) const BIND_DATABASE: Route = Route {
+    operation_id: "bindDatabase",
+    method: "PATCH",
+    path: "/organisations/{organisationId}/projects/{projectId}/databases/{resourceId}",
+    query: &[],
+    versioned: true,
+    body: true,
+};
+
 /// `getProjectEphemeralPolicy`: `GET /organisations/{organisationId}/projects/{projectId}/ephemeral-policy`
 pub(crate) const GET_PROJECT_EPHEMERAL_POLICY: Route = Route {
     operation_id: "getProjectEphemeralPolicy",
@@ -1266,6 +1306,10 @@ pub(crate) const ROUTES: &[Route] = &[
     CREATE_PROJECT,
     EDIT_PROJECT,
     DELETE_PROJECT,
+    LIST_DATABASES,
+    GET_DATABASE,
+    CREATE_DATABASE,
+    BIND_DATABASE,
     GET_PROJECT_EPHEMERAL_POLICY,
     SET_PROJECT_EPHEMERAL_POLICY,
     LIST_EPHEMERAL,

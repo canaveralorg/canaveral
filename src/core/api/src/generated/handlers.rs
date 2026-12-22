@@ -20,6 +20,33 @@ use super::operations::{operation, OperationId};
 use crate::server::{self, BoxedCall, BoxedFuture, Context, RawRequest, Registrar};
 use crate::Problem;
 
+/// `bindDatabase`: PATCH /organisations/{organisationId}/projects/{projectId}/databases/{resourceId}.
+pub trait BindDatabase: Send + Sync {
+    fn bind_database(&self, cx: &Context, params: BindDatabaseParams, body: BindDatabaseRequest) -> impl Future<Output = Result<BindDatabaseResponse, Problem>> + Send;
+}
+
+/// Registers `handler` for `bindDatabase`: decodes and validates its parameters and body, calls it and encodes the result.
+pub fn register_bind_database<R: Registrar + ?Sized>(registrar: &mut R, handler: Arc<impl BindDatabase + 'static>) {
+    let call: BoxedCall = Arc::new(move |cx: Context, request: RawRequest| -> BoxedFuture {
+        let handler = Arc::clone(&handler);
+        Box::pin(async move {
+            let params = match server::params(cx.operation, &request) {
+                Ok(params) => params,
+                Err(problem) => return server::problem(problem),
+            };
+            let body = match server::body(&request) {
+                Ok(body) => body,
+                Err(problem) => return server::problem(problem),
+            };
+            match handler.bind_database(&cx, params, body).await {
+                Ok(response) => server::success(response.status(), response.to_json()),
+                Err(problem) => server::problem(problem),
+            }
+        })
+    });
+    registrar.add(operation(OperationId::BindDatabase), call);
+}
+
 /// `cancelEphemeral`: PUT /organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/cancel.
 pub trait CancelEphemeral: Send + Sync {
     fn cancel_ephemeral(&self, cx: &Context, params: CancelEphemeralParams, body: CancelEphemeralRequest) -> impl Future<Output = Result<CancelEphemeralResponse, Problem>> + Send;
@@ -99,6 +126,33 @@ pub fn register_clear_volume_hold<R: Registrar + ?Sized>(registrar: &mut R, hand
         })
     });
     registrar.add(operation(OperationId::ClearVolumeHold), call);
+}
+
+/// `createDatabase`: PUT /organisations/{organisationId}/projects/{projectId}/databases/{resourceId}.
+pub trait CreateDatabase: Send + Sync {
+    fn create_database(&self, cx: &Context, params: CreateDatabaseParams, body: CreateDatabaseRequest) -> impl Future<Output = Result<CreateDatabaseResponse, Problem>> + Send;
+}
+
+/// Registers `handler` for `createDatabase`: decodes and validates its parameters and body, calls it and encodes the result.
+pub fn register_create_database<R: Registrar + ?Sized>(registrar: &mut R, handler: Arc<impl CreateDatabase + 'static>) {
+    let call: BoxedCall = Arc::new(move |cx: Context, request: RawRequest| -> BoxedFuture {
+        let handler = Arc::clone(&handler);
+        Box::pin(async move {
+            let params = match server::params(cx.operation, &request) {
+                Ok(params) => params,
+                Err(problem) => return server::problem(problem),
+            };
+            let body = match server::body(&request) {
+                Ok(body) => body,
+                Err(problem) => return server::problem(problem),
+            };
+            match handler.create_database(&cx, params, body).await {
+                Ok(response) => server::success(response.status(), response.to_json()),
+                Err(problem) => server::problem(problem),
+            }
+        })
+    });
+    registrar.add(operation(OperationId::CreateDatabase), call);
 }
 
 /// `createJoinToken`: PUT /join-tokens/{joinTokenId}.
@@ -942,6 +996,29 @@ pub fn register_get_control_set<R: Registrar + ?Sized>(registrar: &mut R, handle
         })
     });
     registrar.add(operation(OperationId::GetControlSet), call);
+}
+
+/// `getDatabase`: GET /organisations/{organisationId}/projects/{projectId}/databases/{resourceId}.
+pub trait GetDatabase: Send + Sync {
+    fn get_database(&self, cx: &Context, params: GetDatabaseParams) -> impl Future<Output = Result<GetDatabaseResponse, Problem>> + Send;
+}
+
+/// Registers `handler` for `getDatabase`: decodes and validates its parameters, calls it and encodes the result.
+pub fn register_get_database<R: Registrar + ?Sized>(registrar: &mut R, handler: Arc<impl GetDatabase + 'static>) {
+    let call: BoxedCall = Arc::new(move |cx: Context, request: RawRequest| -> BoxedFuture {
+        let handler = Arc::clone(&handler);
+        Box::pin(async move {
+            let params = match server::params(cx.operation, &request) {
+                Ok(params) => params,
+                Err(problem) => return server::problem(problem),
+            };
+            match handler.get_database(&cx, params).await {
+                Ok(response) => server::success(response.status(), response.to_json()),
+                Err(problem) => server::problem(problem),
+            }
+        })
+    });
+    registrar.add(operation(OperationId::GetDatabase), call);
 }
 
 /// `getEphemeral`: GET /organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}.
@@ -1836,6 +1913,29 @@ pub fn register_issue_setup_credential<R: Registrar + ?Sized>(registrar: &mut R,
         })
     });
     registrar.add(operation(OperationId::IssueSetupCredential), call);
+}
+
+/// `listDatabases`: GET /organisations/{organisationId}/projects/{projectId}/databases.
+pub trait ListDatabases: Send + Sync {
+    fn list_databases(&self, cx: &Context, params: ListDatabasesParams) -> impl Future<Output = Result<ListDatabasesResponse, Problem>> + Send;
+}
+
+/// Registers `handler` for `listDatabases`: decodes and validates its parameters, calls it and encodes the result.
+pub fn register_list_databases<R: Registrar + ?Sized>(registrar: &mut R, handler: Arc<impl ListDatabases + 'static>) {
+    let call: BoxedCall = Arc::new(move |cx: Context, request: RawRequest| -> BoxedFuture {
+        let handler = Arc::clone(&handler);
+        Box::pin(async move {
+            let params = match server::params(cx.operation, &request) {
+                Ok(params) => params,
+                Err(problem) => return server::problem(problem),
+            };
+            match handler.list_databases(&cx, params).await {
+                Ok(response) => server::success(response.status(), response.to_json()),
+                Err(problem) => server::problem(problem),
+            }
+        })
+    });
+    registrar.add(operation(OperationId::ListDatabases), call);
 }
 
 /// `listEphemeral`: GET /organisations/{organisationId}/projects/{projectId}/ephemeral-requests.
@@ -3160,18 +3260,22 @@ pub fn register_network<R: Registrar + ?Sized, H: NetworkApi + 'static>(registra
 
 /// Every `storage` operation the API registers: implement each trait and
 /// pass the handler to [`register_storage`].
-pub trait StorageApi: ClearVolumeHold + CreateVolume + DeleteVolume + DiscardVolumeCopy + GetVolume + GetVolumeRecovery + GrowVolume + ListVolumes {}
+pub trait StorageApi: BindDatabase + ClearVolumeHold + CreateDatabase + CreateVolume + DeleteVolume + DiscardVolumeCopy + GetDatabase + GetVolume + GetVolumeRecovery + GrowVolume + ListDatabases + ListVolumes {}
 
-impl<T: ?Sized + ClearVolumeHold + CreateVolume + DeleteVolume + DiscardVolumeCopy + GetVolume + GetVolumeRecovery + GrowVolume + ListVolumes> StorageApi for T {}
+impl<T: ?Sized + BindDatabase + ClearVolumeHold + CreateDatabase + CreateVolume + DeleteVolume + DiscardVolumeCopy + GetDatabase + GetVolume + GetVolumeRecovery + GrowVolume + ListDatabases + ListVolumes> StorageApi for T {}
 
 /// Registers every `storage` operation of `handler`.
 pub fn register_storage<R: Registrar + ?Sized, H: StorageApi + 'static>(registrar: &mut R, handler: Arc<H>) {
+    register_bind_database(registrar, Arc::clone(&handler));
     register_clear_volume_hold(registrar, Arc::clone(&handler));
+    register_create_database(registrar, Arc::clone(&handler));
     register_create_volume(registrar, Arc::clone(&handler));
     register_delete_volume(registrar, Arc::clone(&handler));
     register_discard_volume_copy(registrar, Arc::clone(&handler));
+    register_get_database(registrar, Arc::clone(&handler));
     register_get_volume(registrar, Arc::clone(&handler));
     register_get_volume_recovery(registrar, Arc::clone(&handler));
     register_grow_volume(registrar, Arc::clone(&handler));
+    register_list_databases(registrar, Arc::clone(&handler));
     register_list_volumes(registrar, Arc::clone(&handler));
 }

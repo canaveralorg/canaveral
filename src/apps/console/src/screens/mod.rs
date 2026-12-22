@@ -6,13 +6,16 @@
 //! keeps only the last one visited, and so of the projects: the list and that
 //! one do not read again as the person goes back and forth, and one left for
 //! another reads nothing more. The same holds for the nodes, the virtual
-//! machines, the ephemeral requests and the routes.
+//! machines, the ephemeral requests and the routes. The Databases screen
+//! has no screen of one database: its changes are made from the list.
 
 #[path = "../access/screens/account.rs"]
 pub mod account;
 pub mod change_dialog;
 #[path = "../access/screens/connection.rs"]
 pub mod connection;
+#[path = "../storage/screens/databases.rs"]
+pub mod databases;
 #[path = "../compute/screens/ephemeral.rs"]
 pub mod ephemeral;
 #[path = "../cluster/screens/installation.rs"]
@@ -60,9 +63,9 @@ use crate::{
 };
 
 use self::{
-    account::AccountScreen, connection::ConnectionScreen, ephemeral::EphemeralScreen,
-    installation::InstallationScreen, node::NodeScreen, nodes::NodesScreen,
-    organisation::OrganisationScreen, organisations::OrganisationsScreen,
+    account::AccountScreen, connection::ConnectionScreen, databases::DatabasesScreen,
+    ephemeral::EphemeralScreen, installation::InstallationScreen, node::NodeScreen,
+    nodes::NodesScreen, organisation::OrganisationScreen, organisations::OrganisationsScreen,
     placement::PlacementScreen, project::ProjectScreen, projects::ProjectsScreen,
     queue::QueueScreen, route::RouteScreen, routes::RoutesScreen, vm::VmScreen, vms::VmsScreen,
 };
@@ -95,6 +98,7 @@ pub struct Screens {
     routes: Option<Entity<RoutesScreen>>,
     /// The last route visited.
     route: Option<((Id, Id, Id), Entity<RouteScreen>)>,
+    databases: Option<Entity<DatabasesScreen>>,
 }
 
 impl Screens {
@@ -118,6 +122,7 @@ impl Screens {
             ephemeral: None,
             routes: None,
             route: None,
+            databases: None,
         }
     }
 
@@ -249,6 +254,11 @@ impl Screens {
                 let (_, screen) = self.route.as_ref().expect("just kept");
                 screen.clone().into_any_element()
             }
+            Route::Databases => self
+                .databases
+                .get_or_insert_with(|| cx.new(DatabasesScreen::new))
+                .clone()
+                .into_any_element(),
         }
     }
 
@@ -279,6 +289,10 @@ impl Screens {
             .as_ref()
             .filter(|(kept, _)| *kept == (organisation, project, id))
             .map(|(_, screen)| screen)
+    }
+
+    pub fn databases(&self) -> Option<&Entity<DatabasesScreen>> {
+        self.databases.as_ref()
     }
 
     pub fn connection(&self) -> &Entity<ConnectionScreen> {

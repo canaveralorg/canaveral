@@ -3,6 +3,8 @@
 //! module, and gets plain data and [`canaveral_sdk::Error`] back.
 
 mod changes;
+#[path = "../storage/api/databases.rs"]
+mod databases;
 #[path = "../compute/api/ephemeral.rs"]
 mod ephemeral;
 #[path = "../networking/api/ingress.rs"]
@@ -33,6 +35,7 @@ pub use changes::{
     issue_first_owner_setup, issue_setup, remove_access, remove_member, rename_installation,
     rename_project, revoke_key,
 };
+pub use databases::{bind_database, create_database};
 pub use ephemeral::{cancel_ephemeral, release_ephemeral, renew_ephemeral};
 pub use ingress::{
     claim_hostname, publish, verify_hostname, withdraw_hostname, withdraw_publication,

@@ -280,5 +280,6 @@ fn icon(route: Route) -> Icon {
         Route::VirtualMachines | Route::Vm(..) => Icon::Cpu,
         Route::Queue | Route::Ephemeral(..) => Icon::Inbox,
         Route::Routes | Route::RouteDetail(..) => Icon::Network,
+        Route::Databases => Icon::GalleryVerticalEnd,
     }
 }

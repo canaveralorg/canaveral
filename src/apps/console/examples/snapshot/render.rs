@@ -98,6 +98,7 @@ pub fn render(snapshot: &Snapshot) -> Result<RgbaImage> {
             fixture.answer_vms();
             fixture.answer_queue(true);
             fixture.answer_routes();
+            fixture.answer_databases();
             fixture
                 .api
                 .reply("getVm", FakeResponse::new(200, fixture::builder()));

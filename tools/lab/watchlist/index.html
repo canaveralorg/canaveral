@@ -1,0 +1,1739 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f7f2ea" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15110e" media="(prefers-color-scheme: dark)">
+<title>Screening Room</title>
+<style>
+  :root {
+    --canvas: #f7f2ea;
+    --beam: rgba(160, 100, 20, 0.08);
+    --surface: #eee6d9;
+    --surface-2: #e5dacb;
+    --surface-3: #d9ccb9;
+    --ink: #211a14;
+    --ink-2: #4c4137;
+    --ink-3: #66594d;
+    --accent: #85540f;
+    --accent-2: #6e450a;
+    --on-accent: #fffaf2;
+    --ok: #2c6a34;
+    --warn: #865600;
+    --bad: #9f3621;
+    --curtain: #9a4a3d;
+    --curtain-fold: #7d382d;
+    --seat: #cdbfab;
+    --screen: #fbf7f0;
+    --perf: rgba(33, 26, 20, 0.09);
+    --glow: rgba(133, 84, 15, 0.16);
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, "Times New Roman", serif;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --radius: 18px;
+    --radius-sm: 10px;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --canvas: #15110e;
+      --beam: rgba(255, 212, 150, 0.075);
+      --surface: #1f1915;
+      --surface-2: #29211c;
+      --surface-3: #352b24;
+      --ink: #f2eadf;
+      --ink-2: #cdbfae;
+      --ink-3: #ac9e8f;
+      --accent: #e2ae66;
+      --accent-2: #efc285;
+      --on-accent: #1b140e;
+      --ok: #9fcf92;
+      --warn: #e9bd62;
+      --bad: #f29d89;
+      --curtain: #5e2924;
+      --curtain-fold: #47201c;
+      --seat: #2f2620;
+      --screen: #2d2620;
+      --perf: rgba(242, 234, 223, 0.07);
+      --glow: rgba(226, 174, 102, 0.14);
+    }
+  }
+  @media (prefers-contrast: more) {
+    :root { --ink-2: #352c24; --ink-3: #43382e; --perf: rgba(33, 26, 20, 0.2); }
+  }
+  @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+    :root { --ink-2: #e3d8ca; --ink-3: #d0c3b4; --perf: rgba(242, 234, 223, 0.18); }
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--canvas);
+    color: var(--ink);
+    font: 400 1rem/1.5 var(--sans);
+    -webkit-font-smoothing: antialiased;
+    font-kerning: normal;
+  }
+  /* A still projector beam falling from above the screen. */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+      radial-gradient(70rem 38rem at 50% -14rem, var(--beam), transparent 70%),
+      radial-gradient(120% 90% at 50% 40%, transparent 55%, rgba(0, 0, 0, 0.06) 100%);
+  }
+  .visually-hidden {
+    position: absolute !important;
+    width: 1px; height: 1px;
+    margin: -1px; padding: 0; border: 0;
+    overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .page {
+    width: min(100% - 2.5rem, 46rem);
+    margin-inline: auto;
+    padding-block: clamp(2rem, 6vw, 4.5rem) 4rem;
+  }
+
+  /* Masthead */
+  .masthead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1.5rem 2rem;
+  }
+  .brand { flex: 1 1 16rem; min-width: 0; }
+  h1 {
+    margin: 0;
+    font-family: var(--serif);
+    font-weight: 500;
+    font-size: clamp(2.4rem, 1.7rem + 3vw, 3.6rem);
+    line-height: 1.02;
+    letter-spacing: -0.012em;
+    font-feature-settings: "liga", "kern";
+  }
+  .brand-rule {
+    display: block;
+    width: 3.5rem;
+    height: 2px;
+    margin-top: 1.1rem;
+    border-radius: 2px;
+    background: var(--accent);
+  }
+
+  .booth {
+    flex: 0 1 auto;
+    min-width: min(100%, 17rem);
+    padding: 0.85rem 1.05rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+  .booth-heading {
+    margin: 0 0 0.35rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  .status {
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+    margin: 0;
+    font-size: 0.9rem;
+    color: var(--ink-2);
+  }
+  .status + .status { margin-top: 0.2rem; }
+  .status-text { min-width: 0; }
+  .status-asof { color: var(--ink-3); white-space: nowrap; }
+  .glyph {
+    flex: none;
+    position: relative;
+    top: 0.08em;
+    width: 0.7rem;
+    height: 0.7rem;
+    border-radius: 50%;
+    border: 2px solid var(--ink-3);
+  }
+  .glyph[data-state="on"] { background: var(--ok); border-color: var(--ok); }
+  .glyph[data-state="off"] { border-color: var(--bad); }
+  .glyph[data-state="off"]::after {
+    content: "";
+    position: absolute;
+    left: 50%; top: -2px; bottom: -2px;
+    width: 2px;
+    margin-left: -1px;
+    background: var(--bad);
+    transform: rotate(45deg);
+  }
+  .glyph[data-state="unknown"] { border-style: dashed; }
+  .glyph[data-state="pending"] {
+    border-color: var(--warn);
+    background: linear-gradient(90deg, var(--warn) 50%, transparent 50%);
+  }
+  .glyph[data-state="synced"] { background: var(--ok); border-color: var(--ok); border-radius: 3px; }
+  .glyph[data-state="idle"] { border-radius: 3px; }
+
+  /* Film-edge divider */
+  .perf {
+    height: 9px;
+    margin-block: clamp(1.75rem, 4vw, 2.5rem);
+    background:
+      repeating-linear-gradient(90deg, var(--perf) 0 12px, transparent 12px 24px) top / 100% 3px no-repeat,
+      repeating-linear-gradient(90deg, var(--perf) 0 12px, transparent 12px 24px) bottom / 100% 3px no-repeat;
+    border-radius: 2px;
+  }
+
+  /* Add form */
+  .add { margin: 0; }
+  .add-label {
+    display: block;
+    font-family: var(--serif);
+    font-size: 1.3rem;
+    font-weight: 500;
+    line-height: 1.3;
+  }
+  .hint { margin: 0.15rem 0 0.7rem; font-size: 0.9rem; color: var(--ink-3); }
+  .hint-count { font-variant-numeric: tabular-nums; }
+  .hint-count.is-over { color: var(--bad); font-weight: 600; }
+  .field { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+  .field input {
+    flex: 1 1 14rem;
+    min-width: 0;
+    min-height: 3rem;
+    padding: 0.7rem 0.95rem;
+    font: inherit;
+    font-size: 1.05rem;
+    color: var(--ink);
+    background: var(--surface);
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: var(--radius-sm);
+    transition: background-color 160ms ease, border-color 160ms ease;
+  }
+  .field input::placeholder { color: var(--ink-3); opacity: 1; }
+  .field input:hover { background: var(--surface-2); }
+  .field input:focus { outline: none; background: var(--surface-2); border-bottom-color: var(--accent); }
+  .field input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .field input[aria-invalid="true"] { border-bottom-color: var(--bad); }
+
+  button {
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .btn {
+    min-height: 3rem;
+    padding: 0.65rem 1.3rem;
+    border: 0;
+    border-radius: var(--radius-sm);
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    transition: background-color 160ms ease;
+  }
+  .btn-primary { background: var(--accent); color: var(--on-accent); }
+  .btn-primary:hover { background: var(--accent-2); }
+  .btn-quiet { background: var(--surface); color: var(--ink); }
+  .btn-quiet:hover { background: var(--surface-2); }
+  .btn-text {
+    min-height: 2.75rem;
+    padding: 0.4rem 0.7rem;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .btn-text:hover { background: var(--surface-2); }
+  .btn:focus-visible, .btn-text:focus-visible {
+    outline: none;
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.2em;
+    box-shadow: 0 0 0 2px var(--canvas), 0 0 0 4px var(--accent);
+  }
+  button:disabled { cursor: default; opacity: 0.7; }
+
+  .message { margin: 0.6rem 0 0; font-size: 0.95rem; }
+  .message:empty { display: none; }
+  .message[data-tone="error"] { color: var(--bad); }
+  .message[data-tone="ok"] { color: var(--ink-2); }
+  .message[data-tone="pending"] { color: var(--ink-2); }
+  .message[data-tone="error"]::before { content: "\26A0\FE0E\00A0"; }
+
+  /* List header */
+  .list { margin-top: clamp(2.25rem, 5vw, 3rem); }
+  .list-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.25rem 1rem;
+  }
+  h2.list-title {
+    margin: 0;
+    font-family: var(--serif);
+    font-weight: 500;
+    font-size: 1.6rem;
+    line-height: 1.2;
+  }
+  h2.list-title:focus { outline: none; }
+  .order { margin: 0; font-size: 0.85rem; color: var(--ink-3); }
+
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 1rem;
+    margin: 0.9rem 0 1rem;
+  }
+  .segments {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    margin: 0;
+    padding: 3px;
+    border: 0;
+    border-radius: 12px;
+    background: var(--surface);
+  }
+  .segments legend { padding: 0; }
+  .segment { position: relative; }
+  .segment input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+  .segment label {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.4rem;
+    min-height: 2.5rem;
+    padding: 0.5rem 0.85rem;
+    border-radius: 9px;
+    font-size: 0.92rem;
+    color: var(--ink-2);
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 160ms ease, color 160ms ease;
+  }
+  .segment label:hover { color: var(--ink); }
+  .segment input:checked + label { background: var(--surface-3); color: var(--ink); font-weight: 600; }
+  .segment input:focus-visible + label { box-shadow: 0 0 0 2px var(--accent); }
+  .seg-count { font-variant-numeric: tabular-nums; font-size: 0.82rem; color: var(--ink-3); font-weight: 500; }
+  .segment input:checked + label .seg-count { color: var(--ink-2); }
+
+  .find { display: flex; align-items: center; gap: 0.5rem; flex: 0 1 15rem; min-width: min(100%, 11rem); }
+  .find label { font-size: 0.92rem; color: var(--ink-2); }
+  .find input {
+    flex: 1;
+    min-width: 0;
+    min-height: 2.5rem;
+    padding: 0.45rem 0.75rem;
+    font: inherit;
+    font-size: 0.95rem;
+    color: var(--ink);
+    background: var(--surface);
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 9px;
+  }
+  .find input:focus { outline: none; background: var(--surface-2); border-bottom-color: var(--accent); }
+  .find input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .find input::-webkit-search-cancel-button { cursor: pointer; }
+
+  /* Service notice */
+  .notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+    margin: 0 0 1rem;
+    padding: 0.75rem 0.9rem 0.75rem 1rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    border-left: 3px solid var(--warn);
+    font-size: 0.95rem;
+    color: var(--ink-2);
+  }
+  .notice p { margin: 0; flex: 1 1 18rem; }
+
+  /* Rows */
+  .rows {
+    list-style: none;
+    margin: 0;
+    padding: 0.35rem;
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .rows:empty { display: none; }
+  .row {
+    display: grid;
+    grid-template-columns: 2.1rem 1.75rem minmax(0, 1fr) 2.75rem;
+    align-items: center;
+    column-gap: 0.65rem;
+    min-height: 3.75rem;
+    padding: 0.6rem 0.4rem 0.6rem 0.6rem;
+    border-radius: 13px;
+    transition: background-color 160ms ease;
+  }
+  .row:hover, .row:focus-within { background: var(--surface-2); }
+  .reel {
+    font-family: var(--serif);
+    font-style: italic;
+    font-size: 0.85rem;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums lining-nums;
+    text-align: right;
+  }
+  .row-check {
+    width: 1.3rem;
+    height: 1.3rem;
+    margin: 0;
+    justify-self: center;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .row-check:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .row-slot { width: 1.3rem; height: 1.3rem; justify-self: center; border-radius: 4px; border: 2px dashed var(--ink-3); opacity: 0.6; }
+  .row-body { min-width: 0; }
+  .row-title {
+    margin: 0;
+    font-family: var(--serif);
+    font-size: 1.15rem;
+    font-weight: 500;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+  .row-meta { margin: 0.1rem 0 0; font-size: 0.84rem; color: var(--ink-3); }
+  .row-note { margin: 0.25rem 0 0; font-size: 0.88rem; }
+  .row-note[data-tone="error"] { color: var(--bad); }
+  .row-note[data-tone="error"]::before { content: "\26A0\FE0E\00A0"; }
+  .row-note[data-tone="pending"] { color: var(--ink-2); }
+  .row.is-watched .row-title { color: var(--ink-2); }
+  .row.is-provisional .row-title { color: var(--ink-2); }
+  .row-remove {
+    display: grid;
+    place-items: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--ink-3);
+    transition: background-color 160ms ease, color 160ms ease;
+  }
+  .row-remove:hover { background: var(--surface-3); color: var(--ink); }
+  .row-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; color: var(--ink); }
+  .row-remove svg { width: 1.05rem; height: 1.05rem; }
+  .row--removed {
+    grid-template-columns: 2.1rem minmax(0, 1fr) auto;
+    color: var(--ink-2);
+    font-size: 0.95rem;
+  }
+  .row--removed p { margin: 0; grid-column: 2; overflow-wrap: anywhere; }
+  .row--removed .btn-text { grid-column: 3; }
+
+  .row.just-watched { animation: watched-glow 700ms ease-out; }
+  @keyframes watched-glow {
+    from { background-color: var(--glow); }
+    to { background-color: var(--surface-2); }
+  }
+  .rows.arrive { animation: arrive 260ms ease-out; }
+  @keyframes arrive {
+    from { opacity: 0; filter: blur(4px); }
+    to { opacity: 1; filter: none; }
+  }
+
+  /* Loading shapes */
+  .skeleton { list-style: none; margin: 0; padding: 0.35rem; border-radius: var(--radius); background: var(--surface); }
+  .skeleton li {
+    display: grid;
+    grid-template-columns: 2.1rem 1.75rem minmax(0, 1fr) 2.75rem;
+    align-items: center;
+    column-gap: 0.65rem;
+    min-height: 3.75rem;
+    padding: 0.6rem 0.4rem 0.6rem 0.6rem;
+  }
+  .skeleton .bar { display: block; height: 0.8rem; border-radius: 6px; background: var(--surface-2); }
+  .skeleton .bar.box { width: 1.3rem; height: 1.3rem; justify-self: center; border-radius: 4px; }
+  .skeleton .bar.reel-bar { width: 1rem; justify-self: end; height: 0.6rem; }
+  .skeleton li:nth-child(1) .bar.title { width: 52%; }
+  .skeleton li:nth-child(2) .bar.title { width: 68%; }
+  .skeleton li:nth-child(3) .bar.title { width: 40%; }
+
+  /* Empty, no match and failed */
+  .state {
+    padding: clamp(1.75rem, 5vw, 2.75rem) 1.25rem;
+    border-radius: var(--radius);
+    background: var(--surface);
+    text-align: center;
+  }
+  .state-text { margin: 0 auto; max-width: 30rem; font-size: 1.02rem; color: var(--ink-2); overflow-wrap: anywhere; }
+  .state-title { margin: 0 auto 0.3rem; max-width: 30rem; font-family: var(--serif); font-size: 1.25rem; font-weight: 500; color: var(--ink); }
+  .state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; margin-top: 1.1rem; }
+  .state--light { text-align: left; padding: 1.25rem 1.25rem; }
+  .state--light .state-text, .state--light .state-title { margin-inline: 0; }
+  .state--light .state-actions { justify-content: flex-start; margin-top: 0.6rem; }
+  .rows:not(:empty) + .state { margin-top: 0.75rem; }
+  .illustration { display: block; width: min(15rem, 72%); height: auto; margin: 0 auto 1.25rem; }
+  .ill-screen { fill: var(--screen); }
+  .ill-glow-a { stop-color: var(--accent); stop-opacity: 0.18; }
+  .ill-glow-b { stop-color: var(--accent); stop-opacity: 0; }
+  .ill-beam-a { stop-color: var(--accent); stop-opacity: 0; }
+  .ill-beam-b { stop-color: var(--accent); stop-opacity: 0.16; }
+  .ill-valance { fill: var(--curtain-fold); }
+  .ill-curtain { fill: var(--curtain); }
+  .ill-fold { fill: none; stroke: var(--curtain-fold); stroke-width: 1.2; stroke-linecap: round; }
+  .ill-seat { fill: var(--seat); }
+  .ill-stage { fill: var(--surface-3); }
+
+  .footnote { margin-top: 2.5rem; font-size: 0.8rem; color: var(--ink-3); text-align: center; }
+
+  @media (max-width: 34rem) {
+    .page { width: min(100% - 1.5rem, 46rem); }
+    .booth { flex: 1 1 100%; }
+    .row, .skeleton li { grid-template-columns: 1.5rem 1.6rem minmax(0, 1fr) 2.75rem; column-gap: 0.5rem; }
+    .row--removed { grid-template-columns: 1.5rem minmax(0, 1fr) auto; }
+    .find { flex: 1 1 100%; }
+    .segments { width: 100%; }
+    .segment { flex: 1 1 auto; }
+    .segment label { width: 100%; justify-content: center; }
+    .field .btn { flex: 1 1 100%; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+  @media (forced-colors: active) {
+    .glyph, .glyph[data-state] { forced-color-adjust: none; background: Canvas; border-color: CanvasText; }
+    .glyph[data-state="on"], .glyph[data-state="synced"] { background: CanvasText; }
+    .glyph[data-state="off"]::after { background: CanvasText; }
+    .segment input:checked + label { outline: 2px solid Highlight; }
+    .segment input:focus-visible + label, .btn:focus-visible, .btn-text:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    .notice { border: 1px solid CanvasText; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="masthead">
+    <div class="brand">
+      <h1>Screening Room</h1>
+      <span class="brand-rule" aria-hidden="true"></span>
+    </div>
+    <section class="booth" aria-labelledby="booth-heading">
+      <h2 class="booth-heading" id="booth-heading">Storage</h2>
+      <p class="status" id="status-pg">
+        <span class="glyph" data-state="unknown" aria-hidden="true"></span>
+        <span class="status-text">PostgreSQL status unknown</span>
+      </p>
+      <p class="status" id="status-sqlite">
+        <span class="glyph" data-state="idle" aria-hidden="true"></span>
+        <span class="status-text">Sync status unknown</span>
+      </p>
+    </section>
+  </header>
+
+  <div class="perf" aria-hidden="true"></div>
+
+  <main>
+    <form class="add" id="add-form" novalidate>
+      <label class="add-label" for="title-input">Add a film</label>
+      <p class="hint" id="title-hint">Up to 120 characters<span class="hint-count" id="title-count"></span></p>
+      <div class="field">
+        <input id="title-input" name="title" type="text" autocomplete="off" autocapitalize="words" spellcheck="true" enterkeyhint="done" aria-describedby="title-hint title-error form-note">
+        <button class="btn btn-primary" type="submit">Add film</button>
+      </div>
+      <p class="message" id="title-error" data-tone="error"></p>
+      <p class="message" id="form-note"></p>
+    </form>
+
+    <section class="list" aria-labelledby="list-title">
+      <div class="list-head">
+        <h2 class="list-title" id="list-title" tabindex="-1">Watchlist</h2>
+        <p class="order">Newest first</p>
+      </div>
+
+      <div class="toolbar">
+        <fieldset class="segments">
+          <legend class="visually-hidden">Show</legend>
+          <span class="segment"><input type="radio" name="filter" id="filter-all" value="all" checked><label for="filter-all">All <span class="seg-count" id="count-all"></span></label></span>
+          <span class="segment"><input type="radio" name="filter" id="filter-unwatched" value="unwatched"><label for="filter-unwatched">To watch <span class="seg-count" id="count-unwatched"></span></label></span>
+          <span class="segment"><input type="radio" name="filter" id="filter-watched" value="watched"><label for="filter-watched">Watched <span class="seg-count" id="count-watched"></span></label></span>
+        </fieldset>
+        <div class="find">
+          <label for="find-input">Find</label>
+          <input id="find-input" type="search" autocomplete="off" spellcheck="false" enterkeyhint="search">
+        </div>
+      </div>
+
+      <div class="notice" id="service-notice" hidden>
+        <p id="service-notice-text"></p>
+        <button class="btn-text" type="button" id="service-retry">Try again</button>
+      </div>
+
+      <div id="loading">
+        <p class="visually-hidden">Loading the watchlist</p>
+        <ul class="skeleton" aria-hidden="true">
+          <li><span class="bar reel-bar"></span><span class="bar box"></span><span class="bar title"></span><span></span></li>
+          <li><span class="bar reel-bar"></span><span class="bar box"></span><span class="bar title"></span><span></span></li>
+          <li><span class="bar reel-bar"></span><span class="bar box"></span><span class="bar title"></span><span></span></li>
+        </ul>
+      </div>
+
+      <ol class="rows" id="rows"></ol>
+
+      <div class="state" id="state-empty" hidden>
+        <svg class="illustration" viewBox="0 0 240 150" aria-hidden="true" focusable="false">
+          <defs>
+            <linearGradient id="ill-glow" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" class="ill-glow-a"/>
+              <stop offset="1" class="ill-glow-b"/>
+            </linearGradient>
+            <linearGradient id="ill-beam" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" class="ill-beam-a"/>
+              <stop offset="1" class="ill-beam-b"/>
+            </linearGradient>
+            <pattern id="ill-row-1" x="31" y="0" width="16" height="11" patternUnits="userSpaceOnUse">
+              <rect class="ill-seat" x="1" y="0" width="13" height="10" rx="4"/>
+            </pattern>
+            <pattern id="ill-row-2" x="20" y="0" width="18" height="12" patternUnits="userSpaceOnUse">
+              <rect class="ill-seat" x="1" y="0" width="15" height="11" rx="4.5"/>
+            </pattern>
+            <pattern id="ill-row-3" x="9" y="0" width="20" height="13" patternUnits="userSpaceOnUse">
+              <rect class="ill-seat" x="1" y="0" width="17" height="12" rx="5"/>
+            </pattern>
+          </defs>
+          <rect class="ill-screen" x="44" y="18" width="152" height="64" rx="2"/>
+          <rect x="44" y="18" width="152" height="64" rx="2" fill="url(#ill-glow)"/>
+          <polygon points="116,150 124,150 196,82 44,82" fill="url(#ill-beam)"/>
+          <rect class="ill-stage" x="30" y="86" width="180" height="3" rx="1.5"/>
+          <path class="ill-curtain" d="M24 12 H58 C54 34 52 60 44 88 H24 Z"/>
+          <path class="ill-curtain" d="M216 12 H182 C186 34 188 60 196 88 H216 Z"/>
+          <path class="ill-fold" d="M33 16 C33 40 32 64 31 86 M43 16 C42 40 40 64 37 86"/>
+          <path class="ill-fold" d="M207 16 C207 40 208 64 209 86 M197 16 C198 40 200 64 203 86"/>
+          <rect class="ill-valance" x="20" y="8" width="200" height="9" rx="2"/>
+          <rect x="31" y="102" width="176" height="11" fill="url(#ill-row-1)"/>
+          <rect x="20" y="118" width="198" height="12" fill="url(#ill-row-2)"/>
+          <rect x="9" y="135" width="220" height="13" fill="url(#ill-row-3)"/>
+        </svg>
+        <p class="state-text">Films you add will appear here.</p>
+        <div class="state-actions">
+          <button class="btn btn-quiet" type="button" id="empty-add">Add your first film</button>
+        </div>
+      </div>
+
+      <div class="state state--light" id="state-nomatch" hidden>
+        <p class="state-text" id="nomatch-text"></p>
+        <div class="state-actions">
+          <button class="btn-text" type="button" id="nomatch-clear-query">Clear search</button>
+          <button class="btn-text" type="button" id="nomatch-show-all">Show all films</button>
+        </div>
+      </div>
+
+      <div class="state state--light" id="state-failed" hidden>
+        <p class="state-title">Could not load your watchlist.</p>
+        <p class="state-text" id="failed-text"></p>
+        <div class="state-actions">
+          <button class="btn btn-quiet" type="button" id="failed-retry">Try again</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <p class="footnote">One list, kept by this server. Changes made while PostgreSQL is offline are saved in SQLite and sync when it returns.</p>
+</div>
+
+<div class="visually-hidden" id="announcer" role="status" aria-live="polite" aria-atomic="true"></div>
+
+<template id="tpl-item">
+  <li class="row" data-kind="item">
+    <span class="reel" aria-hidden="true"></span>
+    <input class="row-check" type="checkbox">
+    <div class="row-body">
+      <p class="row-title"></p>
+      <p class="row-meta"></p>
+      <p class="row-note" hidden></p>
+    </div>
+    <button class="row-remove" type="button">
+      <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 3.5 L12.5 12.5 M12.5 3.5 L3.5 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>
+    </button>
+  </li>
+</template>
+<template id="tpl-provisional">
+  <li class="row is-provisional" data-kind="provisional">
+    <span class="reel" aria-hidden="true"></span>
+    <span class="row-slot" aria-hidden="true"></span>
+    <div class="row-body">
+      <p class="row-title"></p>
+      <p class="row-meta">Adding</p>
+    </div>
+    <span></span>
+  </li>
+</template>
+<template id="tpl-removed">
+  <li class="row row--removed" data-kind="removed">
+    <p class="removed-text"></p>
+    <button class="btn-text row-undo" type="button">Undo</button>
+  </li>
+</template>
+
+<script>
+(function () {
+  'use strict';
+
+  // ---------------------------------------------------------------------------
+  // Settings
+  // ---------------------------------------------------------------------------
+  var API = '/api';
+  var TITLE_MAX = 120;
+  var POLL_MS = 3000;
+  var HIDDEN_POLL_MS = 15000;
+  var MAX_BACKOFF_MS = 30000;
+  var READ_TIMEOUT_MS = 8000;
+  var WRITE_TIMEOUT_MS = 10000;
+  var UNDO_MS = 6000;
+
+  // ---------------------------------------------------------------------------
+  // Strings. Every visible or announced string lives here. Titles are passed
+  // in as plain text and only ever reach the page through textContent or
+  // attribute values.
+  // ---------------------------------------------------------------------------
+  var pluralRules = new Intl.PluralRules('en');
+  var numberFormat = new Intl.NumberFormat();
+  function plural(n, one, other) { return pluralRules.select(n) === 'one' ? one : other; }
+  function q(title) { return '\u2018' + title + '\u2019'; }
+  function sentence(text) {
+    // Server messages arrive without a guaranteed full stop.
+    var t = String(text).trim();
+    return /[.!?\u2026]$/.test(t) ? t : t + '.';
+  }
+
+  var T = {
+    // Storage panel, PostgreSQL line
+    pgConnected: 'PostgreSQL connected',
+    pgOffline: 'PostgreSQL offline',
+    pgUnknown: 'PostgreSQL status unknown',
+    // Storage panel, SQLite line
+    sqliteSynced: 'All changes synced',
+    sqliteReady: 'New changes will be saved in SQLite',
+    sqliteWaiting: function (n) {
+      return plural(n, '1 change saved in SQLite, waiting to sync',
+        numberFormat.format(n) + ' changes saved in SQLite, waiting to sync');
+    },
+    sqliteSyncing: function (n) {
+      return plural(n, 'Syncing 1 change from SQLite',
+        'Syncing ' + numberFormat.format(n) + ' changes from SQLite');
+    },
+    sqliteUnknown: 'Sync status unknown',
+    // Shown after a status line when it may be out of date
+    asOf: function (time) { return 'as of ' + time; },
+
+    // Service notice above the list, shown while older content stays visible
+    noticeUnreachable: function (time) {
+      return 'The watchlist service is not responding. Showing the list as of ' + time + '.';
+    },
+    noticeFailed: function (message, time) {
+      return 'Could not refresh the watchlist. ' + sentence(message) + ' Showing the list as of ' + time + '.';
+    },
+    noticeShape: function (time) {
+      return 'The watchlist service sent a reply this page could not read. Showing the list as of ' + time + '.';
+    },
+    // Failed first load
+    failedUnreachable: 'The watchlist service did not respond.',
+    failedMessage: function (message) { return sentence(message); },
+    failedShape: 'The watchlist service sent a reply this page could not read.',
+    retry: 'Try again',
+    retrying: 'Checking',
+
+    // Form validation
+    errEmpty: 'Enter a film title.',
+    errLong: function (n) {
+      return 'Shorten the title to ' + TITLE_MAX + ' characters or fewer. It has ' + numberFormat.format(n) + '.';
+    },
+    // Character count beside the hint, from 100 characters
+    count: function (n) { return ' \u00B7 ' + numberFormat.format(n) + ' of ' + TITLE_MAX; },
+
+    // Form results
+    addFailed: function (title, message) {
+      return 'Could not add ' + q(title) + '. ' + (message ? sentence(message) + ' ' : '') + 'Check the title before trying again.';
+    },
+    addUnconfirmed: function (title) {
+      return 'Could not confirm ' + q(title) + ' was added. Checking the list before you add it again.';
+    },
+    addResolvedFound: function (title) { return q(title) + ' is on your list.'; },
+    addResolvedMissing: function (title) {
+      return q(title) + ' was not added. Check the title before trying again.';
+    },
+    addNotSent: function (title) {
+      return q(title) + ' was not sent because the service is not responding. Check the title before trying again.';
+    },
+
+    // Row details
+    added: function (date) { return 'Added ' + date; },
+    watchedAdded: function (date) { return 'Watched \u00B7 added ' + date; },
+    saving: ' \u00B7 saving',
+    today: 'today',
+    yesterday: 'yesterday',
+    // Accessible name of a row's remove button
+    removeLabel: function (title) { return 'Remove ' + q(title); },
+    // Placeholder left where a removed row was
+    removedText: function (title) { return 'Removed ' + q(title) + '.'; },
+    undoLabel: function (title) { return 'Undo removing ' + q(title); },
+    reel: function (n) { return String(n).padStart(2, '0'); },
+
+    // Row notes
+    toggleFailed: function (watched, message) {
+      return 'Could not mark this film as ' + (watched ? 'watched' : 'unwatched') + '. ' + (message ? sentence(message) : 'Try again.');
+    },
+    toggleUnconfirmed: 'Could not confirm this change. Checking the list.',
+    toggleResolvedMissing: 'This change was not saved. Try again.',
+    removeFailed: function (message) {
+      return 'Could not remove this film. ' + (message ? sentence(message) : 'Try again.');
+    },
+    removeUnconfirmed: 'Could not confirm this film was removed. Checking the list.',
+    removeResolvedMissing: 'This film was not removed. Try again.',
+    notSent: 'This change was not sent because the service is not responding. Try again.',
+
+    // Empty and no-match states
+    nomatchQuery: function (query, filter) {
+      var scope = filter === 'watched' ? ' among watched films' : filter === 'unwatched' ? ' among films to watch' : '';
+      return 'No films match \u201C' + query + '\u201D' + scope + '.';
+    },
+    nomatchWatched: 'No films are marked as watched.',
+    nomatchUnwatched: 'Every film on your list is marked as watched.',
+
+    // Announcements
+    annAdded: function (title) { return 'Added ' + q(title); },
+    annWatched: function (title, watched) { return 'Marked ' + q(title) + (watched ? ' as watched' : ' as unwatched'); },
+    annRemoved: function (title) { return 'Removed ' + q(title) + '. Undo is available for a few seconds.'; },
+    annRestored: function (title) { return 'Restored ' + q(title); },
+    annPgOffline: 'PostgreSQL went offline. Changes are being saved in SQLite.',
+    annPgOnline: 'PostgreSQL connected again.',
+    annSynced: 'All changes synced to PostgreSQL.',
+    annUnreachable: 'The watchlist service is not responding.',
+    annReachable: 'The watchlist service is responding again.'
+  };
+
+  // ---------------------------------------------------------------------------
+  // Pure helpers
+  // ---------------------------------------------------------------------------
+  function charCount(s) { return Array.from(s).length; }
+
+  function validateTitle(raw) {
+    var title = String(raw == null ? '' : raw).trim();
+    if (!title) return { ok: false, reason: 'empty' };
+    var n = charCount(title);
+    if (n > TITLE_MAX) return { ok: false, reason: 'long', length: n };
+    return { ok: true, title: title };
+  }
+
+  function ShapeError() {}
+
+  function parseList(body) {
+    if (!body || typeof body !== 'object' || !Array.isArray(body.items)) throw new ShapeError();
+    var items = [];
+    var seen = Object.create(null);
+    for (var i = 0; i < body.items.length; i++) {
+      var it = body.items[i];
+      if (!it || typeof it !== 'object') continue;
+      if (typeof it.id !== 'string' || !it.id || seen[it.id]) continue;
+      if (typeof it.title !== 'string' || typeof it.watched !== 'boolean') continue;
+      if (typeof it.createdAt !== 'number' || !isFinite(it.createdAt)) continue;
+      seen[it.id] = true;
+      items.push({ id: it.id, title: it.title, watched: it.watched, createdAt: it.createdAt });
+    }
+    var pending = (typeof body.pending === 'number' && body.pending >= 0 && Math.floor(body.pending) === body.pending) ? body.pending : null;
+    var online = typeof body.online === 'boolean' ? body.online : null;
+    return { items: items, pending: pending, online: online };
+  }
+
+  function errorMessage(data) {
+    if (data && typeof data === 'object' && typeof data.error === 'string') {
+      var m = data.error.trim();
+      if (m) return m.length > 300 ? m.slice(0, 300) + '\u2026' : m;
+    }
+    return null;
+  }
+
+  function fold(s) {
+    return String(s).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase();
+  }
+
+  function compareItems(a, b) {
+    if (a.createdAt !== b.createdAt) return b.createdAt - a.createdAt;
+    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+  }
+
+  // Combines the last server list with writes still on their way, so the
+  // screen shows what the person just did while the server catches up.
+  function deriveView(state, filter, query) {
+    var base = state.list ? state.list.items : [];
+    var byId = Object.create(null);
+    var rows = [];
+    var provisional = [];
+    for (var i = 0; i < base.length; i++) {
+      var it = base[i];
+      var row = { key: it.id, id: it.id, title: it.title, watched: it.watched, createdAt: it.createdAt, busy: false, removed: false, provisional: false };
+      byId[it.id] = row;
+      rows.push(row);
+    }
+    var ops = state.sending ? [state.sending].concat(state.ops) : state.ops.slice();
+    for (var j = 0; j < ops.length; j++) {
+      var op = ops[j];
+      if (op.kind === 'add') {
+        provisional.push({ key: 'add:' + op.key, id: null, title: op.title, watched: false, createdAt: Infinity, busy: true, removed: false, provisional: true, opKey: op.key });
+      } else if (byId[op.id]) {
+        if (op.kind === 'toggle') { byId[op.id].watched = op.watched; byId[op.id].busy = true; }
+        if (op.kind === 'remove') { byId[op.id].hidden = true; }
+      }
+    }
+    state.deferred.forEach(function (d, id) {
+      if (byId[id]) byId[id].removed = true;
+    });
+    if (state.flushed) state.flushed.forEach(function (id) { if (byId[id]) byId[id].hidden = true; });
+    var live = rows.filter(function (r) { return !r.hidden; });
+    provisional.reverse();
+    var all = provisional.concat(live.sort(compareItems));
+
+    var counts = { all: 0, unwatched: 0, watched: 0 };
+    for (var k = 0; k < all.length; k++) {
+      if (all[k].removed) continue;
+      counts.all++;
+      if (all[k].watched) counts.watched++; else counts.unwatched++;
+    }
+
+    var needle = query ? fold(query.trim()) : '';
+    var visible = all.filter(function (r) {
+      if (filter === 'watched' && !r.watched) return false;
+      if (filter === 'unwatched' && r.watched) return false;
+      if (needle && fold(r.title).indexOf(needle) === -1) return false;
+      return true;
+    });
+    var shown = 0;
+    for (var m = 0; m < visible.length; m++) if (!visible[m].removed) shown++;
+    return { rows: visible, counts: counts, shown: shown };
+  }
+
+  // What the storage panel says. Never claims a state it has not observed.
+  function statusModel(state, formatTime) {
+    var list = state.list;
+    var stale = !!list && state.reach !== 'ok';
+    var asOf = stale && state.syncedAt != null ? T.asOf(formatTime(state.syncedAt)) : '';
+    if (!list) {
+      return { pg: { state: 'unknown', text: T.pgUnknown, asOf: '' }, sqlite: { state: 'idle', text: T.sqliteUnknown, asOf: '' } };
+    }
+    var pg;
+    if (list.online === true) pg = { state: stale ? 'unknown' : 'on', text: T.pgConnected };
+    else if (list.online === false) pg = { state: stale ? 'unknown' : 'off', text: T.pgOffline };
+    else pg = { state: 'unknown', text: T.pgUnknown };
+    var sq;
+    var n = list.pending;
+    if (n == null) sq = { state: 'idle', text: T.sqliteUnknown };
+    else if (n > 0 && list.online === true) sq = { state: 'pending', text: T.sqliteSyncing(n) };
+    else if (n > 0) sq = { state: 'pending', text: T.sqliteWaiting(n) };
+    else if (list.online === false) sq = { state: 'idle', text: T.sqliteReady };
+    else if (list.online === true) sq = { state: 'synced', text: T.sqliteSynced };
+    else sq = { state: 'idle', text: T.sqliteUnknown };
+    pg.asOf = list.online == null ? '' : asOf;
+    sq.asOf = n == null ? '' : asOf;
+    return { pg: pg, sqlite: sq };
+  }
+
+  function formatAdded(ms, nowMs) {
+    var d = new Date(ms);
+    var now = new Date(nowMs);
+    var startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    if (ms >= startToday && ms < startToday + 864e5) return T.today;
+    if (ms >= startToday - 864e5 && ms < startToday) return T.yesterday;
+    var opts = { day: 'numeric', month: 'short' };
+    if (d.getFullYear() !== now.getFullYear()) opts.year = 'numeric';
+    return new Intl.DateTimeFormat(undefined, opts).format(d);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Store: talks to the server, owns all state, knows nothing about the DOM.
+  //
+  // Ordering rules:
+  //  - Writes go out one at a time, in the order the person made them.
+  //  - Every request takes a sequence number when it is sent; a response is
+  //    applied only if it is newer than the last applied one.
+  //  - A poll is not started while a write is queued or in flight, and a poll
+  //    response is dropped if any write started or finished after the poll
+  //    was sent, so a slow read can never undo a change on screen.
+  // ---------------------------------------------------------------------------
+  function createStore(env) {
+    var fetchImpl = env.fetch;
+    var setT = env.setTimeout;
+    var clearT = env.clearTimeout;
+    var now = env.now;
+    var isHidden = env.isHidden || function () { return false; };
+    var listeners = [];
+
+    var state = {
+      list: null,
+      syncedAt: null,
+      reach: 'loading',        // loading | ok | unreachable | failed
+      readFailure: null,       // { kind, message } for the last failed read
+      polling: false,
+      sending: null,
+      ops: [],
+      deferred: new Map(),     // id -> { title, timer }
+      notes: new Map(),        // id -> { tone, text }
+      formNote: null,          // { tone, text }
+      unconfirmed: [],
+      flushed: new Set()       // ids removed on page exit, hidden until the next list
+    };
+    var outbox = { announcements: [], restoreDraft: null, resolvedAdds: [] };
+
+    var seq = 0;
+    var applied = 0;
+    var epoch = 0;
+    var opKey = 0;
+    var failures = 0;
+    var pollTimer = null;
+    var pollQueued = false;
+    var stopped = false;
+
+    function emit() { for (var i = 0; i < listeners.length; i++) listeners[i](); }
+    function announce(text) { outbox.announcements.push(text); }
+    function busy() { return state.sending !== null || state.ops.length > 0; }
+    function findItem(id) {
+      if (!state.list) return null;
+      for (var i = 0; i < state.list.items.length; i++) if (state.list.items[i].id === id) return state.list.items[i];
+      return null;
+    }
+
+    function request(method, path, body, timeoutMs) {
+      var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      var timer = setT(function () { if (ctrl) ctrl.abort(); }, timeoutMs);
+      var init = { method: method, headers: { 'Accept': 'application/json' }, cache: 'no-store', credentials: 'same-origin' };
+      if (ctrl) init.signal = ctrl.signal;
+      if (method !== 'GET') {
+        init.headers['Content-Type'] = 'application/json';
+        init.headers['X-Watchlist'] = '1';
+        if (body !== undefined) init.body = JSON.stringify(body);
+      }
+      var status = 0;
+      var ok = false;
+      var sent;
+      try { sent = Promise.resolve(fetchImpl(API + path, init)); } catch (e) { sent = Promise.reject(e); }
+      return sent
+        .then(function (res) {
+          status = res.status;
+          ok = res.ok;
+          return res.text();
+        })
+        .then(function (text) {
+          clearT(timer);
+          var data = null;
+          try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+          if (!ok) return { kind: 'http', status: status, message: errorMessage(data) };
+          try { return { kind: 'ok', list: parseList(data) }; } catch (e) { return { kind: 'shape', status: status }; }
+        }, function () {
+          clearT(timer);
+          return { kind: 'network', status: status };
+        });
+    }
+
+    function setReach(next, failure) {
+      var prev = state.reach;
+      state.reach = next;
+      state.readFailure = next === 'ok' ? null : (failure || state.readFailure);
+      if (prev === 'ok' && next !== 'ok' && next !== 'loading') announce(T.annUnreachable);
+      if ((prev === 'unreachable' || prev === 'failed') && next === 'ok' && state.list) announce(T.annReachable);
+    }
+
+    function applyList(list, mySeq) {
+      var prev = state.list;
+      applied = mySeq;
+      state.list = list;
+      state.syncedAt = now();
+      if (prev) {
+        if (prev.online === true && list.online === false) announce(T.annPgOffline);
+        else if (prev.online === false && list.online === true) announce(T.annPgOnline);
+        if (prev.pending > 0 && list.pending === 0 && list.online === true) announce(T.annSynced);
+      }
+      state.flushed.clear();
+      resolveUnconfirmed(list);
+      var present = Object.create(null);
+      for (var i = 0; i < list.items.length; i++) present[list.items[i].id] = true;
+      state.notes.forEach(function (_, id) { if (!present[id]) state.notes.delete(id); });
+    }
+
+    function resolveUnconfirmed(list) {
+      var pending = state.unconfirmed;
+      state.unconfirmed = [];
+      for (var i = 0; i < pending.length; i++) {
+        var u = pending[i];
+        var item = null;
+        for (var j = 0; j < list.items.length; j++) if (list.items[j].id === u.id) { item = list.items[j]; break; }
+        if (u.kind === 'add') {
+          var found = false;
+          for (var k = 0; k < list.items.length; k++) {
+            var it = list.items[k];
+            if (it.title === u.title && !u.knownIds[it.id]) { found = true; break; }
+          }
+          if (found) {
+            state.formNote = { tone: 'ok', text: T.addResolvedFound(u.title) };
+            outbox.resolvedAdds.push(u.title);
+          } else {
+            state.formNote = { tone: 'error', text: T.addResolvedMissing(u.title) };
+            outbox.restoreDraft = u.title;
+          }
+        } else if (u.kind === 'toggle') {
+          if (!item) continue;
+          if (item.watched === u.watched) state.notes.delete(u.id);
+          else state.notes.set(u.id, { tone: 'error', text: T.toggleResolvedMissing });
+        } else if (u.kind === 'remove') {
+          if (!item) state.notes.delete(u.id);
+          else state.notes.set(u.id, { tone: 'error', text: T.removeResolvedMissing });
+        }
+      }
+    }
+
+    function schedule() {
+      if (stopped) return;
+      if (pollTimer !== null) clearT(pollTimer);
+      var delay;
+      if (state.reach === 'ok' || state.reach === 'loading') delay = isHidden() ? HIDDEN_POLL_MS : POLL_MS;
+      else delay = Math.min(POLL_MS * Math.pow(2, Math.max(0, failures - 1)), MAX_BACKOFF_MS);
+      pollTimer = setT(function () { pollTimer = null; poll(); }, delay);
+    }
+
+    function poll() {
+      if (stopped) return Promise.resolve();
+      if (state.polling) { pollQueued = true; return Promise.resolve(); }
+      if (busy()) { schedule(); return Promise.resolve(); }
+      if (pollTimer !== null) { clearT(pollTimer); pollTimer = null; }
+      state.polling = true;
+      var mySeq = ++seq;
+      var myEpoch = epoch;
+      emit();
+      return request('GET', '/list', undefined, READ_TIMEOUT_MS).then(function (r) {
+        state.polling = false;
+        if (r.kind === 'ok') {
+          failures = 0;
+          setReach('ok');
+          if (myEpoch === epoch && !busy() && mySeq > applied) applyList(r.list, mySeq);
+        } else {
+          failures++;
+          if (r.kind === 'network') setReach('unreachable', { kind: 'network' });
+          else if (r.kind === 'shape') setReach('failed', { kind: 'shape' });
+          else setReach(r.message ? 'failed' : 'unreachable', { kind: r.message ? 'http' : 'network', message: r.message });
+        }
+        emit();
+        if (pollQueued) { pollQueued = false; poll(); } else schedule();
+      });
+    }
+
+    function pollSoon() {
+      if (stopped) return;
+      if (state.polling) { pollQueued = true; return; }
+      poll();
+    }
+
+    function effectiveWatched(id) {
+      var it = findItem(id);
+      var w = it ? it.watched : undefined;
+      if (state.sending && state.sending.kind === 'toggle' && state.sending.id === id) w = state.sending.watched;
+      for (var i = 0; i < state.ops.length; i++) {
+        if (state.ops[i].kind === 'toggle' && state.ops[i].id === id) w = state.ops[i].watched;
+      }
+      return w;
+    }
+
+    function dropQueued(kind, id) {
+      state.ops = state.ops.filter(function (o) { return !(o.kind === kind && o.id === id); });
+    }
+
+    function abandonQueued() {
+      var ops = state.ops;
+      state.ops = [];
+      for (var i = 0; i < ops.length; i++) {
+        var op = ops[i];
+        if (op.kind === 'add') {
+          state.formNote = { tone: 'error', text: T.addNotSent(op.title) };
+          if (outbox.restoreDraft === null) outbox.restoreDraft = op.title;
+        } else {
+          state.notes.set(op.id, { tone: 'error', text: T.notSent });
+        }
+      }
+    }
+
+    function pump() {
+      if (stopped || state.sending || !state.ops.length) return;
+      var op = state.ops.shift();
+      state.sending = op;
+      epoch++;
+      var mySeq = ++seq;
+      var known = Object.create(null);
+      if (state.list) for (var i = 0; i < state.list.items.length; i++) known[state.list.items[i].id] = true;
+      op.knownIds = known;
+      if (op.kind === 'add') state.formNote = null;
+      emit();
+
+      var p;
+      if (op.kind === 'add') p = request('POST', '/items', { title: op.title }, WRITE_TIMEOUT_MS);
+      else if (op.kind === 'toggle') p = request('PATCH', '/items/' + encodeURIComponent(op.id), { watched: op.watched }, WRITE_TIMEOUT_MS);
+      else p = request('DELETE', '/items/' + encodeURIComponent(op.id), undefined, WRITE_TIMEOUT_MS);
+
+      p.then(function (r) {
+        state.sending = null;
+        epoch++;
+        if (r.kind === 'ok') {
+          failures = 0;
+          setReach('ok');
+          if (mySeq > applied) applyList(r.list, mySeq);
+          if (op.kind === 'add') announce(T.annAdded(op.title));
+          else if (op.kind === 'toggle') announce(T.annWatched(op.title, op.watched));
+        } else if (r.kind === 'http' && op.kind === 'remove' && r.status === 404) {
+          // Already gone: the list below will confirm it.
+        } else if (r.kind === 'http' && r.message) {
+          if (op.kind === 'add') {
+            state.formNote = { tone: 'error', text: T.addFailed(op.title, r.message) };
+            outbox.restoreDraft = op.title;
+          } else if (op.kind === 'toggle') {
+            state.notes.set(op.id, { tone: 'error', text: T.toggleFailed(op.watched, r.message) });
+          } else {
+            state.notes.set(op.id, { tone: 'error', text: T.removeFailed(r.message) });
+          }
+        } else {
+          // The server may or may not have applied this write. Say so, do
+          // not retry it, and check the next list to find out.
+          state.unconfirmed.push({ kind: op.kind, id: op.id, title: op.title, watched: op.watched, knownIds: op.knownIds });
+          if (op.kind === 'add') state.formNote = { tone: 'pending', text: T.addUnconfirmed(op.title) };
+          else if (op.kind === 'toggle') state.notes.set(op.id, { tone: 'pending', text: T.toggleUnconfirmed });
+          else state.notes.set(op.id, { tone: 'pending', text: T.removeUnconfirmed });
+          if (r.kind === 'network') {
+            failures++;
+            setReach('unreachable', { kind: 'network' });
+            abandonQueued();
+          }
+        }
+        emit();
+        if (state.ops.length) pump();
+        else pollSoon();
+      });
+    }
+
+    var store = {
+      state: state,
+      subscribe: function (fn) { listeners.push(fn); },
+      take: function () {
+        var out = { announcements: outbox.announcements, restoreDraft: outbox.restoreDraft, resolvedAdds: outbox.resolvedAdds };
+        outbox.announcements = [];
+        outbox.restoreDraft = null;
+        outbox.resolvedAdds = [];
+        return out;
+      },
+      start: function () { stopped = false; return poll(); },
+      stop: function () {
+        stopped = true;
+        if (pollTimer !== null) { clearT(pollTimer); pollTimer = null; }
+      },
+      refresh: function () {
+        if (pollTimer !== null) { clearT(pollTimer); pollTimer = null; }
+        pollSoon();
+      },
+      addFilm: function (title) {
+        var v = validateTitle(title);
+        if (!v.ok) return false;
+        state.formNote = null;
+        state.ops.push({ kind: 'add', key: ++opKey, title: v.title });
+        emit();
+        pump();
+        return true;
+      },
+      setWatched: function (id, watched) {
+        var it = findItem(id);
+        if (!it || state.deferred.has(id)) return;
+        state.notes.delete(id);
+        dropQueued('toggle', id);
+        if (effectiveWatched(id) !== watched) {
+          state.ops.push({ kind: 'toggle', key: ++opKey, id: id, title: it.title, watched: watched });
+        }
+        emit();
+        pump();
+      },
+      remove: function (id) {
+        var it = findItem(id);
+        if (!it || state.deferred.has(id)) return;
+        state.notes.delete(id);
+        var timer = setT(function () { commitRemove(id); }, UNDO_MS);
+        state.deferred.set(id, { title: it.title, timer: timer });
+        announce(T.annRemoved(it.title));
+        emit();
+      },
+      undoRemove: function (id) {
+        var d = state.deferred.get(id);
+        if (!d) return;
+        clearT(d.timer);
+        state.deferred.delete(id);
+        announce(T.annRestored(d.title));
+        emit();
+      },
+      // On leaving the page, send removals whose Undo window is still open.
+      flushRemovals: function () {
+        state.deferred.forEach(function (d, id) {
+          clearT(d.timer);
+          state.flushed.add(id);
+          try {
+            fetchImpl(API + '/items/' + encodeURIComponent(id), {
+              method: 'DELETE',
+              keepalive: true,
+              credentials: 'same-origin',
+              headers: { 'Accept': 'application/json', 'Content-Type': 'application/json', 'X-Watchlist': '1' }
+            }).catch(function () {});
+          } catch (e) { /* the page is going away */ }
+        });
+        state.deferred.clear();
+        emit();
+      },
+      hasUnsent: function () { return busy(); }
+    };
+
+    function commitRemove(id) {
+      var d = state.deferred.get(id);
+      if (!d) return;
+      state.deferred.delete(id);
+      if (findItem(id)) {
+        dropQueued('toggle', id);
+        state.ops.push({ kind: 'remove', key: ++opKey, id: id, title: d.title });
+      }
+      emit();
+      pump();
+    }
+
+    return store;
+  }
+
+  var core = {
+    T: T,
+    TITLE_MAX: TITLE_MAX,
+    UNDO_MS: UNDO_MS,
+    charCount: charCount,
+    validateTitle: validateTitle,
+    parseList: parseList,
+    deriveView: deriveView,
+    statusModel: statusModel,
+    formatAdded: formatAdded,
+    createStore: createStore
+  };
+
+  if (typeof globalThis !== 'undefined' && globalThis.__WATCHLIST_TEST__) {
+    globalThis.__WATCHLIST_TEST__.core = core;
+    return;
+  }
+
+  // ---------------------------------------------------------------------------
+  // View
+  // ---------------------------------------------------------------------------
+  function mountView(store, doc, win) {
+    function $(id) { return doc.getElementById(id); }
+    var els = {
+      form: $('add-form'),
+      input: $('title-input'),
+      count: $('title-count'),
+      titleError: $('title-error'),
+      formNote: $('form-note'),
+      pg: $('status-pg'),
+      sqlite: $('status-sqlite'),
+      listTitle: $('list-title'),
+      counts: { all: $('count-all'), unwatched: $('count-unwatched'), watched: $('count-watched') },
+      find: $('find-input'),
+      notice: $('service-notice'),
+      noticeText: $('service-notice-text'),
+      noticeRetry: $('service-retry'),
+      loading: $('loading'),
+      rows: $('rows'),
+      empty: $('state-empty'),
+      emptyAdd: $('empty-add'),
+      nomatch: $('state-nomatch'),
+      nomatchText: $('nomatch-text'),
+      nomatchClear: $('nomatch-clear-query'),
+      nomatchAll: $('nomatch-show-all'),
+      failed: $('state-failed'),
+      failedText: $('failed-text'),
+      failedRetry: $('failed-retry'),
+      announcer: $('announcer'),
+      tplItem: $('tpl-item'),
+      tplProvisional: $('tpl-provisional'),
+      tplRemoved: $('tpl-removed')
+    };
+
+    var filter = 'all';
+    var query = '';
+    var rowEls = new Map();
+    var uid = 0;
+    var focusIntent = null;
+    var justWatched = new Set();
+    var lastRowKeys = [];
+    var shownList = false;
+    var timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+    function formatTime(ms) { return timeFormat.format(new Date(ms)); }
+
+    function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
+    function setAttr(el, name, value) { if (el.getAttribute(name) !== value) el.setAttribute(name, value); }
+
+    // Announcements
+    var announceQueue = [];
+    var announceTimer = null;
+    function announce(text) {
+      announceQueue.push(text);
+      if (announceTimer === null) flushAnnouncements();
+    }
+    function flushAnnouncements() {
+      if (!announceQueue.length) { announceTimer = null; return; }
+      var text = announceQueue.shift();
+      els.announcer.textContent = '';
+      announceTimer = win.setTimeout(function () {
+        els.announcer.textContent = text;
+        announceTimer = win.setTimeout(flushAnnouncements, 900);
+      }, 60);
+    }
+
+    // Form
+    function updateCounter() {
+      var n = charCount(els.input.value.trim());
+      if (n >= 100) {
+        setText(els.count, T.count(n));
+        els.count.classList.toggle('is-over', n > TITLE_MAX);
+      } else {
+        setText(els.count, '');
+        els.count.classList.remove('is-over');
+      }
+    }
+    function showFieldError(text) {
+      setText(els.titleError, text);
+      els.input.setAttribute('aria-invalid', 'true');
+    }
+    function clearFieldError() {
+      setText(els.titleError, '');
+      els.input.removeAttribute('aria-invalid');
+    }
+    els.form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var v = validateTitle(els.input.value);
+      if (!v.ok) {
+        showFieldError(v.reason === 'empty' ? T.errEmpty : T.errLong(v.length));
+        els.input.focus();
+        return;
+      }
+      clearFieldError();
+      els.input.value = '';
+      updateCounter();
+      store.addFilm(v.title);
+    });
+    els.input.addEventListener('input', function () {
+      updateCounter();
+      if (els.input.getAttribute('aria-invalid') === 'true') {
+        var v = validateTitle(els.input.value);
+        if (v.ok) clearFieldError();
+        else if (v.reason === 'long') showFieldError(T.errLong(v.length));
+      }
+    });
+
+    // Filters
+    Array.prototype.forEach.call(doc.querySelectorAll('input[name="filter"]'), function (radio) {
+      radio.addEventListener('change', function () {
+        if (radio.checked) { filter = radio.value; render(); }
+      });
+    });
+    function setFilter(value) {
+      filter = value;
+      var radio = $('filter-' + value);
+      if (radio) radio.checked = true;
+    }
+    els.find.addEventListener('input', function () { query = els.find.value; render(); });
+
+    els.nomatchClear.addEventListener('click', function () {
+      els.find.value = '';
+      query = '';
+      render();
+      els.find.focus();
+    });
+    els.nomatchAll.addEventListener('click', function () {
+      setFilter('all');
+      render();
+      $('filter-all').focus();
+    });
+    els.emptyAdd.addEventListener('click', function () { els.input.focus(); });
+    function retry() { store.refresh(); }
+    els.noticeRetry.addEventListener('click', retry);
+    els.failedRetry.addEventListener('click', retry);
+
+    // Rows
+    els.rows.addEventListener('change', function (e) {
+      var t = e.target;
+      if (!t.classList || !t.classList.contains('row-check')) return;
+      var li = t.closest('li');
+      if (!li || !li.dataset.id) return;
+      if (t.checked) justWatched.add(li.dataset.id);
+      store.setWatched(li.dataset.id, t.checked);
+    });
+    els.rows.addEventListener('click', function (e) {
+      var btn = e.target.closest ? e.target.closest('button') : null;
+      if (!btn) return;
+      var li = btn.closest('li');
+      if (!li || !li.dataset.id) return;
+      var id = li.dataset.id;
+      if (btn.classList.contains('row-remove')) {
+        focusIntent = { key: id, role: 'undo' };
+        store.remove(id);
+        focusIntent = null;
+      } else if (btn.classList.contains('row-undo')) {
+        focusIntent = { key: id, role: 'remove' };
+        store.undoRemove(id);
+        focusIntent = null;
+      }
+    });
+
+    function buildRow(kind) {
+      var tpl = kind === 'removed' ? els.tplRemoved : kind === 'provisional' ? els.tplProvisional : els.tplItem;
+      var el = tpl.content.firstElementChild.cloneNode(true);
+      if (kind === 'item') {
+        var n = ++uid;
+        var title = el.querySelector('.row-title');
+        var meta = el.querySelector('.row-meta');
+        var note = el.querySelector('.row-note');
+        title.id = 'row-title-' + n;
+        meta.id = 'row-meta-' + n;
+        note.id = 'row-note-' + n;
+        var check = el.querySelector('.row-check');
+        check.setAttribute('aria-labelledby', title.id);
+        check.setAttribute('aria-describedby', meta.id + ' ' + note.id);
+      }
+      return el;
+    }
+
+    function updateRow(el, row, index, st, nowMs) {
+      var kind = el.dataset.kind;
+      if (row.id) el.dataset.id = row.id;
+      if (kind === 'removed') {
+        var d = st.deferred.get(row.id);
+        var title = d ? d.title : row.title;
+        setText(el.querySelector('.removed-text'), T.removedText(title));
+        setAttr(el.querySelector('.row-undo'), 'aria-label', T.undoLabel(title));
+        return;
+      }
+      setText(el.querySelector('.reel'), T.reel(index + 1));
+      setText(el.querySelector('.row-title'), row.title);
+      if (kind === 'provisional') return;
+      var date = formatAdded(row.createdAt, nowMs);
+      setText(el.querySelector('.row-meta'), (row.watched ? T.watchedAdded(date) : T.added(date)) + (row.busy ? T.saving : ''));
+      var check = el.querySelector('.row-check');
+      if (check.checked !== row.watched) check.checked = row.watched;
+      el.classList.toggle('is-watched', row.watched);
+      setAttr(el.querySelector('.row-remove'), 'aria-label', T.removeLabel(row.title));
+      var note = el.querySelector('.row-note');
+      var n = st.notes.get(row.id);
+      if (n) {
+        setText(note, n.text);
+        setAttr(note, 'data-tone', n.tone);
+        note.hidden = false;
+      } else if (!note.hidden) {
+        note.hidden = true;
+        setText(note, '');
+      }
+      if (justWatched.has(row.id) && row.watched) {
+        justWatched.delete(row.id);
+        el.classList.remove('just-watched');
+        void el.offsetWidth;
+        el.classList.add('just-watched');
+      }
+    }
+
+    function focusRole(el, role) {
+      var target = role === 'undo' ? el.querySelector('.row-undo')
+        : role === 'remove' ? el.querySelector('.row-remove')
+        : el.querySelector('.row-check') || el.querySelector('button');
+      if (target) { target.focus({ preventScroll: false }); return true; }
+      return false;
+    }
+
+    function renderRows(rows, st) {
+      var active = doc.activeElement;
+      var activeRow = active && els.rows.contains(active) ? active.closest('li') : null;
+      var activeKey = activeRow ? activeRow.dataset.key : null;
+      var activeRole = !active ? null
+        : active.classList.contains('row-undo') ? 'undo'
+        : active.classList.contains('row-remove') ? 'remove'
+        : 'check';
+      var activeIndex = activeKey ? lastRowKeys.indexOf(activeKey) : -1;
+      var nowMs = Date.now();
+
+      var keep = new Set();
+      var prev = null;
+      var keys = [];
+      for (var i = 0; i < rows.length; i++) {
+        var row = rows[i];
+        var kind = row.removed ? 'removed' : row.provisional ? 'provisional' : 'item';
+        keep.add(row.key);
+        keys.push(row.key);
+        var el = rowEls.get(row.key);
+        if (el && el.dataset.kind !== kind) { el.remove(); el = null; }
+        if (!el) {
+          el = buildRow(kind);
+          el.dataset.key = row.key;
+          rowEls.set(row.key, el);
+        }
+        updateRow(el, row, i, st, nowMs);
+        var expected = prev ? prev.nextSibling : els.rows.firstChild;
+        if (expected !== el) els.rows.insertBefore(el, expected);
+        prev = el;
+      }
+      rowEls.forEach(function (el, key) {
+        if (!keep.has(key)) { el.remove(); rowEls.delete(key); }
+      });
+      lastRowKeys = keys;
+
+      // Keep keyboard focus where the person is working.
+      if (focusIntent) {
+        var intent = focusIntent;
+        focusIntent = null;
+        var target = rowEls.get(intent.key);
+        if (target && focusRole(target, intent.role)) return;
+      }
+      if (activeKey && !active.isConnected) {
+        var same = rowEls.get(activeKey);
+        if (same && focusRole(same, same.dataset.kind === 'removed' ? 'undo' : activeRole === 'undo' ? 'remove' : activeRole)) return;
+        var idx = Math.min(Math.max(activeIndex, 0), keys.length - 1);
+        if (idx >= 0) {
+          var next = rowEls.get(keys[idx]);
+          if (next && focusRole(next, 'check')) return;
+        }
+        els.listTitle.focus();
+      } else if (active && active.isConnected && doc.activeElement !== active) {
+        active.focus({ preventScroll: true });
+      }
+    }
+
+    function renderStatus(el, model) {
+      setAttr(el.querySelector('.glyph'), 'data-state', model.state);
+      var text = el.querySelector('.status-text');
+      setText(text, model.text);
+      var asOf = text.nextElementSibling;
+      if (model.asOf) {
+        if (!asOf) {
+          asOf = doc.createElement('span');
+          asOf.className = 'status-asof';
+          el.appendChild(asOf);
+        }
+        setText(asOf, model.asOf);
+      } else if (asOf) {
+        asOf.remove();
+      }
+    }
+
+    function render() {
+      var st = store.state;
+      var out = store.take();
+      for (var i = 0; i < out.announcements.length; i++) announce(out.announcements[i]);
+      if (out.restoreDraft !== null && !els.input.value.trim()) {
+        els.input.value = out.restoreDraft;
+        updateCounter();
+      }
+      for (var r = 0; r < out.resolvedAdds.length; r++) {
+        if (els.input.value.trim() === out.resolvedAdds[r]) { els.input.value = ''; updateCounter(); }
+      }
+
+      var status = statusModel(st, formatTime);
+      renderStatus(els.pg, status.pg);
+      renderStatus(els.sqlite, status.sqlite);
+
+      if (st.formNote) {
+        setText(els.formNote, st.formNote.text);
+        setAttr(els.formNote, 'data-tone', st.formNote.tone);
+      } else {
+        setText(els.formNote, '');
+      }
+
+      var view = deriveView(st, filter, query);
+      var hasList = !!st.list;
+      setText(els.counts.all, hasList ? numberFormat.format(view.counts.all) : '');
+      setText(els.counts.unwatched, hasList ? numberFormat.format(view.counts.unwatched) : '');
+      setText(els.counts.watched, hasList ? numberFormat.format(view.counts.watched) : '');
+
+      var stale = hasList && st.reach !== 'ok' && st.reach !== 'loading';
+      els.notice.hidden = !stale;
+      if (stale) {
+        var time = formatTime(st.syncedAt);
+        var f = st.readFailure || { kind: 'network' };
+        setText(els.noticeText, f.kind === 'http' && f.message ? T.noticeFailed(f.message, time)
+          : f.kind === 'shape' ? T.noticeShape(time) : T.noticeUnreachable(time));
+      }
+      var retrying = st.polling;
+      setText(els.noticeRetry, retrying ? T.retrying : T.retry);
+      els.noticeRetry.disabled = retrying;
+      setText(els.failedRetry, retrying ? T.retrying : T.retry);
+      els.failedRetry.disabled = retrying;
+
+      var mode;
+      if (!hasList) mode = st.reach === 'loading' ? 'loading' : 'failed';
+      else if (view.counts.all === 0) mode = 'empty';
+      else if (view.shown === 0) mode = 'nomatch';
+      else mode = 'list';
+
+      els.loading.hidden = mode !== 'loading';
+      els.failed.hidden = mode !== 'failed';
+      if (mode === 'failed') {
+        var rf = st.readFailure || { kind: 'network' };
+        setText(els.failedText, rf.kind === 'http' && rf.message ? T.failedMessage(rf.message)
+          : rf.kind === 'shape' ? T.failedShape : T.failedUnreachable);
+      }
+      els.empty.hidden = mode !== 'empty';
+      els.nomatch.hidden = mode !== 'nomatch';
+      if (mode === 'nomatch') {
+        var trimmed = query.trim();
+        setText(els.nomatchText, trimmed ? T.nomatchQuery(trimmed, filter)
+          : filter === 'watched' ? T.nomatchWatched : T.nomatchUnwatched);
+        els.nomatchClear.hidden = !trimmed;
+        els.nomatchAll.hidden = !!trimmed && filter === 'all';
+      }
+
+      if (hasList && !shownList) {
+        shownList = true;
+        els.rows.classList.add('arrive');
+      }
+      renderRows(hasList ? view.rows : [], st);
+    }
+
+    store.subscribe(render);
+    render();
+
+    doc.addEventListener('visibilitychange', function () {
+      if (doc.visibilityState === 'visible') store.refresh();
+    });
+    win.addEventListener('online', function () { store.refresh(); });
+    win.addEventListener('pageshow', function (e) { if (e.persisted) store.refresh(); });
+    win.addEventListener('pagehide', function () { store.flushRemovals(); });
+    win.addEventListener('beforeunload', function (e) {
+      if (store.hasUnsent()) { e.preventDefault(); e.returnValue = ''; }
+    });
+  }
+
+  var store = createStore({
+    fetch: function (url, init) { return window.fetch(url, init); },
+    setTimeout: function (fn, ms) { return window.setTimeout(fn, ms); },
+    clearTimeout: function (id) { window.clearTimeout(id); },
+    now: function () { return Date.now(); },
+    isHidden: function () { return document.visibilityState === 'hidden'; }
+  });
+  mountView(store, document, window);
+  store.start();
+})();
+</script>
+</body>
+</html>
