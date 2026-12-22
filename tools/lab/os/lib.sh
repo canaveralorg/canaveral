@@ -10,18 +10,29 @@ releases=${CANAVERAL_OS_RELEASES:-$work/releases}
 valid_name() { case $1 in ''|*[!A-Za-z0-9-]*) return 1 ;; esac; }
 node_dir() { valid_name "$1" || { echo "invalid node name: $1" >&2; return 1; }; echo "$work/nodes/$1"; }
 
-# Boot node NAME from its disk under QEMU/KVM with the serial console on a
-# Unix socket (commands) and a log file (output).
+# Boot node NAME under QEMU/KVM with the serial console on a Unix socket
+# (commands) and a log file (output), and the QEMU monitor on another socket.
+# Further arguments are its disks and NIC; the default is disk.raw and one NIC.
 node_start() {
   _d=$(node_dir "$1") || return 1
+  shift
+  [ $# -gt 0 ] || set -- -drive "if=virtio,format=raw,file=$_d/disk.raw" -nic user,model=virtio-net-pci
   qemu-system-aarch64 -machine virt -accel kvm -cpu host -smp 2 -m 2048 \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd \
     -drive if=pflash,format=raw,file="$_d/vars.fd" \
-    -drive if=virtio,format=raw,file="$_d/disk.raw" \
-    -nic user,model=virtio-net-pci \
+    "$@" \
     -chardev "socket,id=s0,path=$_d/serial.sock,server=on,wait=off,logfile=$_d/serial.log" \
-    -serial chardev:s0 -display none -monitor none \
+    -serial chardev:s0 -display none -monitor "unix:$_d/monitor.sock,server=on,wait=off" \
     -daemonize -pidfile "$_d/qemu.pid"
+}
+
+# Boot node NAME without a disk from FILE in DIR over TFTP. The firmware
+# needs a random number device for its network stack, and tries the network
+# only on the full boot path: menu=on, and no bootindex.
+# Usage: node_start_network NAME DIR FILE [QEMU ARGUMENTS...]
+node_start_network() {
+  _n=$1 _net="user,id=net0,tftp=$2,bootfile=$3"; shift 3
+  node_start "$_n" -netdev "$_net" -device virtio-net-pci,netdev=net0 -device virtio-rng-pci -boot menu=on "$@"
 }
 
 node_stop() {
@@ -30,10 +41,18 @@ node_stop() {
   rm -f "$_d/qemu.pid"
 }
 
-# Send one shell line to the node's serial console.
+# Send one shell line to the node's serial console. The connection stays open
+# for 3 seconds, because a busy node reads a long line slowly. What it
+# prints meanwhile is dropped: callers read the log.
 node_send() {
   _d=$(node_dir "$1") || return 1
-  printf '%s\n' "$2" | socat - "UNIX-CONNECT:$_d/serial.sock"
+  printf '%s\n' "$2" | socat -t 3 - "UNIX-CONNECT:$_d/serial.sock" >/dev/null
+}
+
+# Send one command to the node's QEMU monitor.
+node_monitor() {
+  _d=$(node_dir "$1") || return 1
+  printf "%s\n" "$2" | socat -t 2 - "UNIX-CONNECT:$_d/monitor.sock" >/dev/null
 }
 
 # Serial output without carriage returns and terminal escape sequences.
@@ -56,13 +75,25 @@ node_wait() {
   echo "timeout waiting for: $2" >&2; return 1
 }
 
-# Publish release VERSION (root partition + UKI) to the static mirror.
+# Publish release VERSION (UKI, and root partition in the A/B layout) to the
+# static mirror.
 publish() {
   valid_name "$1" || { echo "invalid version: $1" >&2; return 1; }
-  _rel=$releases/$1
   mkdir -p "$work/mirror"
-  cp "$_rel/canaveral_$1.efi" "$_rel/canaveral_$1.root-arm64.raw" "$work/mirror/"
-  (cd "$work/mirror" && sha256sum canaveral_* > SHA256SUMS)
+  # One file in the RAM layout, two in the A/B layout.
+  if [ -f "$releases/$1/canaveral-ram_$1.efi" ]; then
+    cp "$releases/$1/canaveral-ram_$1.efi" "$work/mirror/" || return 1
+  else
+    cp "$releases/$1/canaveral_$1.efi" "$releases/$1/canaveral_$1.root-arm64.raw" "$work/mirror/" || return 1
+  fi
+  (cd "$work/mirror" && sha256sum canaveral* > SHA256SUMS)
+}
+
+# Put files on the mirror that a node must not install, such as a newer release
+# of the other layout. publish() adds them to the checksums.
+decoy() {
+  mkdir -p "$work/mirror"
+  for _f in "$@"; do echo decoy > "$work/mirror/$_f"; done
 }
 
 # Serve the mirror in the foreground of a background job we own.

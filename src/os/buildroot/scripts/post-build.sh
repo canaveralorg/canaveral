@@ -15,6 +15,32 @@ printf 'IMAGE_ID=canaveral\nIMAGE_VERSION="%s"\n' "$CANAVERAL_OS_VERSION" >> "$r
 # The shared transfer names the arm64 root image; fetch this image's own.
 sed -i "s/\.root-arm64\.raw/.root-$5.raw/" "$target/usr/lib/sysupdate.d/10-root.transfer"
 
+# The RAM layout has no root slots, and mounts no disk unless the boot
+# partition's add-on asks for one (see post-image.sh). Its releases have their
+# own name, so neither layout ever installs the other's from a shared mirror.
+# Buildroot copies the overlay again on every build, so the A/B layout gets
+# these files back.
+ram=$(dirname "$0")/../board/ram
+lib=$target/usr/lib/canaveral-os
+rules=$target/usr/lib/udev/rules.d/61-canaveral-boot-disk.rules
+units=$target/usr/lib/systemd/system
+check=canaveral-state-check.service
+gates="local-fs.target sysinit.target canaveral-core.service"
+rm -f "$lib/boot-disk" "$lib/state-check" "$rules" "$units/$check"
+for before in $gates; do rm -f "$units/$before.requires/$check"; done
+if [ "${CANAVERAL_OS_LAYOUT:-ab}" = ram ]; then
+  rm -f "$target/usr/lib/sysupdate.d/10-root.transfer"
+  sed -i "s/canaveral_@/canaveral-ram_@/" "$target/usr/lib/sysupdate.d/20-uki.transfer"
+  : > "$target/etc/fstab"
+  install -m 0755 "$ram/boot-disk" "$ram/state-check" "$lib/"
+  install -m 0644 "$ram/61-canaveral-boot-disk.rules" "$rules"
+  install -m 0644 "$ram/$check" "$units/"
+  for before in $gates; do
+    mkdir -p "$units/$before.requires"
+    ln -s "../$check" "$units/$before.requires/"
+  done
+fi
+
 # Mount point for the ESP on the read-only root.
 mkdir -p "$target/efi"
 

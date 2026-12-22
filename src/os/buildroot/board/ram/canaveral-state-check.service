@@ -1,0 +1,11 @@
+# Required by local-fs.target, which opens the emergency shell when this fails,
+# by sysinit.target, without which no ordinary service starts, and by canaverald.
+[Unit]
+Description=Check what this node keeps
+DefaultDependencies=no
+Before=local-fs.target sysinit.target canaveral-core.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/canaveral-os/state-check

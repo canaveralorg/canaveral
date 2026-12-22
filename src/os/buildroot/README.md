@@ -28,6 +28,8 @@ newer systemd, listed under [findings](#findings).
 | `package/canaveral-core/` | canaverald and the CLI from a published release |
 | `scripts/post-build.sh` | Writes `IMAGE_VERSION`, makes `/efi` and points the sysupdate transfer at this architecture |
 | `scripts/post-image.sh` | Checks that the kernel has every option its fragments ask for, then builds the UKI, the root slot image, the ESP and the GPT disk with genimage |
+| `scripts/ram-init` | First program of the [RAM layout](#the-ram-layout): mounts the root from memory |
+| `board/ram/` | Finds the partitions on the booted disk, and stops a node that does not use its state |
 
 The layout follows Home Assistant OS, the largest Buildroot-based appliance:
 one external tree, a generic defconfig per architecture rather than per
@@ -70,6 +72,99 @@ Its releases go to `~/canaveral-os/releases-buildroot-x86-64/`, and
 [`x86-boot.sh`](../../../tools/lab/os/x86-boot.sh) boots one under emulation
 from an NVMe disk with an Intel e1000e NIC and waits for its NIC and its probe.
 
+## The RAM layout
+
+`CANAVERAL_OS_LAYOUT=ram` builds a second layout, a test the owner asked for
+on 22 December 2026. The whole release is one UKI: its initramfs holds the
+erofs root, [`ram-init`](scripts/ram-init) mounts it from memory and hands
+over to systemd. It boots from the network, a USB stick or a disk. The A/B
+layout stays the default.
+
+| Started from | Its command line says | `/var` | After a reboot |
+| --- | --- | --- | --- |
+| Network, with `canaveral-ram-net_VERSION.efi` | `canaveral.state=none` | Memory | The node starts from nothing |
+| The `.usb.raw` image | `canaveral.state=none`, from an add-on | Memory | The node starts from nothing |
+| The `.raw` image on a disk | `canaveral.state=disk`, from an add-on | The `canaveral-var` partition | State is kept |
+| Anything else | Neither | None | The node stops |
+
+**A node never picks between them by itself.** It mounts no disk unless told to,
+even one that holds an installed Canaveral OS. The release file itself says
+nothing about state. Each image's boot partition has an add-on in
+`loader/addons/` that systemd-boot's stub adds to the command line of every
+release started from it, and the disk image's add-on also mounts the state
+partition. A network boot reads no add-ons, so it has its own copy of the
+release.
+
+**An installed node stops in emergency mode instead of starting blank** when
+its state partition is missing, its add-on is missing, or both are.
+[`state-check`](board/ram/state-check) decides the last two before any ordinary
+service starts. It reads only the command line, so nothing depends on which
+disks or firmware variables the node finds.
+
+**The state comes from the disk the node was started from.** Labels alone
+would also match a second installed disk or a USB stick. A udev rule in
+[`board/ram`](board/ram/61-canaveral-boot-disk.rules) names the partitions on
+the disk whose boot partition systemd-boot recorded, and the add-on mounts only
+those. This relies on unique partition UUIDs, so an installer must not leave
+two disks with the same ones. The A/B layout still finds its partitions by
+label.
+
+There are no root slots. An update adds one UKI to the boot partition, and
+boot counting, blessing and fallback work as in the A/B layout. Releases are
+named `canaveral-ram_VERSION`, so neither layout installs the other's from a
+shared mirror. The health probe checks that the root is the in-memory image and
+comes from the same release as the kernel, and that `/var` and `/efi` are where
+the command line says.
+
+```sh
+export CANAVERAL_OS_LAYOUT=ram
+sh /src/tools/lab/os/buildroot-build.sh 1
+sh /src/tools/lab/os/buildroot-build.sh 2
+sh /src/tools/lab/os/buildroot-build.sh 3 --broken
+sh /src/tools/lab/os/ram-scenario.sh
+sh /src/tools/lab/os/ram-join.sh
+```
+
+Lab results on 22 December 2026, arm64 under KVM unless noted:
+
+| Step | Result |
+| --- | --- |
+| `network`: no disk, booted by UEFI over TFTP | **Pass.** Root and `/var` in memory, no block device, canaverald running. A marker in `/var` was gone after a reboot. The probe refused the same system started from a file |
+| `usb`: booted from a stick beside a disk with an installed release | **Pass.** Neither was mounted or changed. The node ran on and passed its probe again after the stick was removed and its page cache dropped |
+| `x86-boot.sh`: x86-64 under emulation, booted from a stick that stays in, beside an NVMe disk with another release | **Pass.** The release on the stick ran, brought up its e1000e NIC, mounted no disk and left the NVMe disk unchanged |
+| `disk`: installed, updated to 2, then the broken 3, with a second installed disk found first | **Pass.** `/var` and `/efi` came from the disk it was started from, and the other did not change. A newer A/B release and a newer network copy on the mirror were ignored. Release 2 was blessed, release 3 booted three times and fell back, and `/var` survived both |
+| `missing`: installed, state partition deleted, with another installed disk and a USB stick attached | **Pass.** It stopped in emergency mode, canaverald did not start, and the other disk did not change |
+| `addon`: installed, add-on deleted; the same with the state partition deleted too; an add-on that asks for the state without mounting it; and the plain release file started over the network | **Pass.** All four stopped in emergency mode before canaverald could start, and again after `systemctl default` and `systemctl start canaveral-core` |
+
+The UKI is 144 MB: 43 MB of kernel and the 98 MB compressed root, which stays
+in memory. On x86-64 it is 85 MB. A 2 GB node with canaverald running has 1.7 GB available.
+
+Found on the way: glibc looks for libraries in `/lib64`, so the initramfs
+needs that link too, or its first command fails with exit code 127 and no
+message. The lab's firmware starts its network stack only with a random
+number device and its full boot path (see `node_start_network` in
+[`lib.sh`](../../../tools/lab/os/lib.sh)).
+
+### Joining a cluster without a disk
+
+`ram-join.sh` runs a control daemon in the lab VM and network-boots machines
+without a disk that all claim one serial number. canaverald `0.10.0-rc.1`
+already has what a node that forgets everything needs. Lab result on
+22 December 2026: **pass**.
+
+| Step | Result |
+| --- | --- |
+| Join with a one-time token | The node became active and reported its inventory |
+| A second machine uses the same token | canaverald refused it with `invalid_credentials` |
+| A second machine with the same serial number, while the first is online | The boot server stand-in refused to issue a token |
+| Power loss, then a boot with nothing | After about a minute without reports, the old incarnation was removed and a new token issued. The machine rejoined with the same node ID as incarnation 2 |
+
+The script stands in for a boot server, which does not exist yet. These are
+open: who runs that server, how a token reaches the node safely, what proves
+that a machine is the one it claims to be (a serial number can be copied), and
+how the first node starts when the cluster itself is down. The node also ran
+no workload: the image has no engines yet.
+
 ## canaverald in the image
 
 The `canaveral-core` package installs a published release, `0.10.0-rc.1`,
@@ -92,7 +187,7 @@ Lab run on 22 December 2026, on an Apple M4 Max running the Lima lab VM
 | `scenario.sh`, arm64 under KVM, releases 1, 2 and 3 (broken) | **Pass.** Release 1 installed with a read-only root, `/var` on `canaveral-var` and automatic updates off. sysupdate wrote slot B and staged `canaveral_2+3-0.efi`, and release 2 was blessed. Release 3 booted three times, failed its probe each time and was left as `canaveral_3+0-3.efi`, and systemd-boot fell back to release 2. The `/var` marker survived both. Releases 1 and 2 passed their probes only once canaverald ran |
 | canaverald on the node | `0.10.0-rc.1` active after the update and the rollback, with `daemonRunning` and `raftRunning` true. Operator `setup`, `login` and `org create` through the CLI succeeded |
 | `x86-boot.sh`, x86-64 under emulation | **Pass.** Booted with no initrd from the NVMe disk, mounted the erofs root and ext4 `/var`, had systemd-networkd configure the e1000e NIC and passed the probe with canaverald running |
-| `scenario.sh` on the mkosi build afterwards | **Pass**, with the shared files changed as described below. Its image has no canaverald. |
+| `scenario.sh` on the mkosi build afterwards | **Pass**, with the shared files changed as described below. It was repeated after the RAM layout's changes to the probe and lab scripts. Its image has no canaverald. |
 
 Sizes and times, arm64 unless noted:
 
@@ -125,6 +220,8 @@ Sizes and times, arm64 unless noted:
   `ESC \`. The lab's `strip_escapes` removed only sequences ending in BEL, and
   readline redrew long commands on the serial console. The lab now strips
   both forms, and the lab shell runs without line editing.
+- **A busy console prints its echo late**, in the middle of a command's output.
+  The lab now turns echo off after each boot.
 - **The console names the unit by its description.** The scenario now accepts
   `Finished Mark the Current Boot Loader Entry as Good.` as well as the unit
   name. Its check of the renamed UKI is unchanged.

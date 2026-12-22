@@ -4,13 +4,38 @@
 # Workload, KVM and GPU probes are still to come.
 set -u
 fail() { echo "canaveral-health: FAIL: $*" >/dev/console; exit 1; }
+# The kernel command line has exactly this argument.
+karg() { tr " " "\n" < /proc/cmdline | grep -qxF "$1"; }
 
 # shellcheck source=/dev/null
 . /usr/lib/os-release
 [ -n "${IMAGE_VERSION:-}" ] || fail "no IMAGE_VERSION"
 findmnt -n -o OPTIONS / | grep -qw ro || fail "root is writable"
-[ "$(findmnt -n -o PARTLABEL /)" = "canaveral_$IMAGE_VERSION" ] || fail "root is not slot canaveral_$IMAGE_VERSION"
-[ "$(findmnt -n -o PARTLABEL /var)" = "canaveral-var" ] || fail "/var is not the state partition"
+if karg canaveral.layout=ram; then
+  # The RAM layout: root from memory, and /var in memory too unless the boot
+  # partition's add-on asks for the state partition.
+  karg "canaveral.release=$IMAGE_VERSION" || fail "the kernel is not from release $IMAGE_VERSION"
+  root=$(findmnt -n -o SOURCE /)
+  [ "$(findmnt -n -o FSTYPE /)" = erofs ] || fail "root is not erofs"
+  # ram-init mounts /rootfs.erofs from the initramfs, which is then deleted.
+  [ "$(cat "/sys/class/block/${root#/dev/}/loop/backing_file" 2>/dev/null)" = "/rootfs.erofs (deleted)" ] ||
+    fail "root is not in memory"
+else
+  [ "$(findmnt -n -o PARTLABEL /)" = "canaveral_$IMAGE_VERSION" ] || fail "root is not slot canaveral_$IMAGE_VERSION"
+fi
+if karg canaveral.layout=ram && ! karg canaveral.state=disk; then
+  [ "$(findmnt -n -o FSTYPE /var)" = tmpfs ] || fail "/var is not in memory"
+  karg canaveral.state=none || fail "this boot does not say that the node keeps nothing"
+else
+  [ "$(findmnt -n -o PARTLABEL /var)" = "canaveral-var" ] || fail "/var is not the state partition"
+fi
+if karg canaveral.state=disk; then
+  ls /efi >/dev/null # mounts it
+  for dir in /var /efi; do
+    part=$(findmnt -n -t ext4,vfat -o SOURCE "$dir")
+    /usr/lib/canaveral-os/boot-disk "${part#/dev/}" || fail "$dir is not on the disk this node started from"
+  done
+fi
 [ -e /usr/lib/canaveral-os/break-health ] && fail "release $IMAGE_VERSION was built to fail its probe"
 
 # An image that ships canaverald sets CANAVERAL_HEALTH_CORE=1 in a drop-in.
