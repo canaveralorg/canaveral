@@ -1,7 +1,8 @@
 #!/bin/sh
-# Succeeds only if it is certain that this boot leaves no node state unused: an
-# installed node whose boot add-on is lost must not run without its state. A
-# disk that cannot be found, or that goes away while it is read, fails too.
+# Succeeds only if this boot is meant to run without a state partition: from the
+# network, or from a boot partition named canaveral-live. An installed node whose
+# boot add-on is lost has another name there and must not start blank. Only that
+# one partition is read, so nothing hangs on which others are found.
 set -eu
 fail() { echo "canaveral-state: FAIL: $*" >/dev/console; exit 1; }
 # With the add-on, mounting /var is what requires the partition.
@@ -12,13 +13,8 @@ booted=/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-44
 uuid=$(tail -c +5 "$booted" | tr -d '\0' | tr 'A-F' 'a-f')
 [ -n "$uuid" ] || fail "cannot read which partition this system was started from"
 part=/dev/disk/by-partuuid/$uuid
-udevadm wait --timeout=90 --settle "$part" || fail "the disk this system was started from did not appear"
-disk=$(dirname "$(readlink -f "/sys/class/block/$(basename "$(readlink -f "$part")")")")
-# Every partition of the disk must be readable, with the booted one among them.
-# Anything less says nothing about the state partition.
-gone="the disk this system was started from went away"
-partitions=$(cat "$disk/${disk##*/}"*/uevent) || fail "$gone"
-printf '%s\n' "$partitions" | grep -qixF "PARTUUID=$uuid" || fail "$gone"
-if printf '%s\n' "$partitions" | grep -qxF PARTNAME=canaveral-var; then
-  fail "this disk has a state partition, but its boot add-on is missing"
-fi
+udevadm wait --timeout=90 "$part" || fail "the disk this system was started from did not appear"
+partition=$(cat "/sys/class/block/$(basename "$(readlink -f "$part")")/uevent") ||
+  fail "the disk this system was started from went away"
+printf '%s\n' "$partition" | grep -qxF PARTNAME=canaveral-live ||
+  fail "this is an installed disk, but its boot add-on is missing"

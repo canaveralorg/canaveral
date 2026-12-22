@@ -93,13 +93,13 @@ state partition.
 
 **An installed node stops in emergency mode instead of starting blank** when
 either half of that pair is lost: the add-on asks for a state partition that is
-missing, or the disk it was started from has a state partition that no add-on
-asked for. [`state-check`](board/ram/state-check) decides the second case before
-any ordinary service starts. It waits up to 90 seconds for the disk systemd-boot
+missing, or an installed disk starts without its add-on.
+[`state-check`](board/ram/state-check) decides the second case before any
+ordinary service starts. It waits up to 90 seconds for the disk systemd-boot
 was started from. A node whose disk does not appear, or goes away during the
-check, stops too. If both
-halves are gone, nothing marks the disk as installed, and the node starts from
-memory as it would from a USB stick.
+check, stops too. Only a network boot, or a boot partition named
+`canaveral-live` as in the USB image, may run without state. An installed disk's
+boot partition is named `esp`, so it stops even when both halves are gone.
 
 **The state comes from the disk the node was started from.** Labels alone
 would also match a second installed disk or a USB stick. A udev rule in
@@ -134,7 +134,7 @@ Lab results on 22 December 2026, arm64 under KVM unless noted:
 | `x86-boot.sh`: x86-64 under emulation, booted from a stick that stays in, beside an NVMe disk with another release | **Pass.** The release on the stick ran, brought up its e1000e NIC, mounted no disk and left the NVMe disk unchanged |
 | `disk`: installed, updated to 2, then the broken 3, with a second installed disk found first | **Pass.** `/var` and `/efi` came from the disk it was started from, and the other did not change. A newer A/B release on the mirror was ignored. Release 2 was blessed, release 3 booted three times and fell back, and `/var` survived both |
 | `missing`: installed, state partition deleted, with another installed disk and a USB stick attached | **Pass.** It stopped in emergency mode, canaverald did not start, and the other disk did not change |
-| `addon`: installed, add-on deleted, on a virtio disk and on a USB disk that appears 15 seconds late | **Pass.** Both stopped in emergency mode before canaverald could start, and again after `systemctl default` and `systemctl start canaveral-core`. So did the USB disk when it went away during the check |
+| `addon`: installed, add-on deleted, on a virtio disk and on a USB disk that appears 15 seconds late | **Pass.** Both stopped in emergency mode before canaverald could start, and again after `systemctl default` and `systemctl start canaveral-core`. So did the USB disk when it went away during the check, and a disk that had lost its state partition too |
 
 The UKI is 144 MB: 43 MB of kernel and the 98 MB compressed root, which stays
 in memory. On x86-64 it is 85 MB. A 2 GB node with canaverald running has 1.7 GB available.

@@ -79,8 +79,8 @@ cp "$bin/$name.efi" "$bin/esp/EFI/Linux/"
 echo 'timeout 0' > "$bin/esp/loader/loader.conf"
 
 if [ "$layout" = ram ]; then
-  # Two media with the same release. The USB image is only an ESP, so the node
-  # keeps nothing. The disk image adds a state partition and an add-on that
+  # Two media with the same release. The USB image is only an ESP, named
+  # canaveral-live to say that the node keeps nothing. The disk image adds a state partition and an add-on that
   # systemd-boot applies to every release: it mounts that partition from the
   # disk the node was started from (see board/ram), and a node whose state is
   # missing stops instead of starting blank.
@@ -106,7 +106,7 @@ image var.ext4 {
 }
 image $name.usb.raw {
   hdimage { partition-table-type = "gpt" }
-  partition "esp" {
+  partition "canaveral-live" {
     partition-type-uuid = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
     image = "esp.vfat"
   }

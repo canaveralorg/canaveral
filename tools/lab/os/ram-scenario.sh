@@ -77,6 +77,12 @@ usb() {
   out=$(run "$ram_facts")
   expect "the stick is gone" "$out" '^disks: vda$'
   in_memory 1 "$out"
+  out=$(run "/usr/lib/canaveral-os/health; echo probe: \$?")
+  expect "the probe still passes" "$out" "^probe: 0\$"
+  # shellcheck disable=SC2016 # the node expands it
+  out=$(run 'mkdir /run/lab; echo "exit 3" > /run/lab/systemctl; chmod +x /run/lab/systemctl; PATH=/run/lab:$PATH /usr/lib/canaveral-os/health; echo probe: $?')
+  expect "the probe fails unless the state check succeeded" "$out" "canaveral-health: FAIL: nothing checked this disk"
+  expect "the probe reports the failure" "$out" "^probe: 1\$"
   power_off
   [ "$(sum usb.raw)" = "$stick" ] || die "the stick changed"
   [ "$(sum disk.raw)" = "$disk" ] || die "the installed disk changed"
@@ -141,14 +147,19 @@ missing() {
 
 addon() {
   step "addon: installed, but the add-on that asks for the state is gone"
+  fresh; media 1 raw disk.raw
   lost_addon -device virtio-blk-pci,drive=disk
-  node_stop "$node"
+  step "addon: the state partition is gone too"
+  fresh; media 1 raw disk.raw
+  /usr/sbin/sfdisk --quiet --delete "$dir/disk.raw" 2
+  lost_addon -device virtio-blk-pci,drive=disk
   step "addon: the same on a USB disk that appears 15 seconds late"
   # An add-on that only slows USB disks down takes the place of the lost one.
+  fresh; media 1 raw disk.raw
   lost_addon -device qemu-xhci -device usb-storage,drive=disk
-  # Losing the disk must not read as a disk without state. Stand-ins take it
-  # away at two moments of the real check: while it reads the partitions, and
-  # right after it waited for the disk.
+  # Losing the disk must not read as a medium that keeps nothing. Stand-ins
+  # take it away at two moments of the real check: as it reads the partition,
+  # and right after it waited for the disk.
   step "addon: the USB disk goes away during the check"
   # shellcheck disable=SC2016 # the node expands it
   run 'mkdir -p /run/lab /run/systemd/system/canaveral-state-check.service.d; printf "#!/bin/sh\nexit 0\n" > /run/lab/udevadm; printf "#!/bin/sh\necho 1 > /sys/block/sda/device/delete\nexec /usr/bin/cat \"\$@\"\n" > /run/lab/cat; chmod +x /run/lab/*; printf "[Service]\nEnvironment=PATH=/run/lab:/usr/sbin:/usr/bin:/sbin:/bin\n" > /run/systemd/system/canaveral-state-check.service.d/lab.conf; systemctl daemon-reload; test -e /sys/block/sda' ||
@@ -157,8 +168,7 @@ addon() {
   run "rm /run/lab/cat; test ! -e /sys/block/sda" || die "the check did not lose the disk"
   still_stopped "start canaveral-core" "the disk this system was started from went away"
 }
-lost_addon() { # lost_addon QEMU_ARGUMENTS...: how the disk is attached
-  fresh; media 1 raw disk.raw
+lost_addon() { # lost_addon QEMU_ARGUMENTS...: how disk.raw is attached
   start=$(/usr/sbin/sfdisk --json "$dir/disk.raw" | jq ".partitiontable.partitions[0].start")
   esp="$dir/disk.raw@@$((start * 512))"
   mdel -i "$esp" ::/loader/addons/state.addon.efi
@@ -166,11 +176,11 @@ lost_addon() { # lost_addon QEMU_ARGUMENTS...: how the disk is attached
     --cmdline="usb_storage.delay_use=15" --output="$dir/slow.addon.efi" >/dev/null
   mcopy -i "$esp" "$dir/slow.addon.efi" ::/loader/addons/
   node_start "$node" -nic user,model=virtio-net-pci -drive "if=none,id=disk,format=raw,file=$dir/disk.raw" "$@"
-  stopped 0 "this disk has a state partition"
+  stopped 0 "this is an installed disk"
   node_log "$node" 0 | grep -a "Attached SCSI disk" || true
   # Leaving the emergency shell runs the check again.
-  still_stopped default "this disk has a state partition"
-  still_stopped "start canaveral-core" "this disk has a state partition"
+  still_stopped default "this is an installed disk"
+  still_stopped "start canaveral-core" "this is an installed disk"
 }
 still_stopped() { # still_stopped "SYSTEMCTL ARGUMENTS" REASON
   retry_off=$(log_size "$node")
