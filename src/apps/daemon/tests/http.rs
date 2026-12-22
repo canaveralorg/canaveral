@@ -6274,7 +6274,6 @@ async fn environment_cli_requests_reads_and_bounds_environments() {
     submit.as_object_mut().unwrap().remove("queueDeadline");
     submit["queueTtlSeconds"] = json!(1800);
     let spec = file("request.json", submit);
-    let policy = file("policy.json", json!(EphemeralPolicy::default()));
     let request = id(6100).to_string();
     let env = |tail: &[&str]| {
         let mut args = vec!["environment", "--organisation", &org, "--project", &project];
@@ -6336,28 +6335,47 @@ async fn environment_cli_requests_reads_and_bounds_environments() {
     let impact = |value: &Value| {
         assert!(value["waitingOverLimit"].is_u64(), "{value}");
     };
-    impact(
-        &run(
-            &operator,
-            words(&["org", "set-ceiling", &org, "--spec", &policy]),
-        )
-        .await,
+    // A distinct lifetime per scope proves that each command reads and
+    // writes its own scope.
+    let policy = |name: &str, lifetime: u64| {
+        let mut value = json!(EphemeralPolicy::default());
+        value["maxLifetimeSeconds"] = json!(lifetime);
+        file(name, value)
+    };
+    let lifetime = |value: Value| value["maxLifetimeSeconds"].as_u64().unwrap();
+    let ceiling = policy("ceiling.json", 80_000);
+    let org_policy = policy("org-policy.json", 70_000);
+    let project_policy = policy("project-policy.json", 60_000);
+    let set_ceiling = words(&["org", "set-ceiling", &org, "--spec", &ceiling]);
+    impact(&run(&operator, set_ceiling).await);
+    let read = run(&operator, words(&["org", "ceiling", &org])).await;
+    assert_eq!(lifetime(read), 80_000);
+    let set_policy = words(&["org", "set-policy", &org, "--spec", &org_policy]);
+    impact(&run(&org_owner, set_policy).await);
+    let read = run(&org_owner, words(&["org", "policy", &org])).await;
+    assert_eq!(lifetime(read), 70_000);
+    impact(&run(&owner, env(&["set-policy", "--spec", &project_policy])).await);
+    assert_eq!(lifetime(run(&owner, env(&["policy"])).await), 60_000);
+
+    // Specs that do not fit the contract and a missing project are refused
+    // before anything is sent.
+    let refused = |session: &std::path::Path, args: Vec<String>| {
+        let output = std::process::Command::new(common::client_binary())
+            .args(["--output", "json", "--api", &server.base, "--session-file"])
+            .arg(session)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+    };
+    let mut unknown = json!(EphemeralPolicy::default());
+    unknown["unknownField"] = json!(true);
+    let unknown = file("unknown.json", unknown);
+    refused(&owner, env(&["set-policy", "--spec", &unknown]));
+    refused(
+        &owner,
+        env(&["request", &id(6101).to_string(), "--spec", &unknown]),
     );
-    assert!(run(&operator, words(&["org", "ceiling", &org]))
-        .await
-        .is_object());
-    impact(
-        &run(
-            &org_owner,
-            words(&["org", "set-policy", &org, "--spec", &policy]),
-        )
-        .await,
-    );
-    assert!(run(&org_owner, words(&["org", "policy", &org]))
-        .await
-        .is_object());
-    impact(&run(&owner, env(&["set-policy", "--spec", &policy])).await);
-    assert!(run(&owner, env(&["policy"])).await.is_object());
 
     let installation = run(&operator, words(&["installation", "show"])).await;
     let version = installation["version"].as_u64().unwrap().to_string();
@@ -6401,6 +6419,7 @@ async fn environment_cli_requests_reads_and_bounds_environments() {
     };
     let candidates = run(&org_owner, member(&["--project", &project, "candidates"])).await;
     assert!(candidates["items"].is_array());
+    refused(&org_owner, member(&["candidates"]));
     let audit = run(&org_owner, member(&["audit"])).await;
     let setup = audit["items"][0]["id"].as_str().unwrap().to_owned();
     assert_eq!(
@@ -6409,6 +6428,7 @@ async fn environment_cli_requests_reads_and_bounds_environments() {
     );
     server.stop().await;
 }
+
 #[tokio::test]
 async fn volume_http_replay_watch_and_missing_foreign_match() {
     let f = Fixture::build().await;

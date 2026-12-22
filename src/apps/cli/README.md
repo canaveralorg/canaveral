@@ -48,13 +48,13 @@ signed-in person, the same calls the MCP server makes with a project key.
 name the request's current `generation` from the latest `show`.
 
 ```bash
-env() { canaveral environment --organisation "$org" --project "$project" "$@"; }
-env request "$id" --spec request.json
-env show "$id"
-env explain "$id"        # where it would run, or why it waits
-env renew "$id" --generation 2 --ttl-seconds 3600
-env release "$id" --generation 3
-env policy               # and set-policy --spec policy.json
+environment() { canaveral environment --organisation "$org" --project "$project" "$@"; }
+environment request "$id" --spec request.json
+environment show "$id"
+environment explain "$id"        # where it would run, or why it waits
+environment renew "$id" --generation 2 --ttl-seconds 3600
+environment release "$id" --generation 3
+environment policy               # and set-policy --spec policy.json
 canaveral queue          # waiting requests in the installation, as an operator
 canaveral org policy "$org"   # org set-policy, ceiling and set-ceiling
 ```

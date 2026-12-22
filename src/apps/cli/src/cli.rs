@@ -147,7 +147,7 @@ enum Operation {
     },
     /// Explain where a workload of the given size would be placed.
     Placement(installation::Placement),
-    /// Count the waiting and granted ephemeral requests of the installation.
+    /// Count the waiting ephemeral requests of the installation.
     Queue,
     /// Request, follow and give back ephemeral environments in a project.
     Environment {

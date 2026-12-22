@@ -6,7 +6,7 @@ use canaveral_sdk::{
     types::HostRoleV1, Body, ExplainPlacementBucket, ExplainPlacementOptions,
     ExplainPlacementWorkloadKind,
 };
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -31,17 +31,54 @@ pub(super) enum Account {
     },
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+pub(super) enum Role {
+    Vm,
+    Container,
+    MobileDevice,
+    Browser,
+    Model,
+    Volume,
+    Bucket,
+    Database,
+    Share,
+    Ingress,
+    Relay,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(super) enum Bucket {
+    Permanent,
+    Ephemeral,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub(super) enum WorkloadKind {
+    General,
+    MacosGuest,
+    IosSimulator,
+    WindowsGuest,
+    IsolatedService,
+}
+
+/// The value as clap and the API both spell it.
+fn spelling(value: impl ValueEnum) -> String {
+    let value = value.to_possible_value().expect("every value has a name");
+    value.get_name().to_owned()
+}
+
 /// The workload whose placement the operator asks about.
 #[derive(Args)]
 pub(super) struct Placement {
+    /// The CPU architecture, such as aarch64 or x86_64.
     #[arg(long)]
     architecture: String,
-    /// The host role the workload needs, such as vm or container.
-    #[arg(long)]
-    role: String,
-    /// permanent or ephemeral.
-    #[arg(long)]
-    bucket: String,
+    /// The host role the workload needs.
+    #[arg(long, value_enum)]
+    role: Role,
+    #[arg(long, value_enum)]
+    bucket: Bucket,
     #[arg(long)]
     cpu_millicores: u64,
     #[arg(long)]
@@ -52,9 +89,8 @@ pub(super) struct Placement {
     gpu_memory_bytes: u64,
     #[arg(long)]
     organisation: Option<Uuid>,
-    /// general, macos_guest, ios_simulator, windows_guest or isolated_service.
-    #[arg(long)]
-    workload_kind: Option<String>,
+    #[arg(long, value_enum)]
+    workload_kind: Option<WorkloadKind>,
     #[arg(long)]
     preemptible: bool,
     /// Simulate an eligible permanent failover.
@@ -94,8 +130,8 @@ impl Placement {
     pub(super) async fn run(self, api: &Api) -> Result<Value, Failure> {
         let options = ExplainPlacementOptions {
             architecture: self.architecture,
-            role: HostRoleV1::from(self.role.as_str()),
-            bucket: ExplainPlacementBucket::from(self.bucket.as_str()),
+            role: HostRoleV1::from(spelling(self.role).as_str()),
+            bucket: ExplainPlacementBucket::from(spelling(self.bucket).as_str()),
             cpu_millicores: self.cpu_millicores,
             memory_bytes: self.memory_bytes,
             disk_bytes: self.disk_bytes,
@@ -103,8 +139,7 @@ impl Placement {
             organisation_id: self.organisation,
             workload_kind: self
                 .workload_kind
-                .as_deref()
-                .map(ExplainPlacementWorkloadKind::from),
+                .map(|kind| ExplainPlacementWorkloadKind::from(spelling(kind).as_str())),
             preemptible: self.preemptible.then_some(true),
             failover: self.failover.then_some(true),
             required_node: self.required_node,
