@@ -15,6 +15,14 @@ printf 'IMAGE_ID=canaveral\nIMAGE_VERSION="%s"\n' "$CANAVERAL_OS_VERSION" >> "$r
 # The shared transfer names the arm64 root image; fetch this image's own.
 sed -i "s/\.root-arm64\.raw/.root-$5.raw/" "$target/usr/lib/sysupdate.d/10-root.transfer"
 
+# The RAM layout has no root slots, and mounts no disk unless the boot
+# partition's add-on asks for one (see post-image.sh). Buildroot copies the
+# overlay again on every build, so the A/B layout gets these files back.
+if [ "${CANAVERAL_OS_LAYOUT:-ab}" = ram ]; then
+  rm -f "$target/usr/lib/sysupdate.d/10-root.transfer"
+  : > "$target/etc/fstab"
+fi
+
 # Mount point for the ESP on the read-only root.
 mkdir -p "$target/efi"
 

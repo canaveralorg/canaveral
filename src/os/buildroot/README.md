@@ -28,6 +28,7 @@ newer systemd, listed under [findings](#findings).
 | `package/canaveral-core/` | canaverald and the CLI from a published release |
 | `scripts/post-build.sh` | Writes `IMAGE_VERSION`, makes `/efi` and points the sysupdate transfer at this architecture |
 | `scripts/post-image.sh` | Checks that the kernel has every option its fragments ask for, then builds the UKI, the root slot image, the ESP and the GPT disk with genimage |
+| `scripts/ram-init` | First program of the [RAM layout](#the-ram-layout): mounts the root from memory |
 
 The layout follows Home Assistant OS, the largest Buildroot-based appliance:
 one external tree, a generic defconfig per architecture rather than per
@@ -69,6 +70,79 @@ For x86-64, build with `CANAVERAL_OS_DEFCONFIG=canaveral_x86_64_defconfig`.
 Its releases go to `~/canaveral-os/releases-buildroot-x86-64/`, and
 [`x86-boot.sh`](../../../tools/lab/os/x86-boot.sh) boots one under emulation
 from an NVMe disk with an Intel e1000e NIC and waits for its NIC and its probe.
+
+## The RAM layout
+
+`CANAVERAL_OS_LAYOUT=ram` builds a second layout, a test the owner asked for
+on 22 December 2026. The whole release is one UKI: its initramfs holds the
+erofs root, [`ram-init`](scripts/ram-init) mounts it from memory and hands
+over to systemd. The same file boots from the network, a USB stick or a disk.
+The A/B layout stays the default.
+
+| Started from | `/var` | After a reboot |
+| --- | --- | --- |
+| Network, or the `.usb.raw` image | Memory | The node starts from nothing |
+| The `.raw` image on a disk | The `canaveral-var` partition | State is kept |
+
+**A node never picks between the two by itself.** By default it mounts no disk,
+even one that holds an installed Canaveral OS. The disk image's boot partition
+has an add-on, `loader/addons/state.addon.efi`, that systemd-boot's stub adds to
+the command line of every release started from that partition. It mounts the
+state partition, and a node whose state partition is missing stops in
+emergency mode. A permanent node with a failed disk therefore cannot come up
+as a blank new one.
+
+There are no root slots. An update adds one UKI to the boot partition, and
+boot counting, blessing and fallback work as in the A/B layout. The health
+probe checks that the root is in memory, comes from the same release as the
+kernel, and that `/var` is where the command line says.
+
+```sh
+export CANAVERAL_OS_LAYOUT=ram
+sh /src/tools/lab/os/buildroot-build.sh 1
+sh /src/tools/lab/os/buildroot-build.sh 2
+sh /src/tools/lab/os/buildroot-build.sh 3 --broken
+sh /src/tools/lab/os/ram-scenario.sh
+sh /src/tools/lab/os/ram-join.sh
+```
+
+Lab results on 22 December 2026, arm64 under KVM:
+
+| Step | Result |
+| --- | --- |
+| `network`: no disk, booted by UEFI over TFTP | **Pass.** Root and `/var` in memory, no block device, canaverald running. A marker in `/var` was gone after a reboot |
+| `usb`: booted from a stick beside a disk with an installed release | **Pass.** Neither was mounted. The node ran on after the stick was removed and its page cache dropped, and the disk's checksum had not changed |
+| `disk`: installed, updated to 2, then the broken 3 | **Pass.** Release 2 was blessed, release 3 booted three times and fell back, and `/var` survived both |
+| `missing`: installed, state partition deleted | **Pass.** It stopped in emergency mode and canaverald did not start |
+
+The UKI is 144 MB: 43 MB of kernel and the 98 MB compressed root, which stays
+in memory. A 2 GB node with canaverald running has 1.7 GB available.
+
+Found on the way: glibc looks for libraries in `/lib64`, so the initramfs
+needs that link too, or its first command fails with exit code 127 and no
+message. The lab's firmware starts its network stack only with a random
+number device and its full boot path (see `node_start_network` in
+[`lib.sh`](../../../tools/lab/os/lib.sh)).
+
+### Joining a cluster without a disk
+
+`ram-join.sh` runs a control daemon in the lab VM and network-boots machines
+without a disk that all claim one serial number. canaverald `0.10.0-rc.1`
+already has what a node that forgets everything needs. Lab result on
+22 December 2026: **pass**.
+
+| Step | Result |
+| --- | --- |
+| Join with a one-time token | The node became active and reported its inventory |
+| A second machine uses the same token | canaverald refused it with `invalid_credentials` |
+| A second machine with the same serial number, while the first is online | The boot server stand-in refused to issue a token |
+| Power loss, then a boot with nothing | After about a minute without reports, the old incarnation was removed and a new token issued. The machine rejoined with the same node ID as incarnation 2 |
+
+The script stands in for a boot server, which does not exist yet. These are
+open: who runs that server, how a token reaches the node safely, what proves
+that a machine is the one it claims to be (a serial number can be copied), and
+how the first node starts when the cluster itself is down. The node also ran
+no workload: the image has no engines yet.
 
 ## canaverald in the image
 
@@ -125,6 +199,8 @@ Sizes and times, arm64 unless noted:
   `ESC \`. The lab's `strip_escapes` removed only sequences ending in BEL, and
   readline redrew long commands on the serial console. The lab now strips
   both forms, and the lab shell runs without line editing.
+- **A busy console prints its echo late**, in the middle of a command's output.
+  The lab now turns echo off after each boot.
 - **The console names the unit by its description.** The scenario now accepts
   `Finished Mark the Current Boot Loader Entry as Good.` as well as the unit
   name. Its check of the renamed UKI is unchanged.

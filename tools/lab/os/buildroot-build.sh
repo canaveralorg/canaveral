@@ -3,10 +3,14 @@
 # Usage: buildroot-build.sh VERSION [--broken]
 # Output: ~/canaveral-os/releases-buildroot-ARCH/VERSION/, with the file names
 # build.sh uses. Point scenario.sh at them with CANAVERAL_OS_RELEASES.
+# CANAVERAL_OS_LAYOUT=ram builds the layout that runs from memory instead, into
+# releases-buildroot-ARCH-ram/, for ram-scenario.sh.
 # See src/os/buildroot/README.md.
 set -eu
 version=$1
 case $version in ''|*[!A-Za-z0-9-]*) echo "invalid version: $version" >&2; exit 2 ;; esac
+layout=${CANAVERAL_OS_LAYOUT:-ab}
+case $layout in ab|ram) ;; *) echo "unknown layout: $layout" >&2; exit 2 ;; esac
 broken=0
 if [ "${2:-}" = --broken ] || [ "${CANAVERAL_OS_BROKEN:-}" = 1 ]; then broken=1; fi
 src=${CANAVERAL_OS_SRC:-/src/src/os}
@@ -28,15 +32,20 @@ fi
 out=$work/buildroot-output/${defconfig%_defconfig}
 export BR2_DL_DIR="$work/buildroot-dl"
 make -s -C "$br" O="$out" BR2_EXTERNAL="$src/buildroot" "$defconfig" >/dev/null
-export CANAVERAL_OS_VERSION="$version" CANAVERAL_OS_BROKEN="$broken"
+export CANAVERAL_OS_LAYOUT="$layout" CANAVERAL_OS_VERSION="$version" CANAVERAL_OS_BROKEN="$broken"
 # Buildroot does not notice changes to the unit, configuration and drop-in the
 # package installs, so install it again for every release.
 make -C "$br" O="$out" BR2_JLEVEL="${CANAVERAL_OS_JOBS:-0}" canaveral-core-reinstall
 make -C "$br" O="$out" BR2_JLEVEL="${CANAVERAL_OS_JOBS:-0}"
 
 rel=$work/releases-buildroot-$arch/$version
+set -- "canaveral_$version.root-$arch.raw"
+if [ "$layout" = ram ]; then
+  rel=$work/releases-buildroot-$arch-ram/$version
+  set -- "canaveral_$version.usb.raw"
+fi
 rm -rf "$rel"; mkdir -p "$rel"
-for f in "canaveral_$version.raw" "canaveral_$version.efi" "canaveral_$version.root-$arch.raw"; do
+for f in "canaveral_$version.raw" "canaveral_$version.efi" "$@"; do
   cp --sparse=always "$out/images/$f" "$rel/"
 done
 ls -l "$rel"
