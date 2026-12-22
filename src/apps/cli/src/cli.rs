@@ -20,8 +20,12 @@ use uuid::Uuid;
 mod cluster;
 #[path = "storage/database.rs"]
 mod database;
+#[path = "compute/ephemeral.rs"]
+mod ephemeral;
 #[path = "networking/ingress_client.rs"]
 mod ingress_client;
+#[path = "cluster/installation.rs"]
+mod installation;
 #[path = "mcp/mod.rs"]
 mod mcp;
 mod output;
@@ -131,6 +135,29 @@ enum Operation {
     },
     Logout,
     Whoami,
+    /// Change the signed-in account.
+    Account {
+        #[command(subcommand)]
+        command: installation::Account,
+    },
+    /// Read or rename the installation.
+    Installation {
+        #[command(subcommand)]
+        command: installation::Installation,
+    },
+    /// Explain where a workload of the given size would be placed.
+    Placement(installation::Placement),
+    /// Count the waiting ephemeral requests of the installation.
+    Queue,
+    /// Request, follow and give back ephemeral environments in a project.
+    Environment {
+        #[arg(long)]
+        organisation: Uuid,
+        #[arg(long)]
+        project: Uuid,
+        #[command(subcommand)]
+        command: ephemeral::Environment,
+    },
     Status,
     #[command(about = "Print the API contract that the daemon serves, as JSON")]
     Openapi,
@@ -732,6 +759,15 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
         }
         Operation::RecoveryKey { command } => command.run(&api).await?,
         Operation::Whoami => api.send(client.get_me()).await?,
+        Operation::Account { command } => command.run(&api).await?,
+        Operation::Installation { command } => command.run(&api).await?,
+        Operation::Placement(placement) => placement.run(&api).await?,
+        Operation::Queue => api.send(client.get_ephemeral_queue()).await?,
+        Operation::Environment {
+            organisation,
+            project,
+            command,
+        } => command.run(&api, organisation, project).await?,
         Operation::Openapi => api.send(client.get_open_api()).await?,
         Operation::Status => {
             let installation = api.send(client.get_installation()).await?;

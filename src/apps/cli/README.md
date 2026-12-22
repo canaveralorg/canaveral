@@ -39,6 +39,37 @@ response when changing a connection. These calls save the desired binding.
 The [private Linux pilot](../../../tools/lab/watchlist/README.md) shows how a
 host acts on it. Installed hosts do not provision database engines yet.
 
+## Ephemeral environments
+
+`environment` requests and follows environments in one project as the
+signed-in person, the same calls the MCP server makes with a project key.
+`request` reads a JSON file in the `EphemeralSubmit` shape of the
+[contract](../../core/api/openapi.yaml). `renew`, `release` and `cancel`
+name the request's current `generation` from the latest `show`.
+
+```bash
+environment() { canaveral environment --organisation "$org" --project "$project" "$@"; }
+environment request "$id" --spec request.json
+environment show "$id"
+environment explain "$id"        # where it would run, or why it waits
+environment renew "$id" --generation 2 --ttl-seconds 3600
+environment release "$id" --generation 3
+environment policy               # and set-policy --spec policy.json
+canaveral queue          # waiting requests in the installation, as an operator
+canaveral org policy "$org"   # org set-policy, ceiling and set-ceiling
+```
+
+`placement` asks where a workload of a given size would go, for example
+`canaveral placement --architecture aarch64 --role vm --bucket permanent
+--cpu-millicores 1000 --memory-bytes 2147483648`. `installation rename`
+and `account rename` take the version from `installation show` and
+`whoami`. `member --project UUID candidates` lists the organisation members
+who could join the project, and `member audit-show SETUP_ID` reads one
+setup credential record.
+
+These commands do not open a terminal, files or a tunnel into an
+environment yet: the CLI has no capability or `network.tunnel` command.
+
 ## Run locally
 
 Build the client with `cargo build -p canaveral-cli --locked`. For a local

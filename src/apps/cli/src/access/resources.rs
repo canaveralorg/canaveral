@@ -1,6 +1,8 @@
 use super::{token, Api, Failure};
 use crate::local;
-use canaveral_sdk::{types::KeyAction, Body, CredentialKind, ListOptions};
+use canaveral_sdk::{
+    types::KeyAction, Body, CredentialKind, ListGrantCandidatesOptions, ListOptions,
+};
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -52,6 +54,8 @@ pub(super) enum Org {
         /// Target a pending member as an organisation owner.
         member: Option<Uuid>,
     },
+    #[command(flatten)]
+    Ephemeral(super::ephemeral::OrgPolicy),
 }
 
 impl Org {
@@ -111,6 +115,7 @@ impl Org {
                 api.send(call).await?;
                 Ok(json!({"id": setup_id, "setupCredential": setup.expose()}))
             }
+            Self::Ephemeral(command) => command.run(api).await,
         }
     }
 }
@@ -159,6 +164,12 @@ pub(super) enum Member {
         version: u64,
     },
     Audit(Page),
+    /// Read one setup credential audit record.
+    AuditShow {
+        setup_id: Uuid,
+    },
+    /// List organisation members who could be granted a role in --project.
+    Candidates(Page),
 }
 
 impl Member {
@@ -236,6 +247,18 @@ impl Member {
                 .delete_organisation_member(organisation, id, version)
                 .untyped(),
             (Self::Audit(page), _) => client.list_setup_audit(organisation, page.into()).untyped(),
+            (Self::AuditShow { setup_id }, _) => {
+                client.get_setup_audit(organisation, setup_id).untyped()
+            }
+            (Self::Candidates(page), Some(project)) => {
+                let options = ListGrantCandidatesOptions {
+                    organisation_id: organisation,
+                    cursor: page.cursor,
+                    limit: page.limit,
+                };
+                client.list_grant_candidates(project, options).untyped()
+            }
+            (Self::Candidates(_), None) => return Err(local("candidates require --project")),
         };
         api.send(call).await
     }

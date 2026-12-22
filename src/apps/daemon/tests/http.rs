@@ -6245,6 +6245,217 @@ async fn database_cli_connects_and_disconnects_the_project_service() {
 }
 
 #[tokio::test]
+async fn environment_cli_requests_reads_and_bounds_environments() {
+    let f = Fixture::build().await;
+    seed_ephemeral_matrix(&f, "renewEphemeral").await;
+    let server = f.serve().await;
+    let directory = tempfile::tempdir().unwrap();
+    let session = |actor: &str| {
+        let path = directory.path().join(actor);
+        let token = f.auth(actor).0.as_deref().unwrap();
+        let token = token.strip_prefix("Bearer ").unwrap();
+        private_test_file(
+            &path,
+            &json!({"token": token, "origin": server.base}).to_string(),
+        );
+        path
+    };
+    let owner = session("project_owner");
+    let org_owner = session("organisation_owner");
+    let operator = session("operator");
+    let org = f.org.to_string();
+    let project = f.project.project_id.to_string();
+    let file = |name: &str, value: Value| {
+        let path = directory.path().join(name);
+        std::fs::write(&path, value.to_string()).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let mut submit = json!(ephemeral_spec());
+    submit.as_object_mut().unwrap().remove("queueDeadline");
+    submit["queueTtlSeconds"] = json!(1800);
+    let spec = file("request.json", submit);
+    let request = id(6100).to_string();
+    let env = |tail: &[&str]| {
+        let mut args = vec!["environment", "--organisation", &org, "--project", &project];
+        args.extend_from_slice(tail);
+        args.into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let run = |session: &std::path::Path, args: Vec<String>| {
+        let session = session.to_owned();
+        let server = &server;
+        async move {
+            let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+            cli(server, &session, &args).await
+        }
+    };
+    let words = |args: &[&str]| args.iter().copied().map(str::to_owned).collect::<Vec<_>>();
+
+    let submitted = run(&owner, env(&["request", &request, "--spec", &spec])).await;
+    assert_eq!(submitted["id"], request);
+    let generation = submitted["generation"].as_u64().unwrap().to_string();
+    assert_eq!(run(&owner, env(&["show", &request])).await["id"], request);
+    let listed = run(&owner, env(&["list"])).await;
+    assert!(listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["id"] == request));
+    assert!(run(&owner, env(&["explain", &request])).await.is_object());
+    assert!(run(&operator, words(&["queue"])).await["waiting"].is_u64());
+    let cancelled = run(
+        &owner,
+        env(&["cancel", &request, "--generation", &generation]),
+    )
+    .await;
+    assert_eq!(cancelled["id"], request);
+    assert_ne!(cancelled["state"], submitted["state"]);
+    let leased = ephemeral_request_id("project_owner").to_string();
+    let first = ephemeral_generation("project_owner").to_string();
+    let renewed = run(
+        &owner,
+        env(&[
+            "renew",
+            &leased,
+            "--generation",
+            &first,
+            "--ttl-seconds",
+            "4000",
+        ]),
+    )
+    .await;
+    assert_eq!(renewed["id"], leased);
+    let generation = renewed["generation"].as_u64().unwrap().to_string();
+    let released = run(
+        &owner,
+        env(&["release", &leased, "--generation", &generation]),
+    )
+    .await;
+    assert_ne!(released["state"], renewed["state"]);
+
+    let impact = |value: &Value| {
+        assert!(value["waitingOverLimit"].is_u64(), "{value}");
+    };
+    // A distinct lifetime per scope proves that each command reads and
+    // writes its own scope.
+    let policy = |name: &str, lifetime: u64| {
+        let mut value = json!(EphemeralPolicy::default());
+        value["maxLifetimeSeconds"] = json!(lifetime);
+        file(name, value)
+    };
+    let lifetime = |value: Value| value["maxLifetimeSeconds"].as_u64().unwrap();
+    let ceiling = policy("ceiling.json", 80_000);
+    let org_policy = policy("org-policy.json", 70_000);
+    let project_policy = policy("project-policy.json", 60_000);
+    let set_ceiling = words(&["org", "set-ceiling", &org, "--spec", &ceiling]);
+    impact(&run(&operator, set_ceiling).await);
+    let read = run(&operator, words(&["org", "ceiling", &org])).await;
+    assert_eq!(lifetime(read), 80_000);
+    let set_policy = words(&["org", "set-policy", &org, "--spec", &org_policy]);
+    impact(&run(&org_owner, set_policy).await);
+    let read = run(&org_owner, words(&["org", "policy", &org])).await;
+    assert_eq!(lifetime(read), 70_000);
+    impact(&run(&owner, env(&["set-policy", "--spec", &project_policy])).await);
+    assert_eq!(lifetime(run(&owner, env(&["policy"])).await), 60_000);
+
+    // Specs that do not fit the contract and a missing project are refused
+    // before anything is sent. Nothing listens on the API given here, so a
+    // command that sent its request would fail with another exit code.
+    let offline_session = directory.path().join("offline");
+    let token = f.auth("project_owner").0.as_deref().unwrap();
+    private_test_file(
+        &offline_session,
+        &json!({"token": token.strip_prefix("Bearer ").unwrap(), "origin": "http://127.0.0.1:9"})
+            .to_string(),
+    );
+    let offline = |session: &std::path::Path, args: &[String]| {
+        std::process::Command::new(common::client_binary())
+            .args(["--output", "json", "--api", "http://127.0.0.1:9"])
+            .arg("--session-file")
+            .arg(session)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .code()
+    };
+    let refused = |session: &std::path::Path, args: Vec<String>| {
+        assert_eq!(offline(session, &args), Some(2), "{args:?}");
+    };
+    // A valid spec does reach the transport and fails there.
+    let sent = offline(
+        &offline_session,
+        &env(&["request", &id(6102).to_string(), "--spec", &spec]),
+    );
+    assert_ne!(sent, Some(2));
+    let with_unknown_field = |name: &str, mut value: Value| {
+        value["unknownField"] = json!(true);
+        file(name, value)
+    };
+    let policy_spec = with_unknown_field("unknown-policy.json", json!(EphemeralPolicy::default()));
+    refused(
+        &offline_session,
+        env(&["set-policy", "--spec", &policy_spec]),
+    );
+    let submit: Value = serde_json::from_slice(&std::fs::read(&spec).unwrap()).unwrap();
+    let request_spec = with_unknown_field("unknown-request.json", submit);
+    refused(
+        &offline_session,
+        env(&["request", &id(6101).to_string(), "--spec", &request_spec]),
+    );
+
+    let installation = run(&operator, words(&["installation", "show"])).await;
+    let version = installation["version"].as_u64().unwrap().to_string();
+    let renamed = run(
+        &operator,
+        words(&["installation", "rename", "Renamed", "--version", &version]),
+    )
+    .await;
+    assert_eq!(renamed["name"], "Renamed");
+    let me = run(&owner, words(&["whoami"])).await;
+    let version = me["account"]["version"].as_u64().unwrap().to_string();
+    let account = run(
+        &owner,
+        words(&["account", "rename", "New name", "--version", &version]),
+    )
+    .await;
+    assert_eq!(account["displayName"], "New name");
+    let placement = run(
+        &operator,
+        words(&[
+            "placement",
+            "--architecture",
+            "aarch64",
+            "--role",
+            "vm",
+            "--bucket",
+            "permanent",
+            "--cpu-millicores",
+            "1",
+            "--memory-bytes",
+            "0",
+        ]),
+    )
+    .await;
+    assert!(placement.get("decision").is_some());
+
+    let member = |tail: &[&str]| {
+        let mut args = vec!["member", "--organisation", &org];
+        args.extend_from_slice(tail);
+        args.into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let candidates = run(&org_owner, member(&["--project", &project, "candidates"])).await;
+    assert!(candidates["items"].is_array());
+    refused(&offline_session, member(&["candidates"]));
+    let audit = run(&org_owner, member(&["audit"])).await;
+    let setup = audit["items"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        run(&org_owner, member(&["audit-show", &setup])).await["id"],
+        setup
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn volume_http_replay_watch_and_missing_foreign_match() {
     let f = Fixture::build().await;
     let server = f.serve().await;
