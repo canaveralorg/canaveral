@@ -100,7 +100,7 @@ disk() {
   expect "/efi is on the disk it was started from" "$out" '^/dev/vdb1 vfat$'
   run "echo node-state-survives > /var/lib/canaveral-marker" >/dev/null || die "cannot write /var"
   # A newer A/B release on the same mirror is not for this layout.
-  decoy canaveral_9.efi canaveral_9.root-arm64.raw
+  decoy canaveral_9.efi canaveral_9.root-arm64.raw canaveral-ram-net_9.efi
   publish 2; update
   out=$(run "ls /efi/EFI/Linux")
   expect "release 2 staged with 3 tries" "$out" 'canaveral-ram_2+3-0\.efi'
@@ -153,15 +153,23 @@ addon() {
   node_start "$node" -nic user,model=virtio-net-pci \
     -drive "if=none,id=disk,format=raw,file=$dir/disk.raw" -device virtio-blk-pci,drive=disk
   never_started
+  step "addon: it asks for the state but does not mount it"
+  fresh; media 1 raw disk.raw; lose_addon canaveral.state=disk
+  node_start "$node" -nic user,model=virtio-net-pci \
+    -drive "if=none,id=disk,format=raw,file=$dir/disk.raw" -device virtio-blk-pci,drive=disk
+  never_started
   # No boot partition is recorded then, and no add-on is read.
   step "addon: the release file as it is, started over the network"
   fresh
   node_start_network "$node" "$releases/1" canaveral-ram_1.efi
   never_started
 }
-lose_addon() {
+lose_addon() { # lose_addon [CMDLINE]: replaced by one with CMDLINE, if given
   start=$(/usr/sbin/sfdisk --json "$dir/disk.raw" | jq ".partitiontable.partitions[0].start")
   mdel -i "$dir/disk.raw@@$((start * 512))" ::/loader/addons/state.addon.efi
+  [ $# = 0 ] && return
+  ukify build --stub=/usr/lib/systemd/boot/efi/addonaa64.efi.stub --cmdline="$1" --output="$dir/part.addon.efi" >/dev/null
+  mcopy -i "$dir/disk.raw@@$((start * 512))" "$dir/part.addon.efi" ::/loader/addons/state.addon.efi
 }
 never_started() {
   stopped 0
