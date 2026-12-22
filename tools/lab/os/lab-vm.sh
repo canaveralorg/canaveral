@@ -16,7 +16,9 @@ provision() {
     apt-get install -y -qq mkosi qemu-system-arm qemu-efi-aarch64 \
       systemd-boot systemd-boot-efi systemd-ukify systemd-repart \
       dosfstools mtools erofs-utils busybox-static socat rsync \
-      systemd-container curl jq build-essential ca-certificates >/dev/null
+      systemd-container curl jq build-essential ca-certificates \
+      file wget cpio unzip bc git patch perl gawk libssl-dev \
+      python3 python3-pyelftools qemu-system-x86 ovmf >/dev/null
     usermod -aG kvm "$SUDO_USER"'
   # Restart if the kvm group does not apply to the lab user's sessions yet.
   if ! limactl shell "$name" -- test -w /dev/kvm; then
