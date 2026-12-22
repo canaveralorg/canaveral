@@ -1,46 +1,50 @@
 # Canaveral OS
 
-Prototype. Canaveral OS is the dedicated-node route of
-[installation and updates](../../docs/architecture.md#installation-and-updates): an
-image-based Linux appliance whose OS, bundled runtime and updates Canaveral owns. canaverald
-itself stays portable to any supported host; the OS only adds a guaranteed
+Canaveral OS is the dedicated-node route of
+[installation and updates](../../docs/architecture.md#installation-and-updates): a
+small, read-only Linux that Canaveral controls and replaces as a whole.
+canaverald itself stays portable to any supported host; the OS adds a guaranteed
 platform and control over boot, updates and configuration.
 
-The prototype in [`src/os/`](.) proves the
-A/B update and rollback mechanism on Debian 13 arm64. It is not a product
-image: it is unsigned, has a lab shell and does not run canaverald.
+What exists today in [`src/os/`](.) is a prototype. It proves the A/B update
+and rollback mechanism on Debian 13 arm64. It is not a product image: it is
+unsigned, untrimmed, has a lab shell and does not run canaverald.
 
-## Decision
+## Direction
 
-Proposed direction, chosen for the prototype on 3 December 2026:
+Decided by the owner on 22 December 2026
+([D126](../../docs/architecture.md#decision-log)):
 
-- **Base:** Debian 13 (trixie) packages. They provide the kernel, systemd,
-  QEMU and security updates under community governance, on x86_64
-  and arm64 from one source. Canaveral owns the image, signing, slots,
-  extensions and release channels.
+- **Aim:** an alternative to Talos that needs no Kubernetes.
+- **Base:** trimmed Debian 13 (trixie) packages. They provide the kernel,
+  systemd and security updates on x86_64 and arm64 from one source, and the
+  engines for later add-ons.
 - **Build:** [mkosi](https://github.com/systemd/mkosi) assembles the image
-  from packages. No from-source distribution toolchain.
+  from packages. No from-source distribution toolchain, and no kernel of our own.
+- **Size:** as small as possible. The image starts the machine, reaches the
+  network, runs canaverald, updates itself and installs runtimes. Everything
+  in it needs a reason tied to one of those.
+- **Runtimes:** none built in, not even containers. An operator chooses them
+  per node, and each arrives as a signed `systemd-sysext` add-on versioned with
+  the OS. See [runtimes](../../docs/architecture.md#runtimes).
+- **Control:** management only through canaverald, with no SSH, getty, shell or
+  package manager. The prototype keeps a serial shell for the lab.
+- **First program:** systemd. canaverald is a separate service without
+  privileges.
 - **Updates:** `systemd-sysupdate` writes each release into the inactive root
   slot and adds its unified kernel image (UKI). systemd-boot boot counting
   trial-boots it and falls back on failure.
-- **Shape:** a minimal core with per-node `systemd-sysext` extensions (GPU
-  drivers, time-boxed debug) and management only through
-  canaverald, with no SSH, getty or shell. The prototype keeps a serial shell
-  for the lab.
 
-On 22 December 2026 the owner asked for a Buildroot test. It builds the same
-image contract from source, in [`buildroot/`](buildroot/README.md), and
-runs the same lab scenario. The direction above stands until the owner
-decides from its results.
-
-Considered and not chosen:
+Not pursued:
 
 | Option | Why not |
 | --- | --- |
-| Fork of Talos with Kubernetes removed | Talos ships no QEMU, OVMF, swtpm or Node; Canaveral would package and patch them in Talos's from-source toolchain. Talos has no systemd. Kubernetes is built into machined, its configuration and PKI, so every upstream release needs a rebase. |
-| Talos | Kubernetes only: it is built into machined, and there is no QEMU, OVMF or swtpm in the base. |
-| Flatcar | A/B and sysext exist, but there is no QEMU, OVMF or swtpm in its base, and changing its core needs its Gentoo-based SDK. Runner-up. |
-| Fedora or CentOS bootc | Viable; ostree deployments instead of per-node extensions and a second distribution family next to the Debian guest images. |
+| Talos | It and Canaveral would both control the machine: its own `machined` starts it and owns its disks, network and updates. Talos is no longer only for Kubernetes: it has [a hypervisor](https://www.siderolabs.com/talos-hypervisor) based on KVM, a release candidate on 22 December 2026, and version 1.15 can be configured without Kubernetes. It has no systemd. |
+| Fork of Talos with Kubernetes removed | The same work as an OS of our own, plus a rebase on every upstream release. |
+| Buildroot | Tested on 22 December 2026 in [`buildroot/`](buildroot/README.md). It works and is the smallest, but drivers, engines and security fixes would all be ours to track. That build stays only until its boot from memory runs on the Debian image. |
+| Debian with a kernel of our own | Smaller, but we would track kernel security fixes ourselves. |
+| Flatcar | A/B and sysext exist, but changing its core needs its Gentoo-based SDK. |
+| Fedora or CentOS bootc | ostree deployments instead of per-node extensions, and a second distribution family next to the Debian guest images. |
 | NixOS, Ubuntu Core | No signed-slot and verity model; snap store dependency. |
 
 ## Layout
@@ -203,8 +207,8 @@ None of the following is implemented or verified:
   out-of-tree modules such as NVIDIA's requires a kernel built with
   Canaveral's key.
 - **TPM:** no measured boot, no TPM-sealed `/var` encryption, no attestation.
-- **Extensions:** no `systemd-sysext` images, so no GPU driver or debug
-  extension, and no per-node selection.
+- **Runtimes:** no `systemd-sysext` add-ons, and no way to choose one for a
+  node.
 - **canaverald:** not in the product image; only the dev profile runs it, from
   a source checkout. The installer writes to `/usr/lib`, which is read-only
   here, so the image build must place the binaries, unit and service account.

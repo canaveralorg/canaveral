@@ -1,10 +1,10 @@
 # Canaveral OS on Buildroot (test)
 
-A test, started on 22 December 2026 at the owner's request, of building
+A finished test, started on 22 December 2026 at the owner's request, of building
 [Canaveral OS](../README.md) with [Buildroot](https://buildroot.org) instead of
-Debian packages and mkosi. It does not change the proposed direction in
-[`src/os/README.md`](../README.md#decision); that choice stays with the owner
-and is made from what this test shows.
+Debian packages and mkosi. The owner then chose
+[trimmed Debian](../README.md#direction). This build stays only until its boot
+from memory runs on the Debian image, and gets no new work.
 
 The test keeps the image contract and changes only how the image is built:
 the same partition layout, labels and partition types, the same erofs root

@@ -748,6 +748,7 @@ The operator sets, centrally, what each node provides and how much (D1, D13):
 
 - **Roles**: which workload kinds and engines the node offers (VMs,
   containers, mobile devices, browsers, models, each storage kind, ingress).
+  A role that needs an engine is met by a [runtime](#runtimes) on the node.
 - **Budgets**: how much CPU, memory, disk and GPU each bucket may use on that
   node, and how much stays free as headroom for the machine itself.
 
@@ -1080,9 +1081,10 @@ under `docs/`. Build, CI, rehearsal and release tools live under `tools/`
   removed on 15 December 2026, before the Console existed. The daemon still
   requires its configured origin scheme to match the listener scheme and sets
   Secure on session cookies only when the listener uses TLS.
-- **Third-party engines** are separate processes that Canaveral downloads at
+- **Third-party engines** are separate processes that Canaveral installs at
   pinned, verified versions and supervises. They are not linked into the
-  binary.
+  binary. How they reach a node depends on its operating system; see
+  [runtimes](#runtimes).
 
 The domain owners are crates named `canaveral-domain-<owner>`, in the order of
 D84: `canaveral-domain-access` above `canaveral-domain-environment`, above
@@ -1124,10 +1126,48 @@ Two first-class routes (D22):
   flash it, boot it, join it. It has two system slots, updates by writing the
   inactive slot and falls back if the new one fails to boot.
 
+Canaveral OS is an alternative to Talos that needs no Kubernetes (D126). It is
+a trimmed Debian, kept as small as possible: it starts the machine, reaches
+the network, runs the daemon, updates itself and installs runtimes. Canaveral
+controls it: setup, network, disks, runtimes, updates and reboots go through
+the API, and the product image has no shell, SSH or package manager. systemd is
+the first program. The daemon stays a separate service without privileges, so
+it can crash, restart or be updated while workloads keep running. The narrow
+privileged interface through which it controls the machine is still to be
+designed. [Canaveral OS](../src/os/README.md) describes the image and what
+works today.
+
 In both cases the cluster updates its own nodes with signed releases, one node
 at a time. A node is drained first where its workloads allow it, and an update
-that fails its health check is rolled back. Engines are updated the same way,
-separately from the daemon.
+that fails its health check is rolled back. On existing Linux and Mac machines
+engines are updated the same way, separately from the daemon. On Canaveral OS
+they are updated with the OS, as part of its runtimes.
+
+### Runtimes
+
+A **runtime** is what a node needs to offer one kind of workload: containers,
+VMs, sandboxes, models, Android devices, iOS simulators and others. It bundles
+the engine with the drivers and settings that engine needs. A new node has
+none, not even containers (D126).
+
+1. **The node reports what it can run**, from its operating system, processor,
+   virtualization support, GPU, memory and disk, as part of its inventory.
+2. **An operator chooses** in the Console or the CLI, through the same API.
+   Both show the same list and say why a runtime is not available. A machine
+   without virtualization is not offered VMs, and only a Mac is offered iOS
+   simulators.
+3. **Canaveral installs it** and checks that it works, and the node then
+   offers that [role](#capacity-and-scheduling). Canaveral refuses to remove a
+   runtime while a workload uses it.
+
+| Node | How a runtime arrives | How it is updated |
+| --- | --- | --- |
+| Canaveral OS | A signed add-on (a systemd system extension) built for that OS version. The image itself does not change. | Together with the OS, and rolled back together with it |
+| Linux with the install command | Canaveral downloads the engine at a pinned, verified version. What it cannot install itself, such as a kernel module, it names as missing. | Separately from the daemon |
+| Mac | What macOS provides, such as Virtualization and the simulators from Xcode, plus engines that Canaveral downloads at a pinned, verified version | Separately from the daemon |
+
+This is the design. No add-on exists yet, and nodes cannot yet be given a
+runtime this way.
 
 ## Existing code
 
@@ -1221,7 +1261,7 @@ so each stays a first candidate until its phase's trial passes.
 | --- | --- | --- | --- |
 | Volume, local | The node's own disk, managed by the daemon | Needs no engine | |
 | Volume, served to another node | NVMe over TCP from the Linux kernel | Already in the kernel; its reservations can exclude an old writer | Does not replicate |
-| Volume, replicated | DRBD 9 | Synchronous copies on two or three nodes; a third node without a disk can break ties | Its kernel module is not in the mainline kernel, so Canaveral OS ships it and other Linux nodes must build it. Ceph is the alternative for larger clusters. |
+| Volume, replicated | DRBD 9 | Synchronous copies on two or three nodes; a third node without a disk can break ties | Its kernel module is not in the mainline kernel, so Canaveral OS gets it with the storage add-on and other Linux nodes must build it. Ceph is the alternative for larger clusters. |
 | Bucket | Garage | One small process made for a few self-hosted nodes, with capacity set per node | AGPL licence, run unmodified as a separate process. SeaweedFS (Apache-2.0) is the alternative. MinIO is ruled out: its community repository was archived in 2026. |
 | Database | PostgreSQL, one instance on a volume | Availability comes from the volume's copies and ordinary failover, so no second consensus system is needed | Database-level replicas come later. Valkey is the second kind. |
 | Share | The Linux kernel's NFS server; Samba for SMB | The standard implementations | |
@@ -1327,7 +1367,7 @@ the first interview, D24 to D32 from the second, which settled the four
 decisions that blocked the cluster phase, and D33 from the third. The owner
 settled D34, D35, D36 and D37 on 6 December 2026, D38 to D60 on 9 December
 2026, D75 and D76 on 10 December, D67 to D71 on 14 December, and D72 to D74 and
-D77 to D96 on 15 December, and D118 to D124 on 18 December 2026. D61 to D66 and D97 to D104 were taken by the lead as
+D77 to D96 on 15 December, D118 to D124 on 18 December and D126 on 22 December 2026. D61 to D66 and D97 to D104 were taken by the lead as
 recommended and await owner confirmation. Quoted text is the owner's own wording where it differed from
 the offered options.
 
@@ -1458,5 +1498,6 @@ the offered options.
 | D123 | Recovery seed identity (18 December 2026, owner decision) | The approved candidate boots the selected image under its own node ID and keeps the replayed state. The new epoch starts with that candidate as its sole voter. |
 | D124 | Recovery approval authentication (18 December 2026, owner decision) | The operator keeps an offline installation recovery key and uses it to sign approvals. Every survivor verifies the signature using its durable copy of the installation public key, independently of quorum. |
 | D125 | Short name (16 December 2026, owner choice, compatibility policy selected during implementation) | `cvl` is the short form of Canaveral. The installer links `cvl` and `canaveral` to one CLI. The binary names `canaveral` and `canaverald` and `CANAVERAL_*` environment variables stay unchanged. For the 0.10 release line, new installations use the new prefix and upgrades accept the previous `cnv` form. Preserve existing group names, numeric ownership, running cgroups and service discovery so an upgrade does not interrupt a workload. A missing group prefix in the installer journal means a legacy account. The old DNS label remains reserved during the transition. Changing a versioned wire identifier or an operating-system resource that coordinates old and new processes requires its own compatible transition. |
+| D126 | Canaveral OS direction (22 December 2026, owner decision) | "Lets become a direct competitor of talos use the add on system and have canaveral control the os." The base is trimmed Debian; Buildroot, Debian with a kernel of our own and running on Talos are not pursued. The image is as small as possible and has no runtimes, not even containers. Operators choose them per node in the Console or CLI "based on what is available". On Canaveral OS a runtime is a signed add-on, versioned with the OS. No shell, SSH or package manager in the product image. systemd is the first program and `canaverald` stays a separate, unprivileged service. See [installation and updates](#installation-and-updates). |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.
