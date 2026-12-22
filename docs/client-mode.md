@@ -74,6 +74,7 @@ A target is reachable from clients only where the project says so:
   is, needs no route and stays apart from public ingress.
 - A **permanent VM port**, once permanent VM targets exist (D102 keeps them
   out of 0.10).
+
 Environment ports are a separate path and not part of client exposure. The
 lease holder reaches them with the lease key through the existing
 `network.tunnel` capability, and `cvl connect` can drive that capability.
@@ -84,8 +85,8 @@ with the open decision "Viewing a lease you did not submit".
 A connection is authorised when the client is valid, the target port is
 exposed to clients, and either its person holds the project owner or member
 role (D127; a viewer may not) or its project key allows `client:connect`
-(D128). Each authorised connection is recorded with the client, the target and the time, so that an
-organisation can see who reached what.
+(D128). Each authorised connection is recorded with the client, the target
+and the time, so that an organisation can see who reached what.
 
 `mesh_only` keeps its meaning: reachable by nodes only. It never admits a
 client.
