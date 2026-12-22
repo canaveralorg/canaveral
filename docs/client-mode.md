@@ -54,13 +54,16 @@ owner can revoke any client in the organisation.
 
 A project key can also act as a client, but only when its allowlist
 carries the new `client:connect` action (D128). Existing keys gain nothing.
+A project owner enrols a device for such a key, for example a CI runner,
+and the client is then bound to the key instead of a person.
 
-A device stays valid for 30 days after a signed-in session last used it,
-and is renewed by use (D131). Revocation takes effect at once either way.
+A client stays valid for 30 days after its last use, and each use renews
+it (D131). After it lapses, its person signs in again, or a project owner
+enrols the key's device again. Revocation takes effect at once either way.
 
 A client grants nothing by itself. It proves who is connecting. What the
-client may reach is decided per connection by the person's project role and
-the target's exposure, below.
+client may reach is decided per connection by the person's project role,
+or the key's actions, and the target's exposure, below.
 
 ## What a client may reach
 
@@ -71,14 +74,17 @@ A target is reachable from clients only where the project says so:
   is, needs no route and stays apart from public ingress.
 - A **permanent VM port**, once permanent VM targets exist (D102 keeps them
   out of 0.10).
-- An **environment port**, through the existing `network.tunnel` capability,
-  for the lease holder. Watching someone else's lease stays with the open
-  decision "Viewing a lease you did not submit".
+Environment ports are a separate path and not part of client exposure. The
+lease holder reaches them with the lease key through the existing
+`network.tunnel` capability, and `cvl connect` can drive that capability.
+The route accepts only the lease key, which the submitter claims once, so a
+client credential does not replace it. Watching someone else's lease stays
+with the open decision "Viewing a lease you did not submit".
 
-A connection is authorised when the client is valid, its person or key holds
-the project owner or member role (D127; a viewer may not connect), or is a
-project key with `client:connect`, and the target port is exposed to clients. Each authorised
-connection is recorded with the client, the target and the time, so that an
+A connection is authorised when the client is valid, the target port is
+exposed to clients, and either its person holds the project owner or member
+role (D127; a viewer may not) or its project key allows `client:connect`
+(D128). Each authorised connection is recorded with the client, the target and the time, so that an
 organisation can see who reached what.
 
 `mesh_only` keeps its meaning: reachable by nodes only. It never admits a
@@ -94,19 +100,23 @@ names and any granted port without per-port commands.
 
 `cvl connect <target> <port> [--local 127.0.0.1:PORT]` opens a local
 listener. Each accepted connection opens one TCP stream through the API's
-existing WebSocket stream transport, the same framing, credit and limits as
-`network.tunnel` (`canaveral.network.v1`). The API node authorises it and
+existing WebSocket stream transport, with the same framing and credit as
+`network.tunnel` (`canaveral.network.v1`). Client streams get their own
+bounds: the lease limits (4 sockets per lease, a 1 h stream lifetime) would
+cap a database client at a tiny connection pool. The API node authorises it and
 relays it over the mesh to the target's host, which dials the workload's
 project address.
 
 - Works from any device that can reach the API, with no VPN, root or kernel
   extension.
-- Reuses the capability stream code, the SDK's `network_tunnel` and its
-  bounds.
+- Reuses the capability stream code and the SDK's `network_tunnel`.
 - Needs: a client credential type, a target key for service replicas (and
   later VMs) beside the lease key, a cross-node hop for network streams
   (today a stream must arrive at the lease's own node, `capability_remote`),
-  and a host-side dialer into the project network.
+  a host-side dialer into the project network, and its own stream bounds.
+- Lease tunnels do not run in production yet: the daemon binds refusing
+  capability ports until a production target connector exists. Environment
+  ports through `cvl connect` need that connector first.
 - The Console gets the same as an "Open port" action that prints the local
   address.
 
@@ -135,9 +145,11 @@ The first release ships phase A only (D130).
 1. Client identity and enrolment, with revocation, expiry and the audit
    record.
 2. The `clients` field on service ports.
-3. Phase A for service ports, then environments, in the CLI and the Console.
-4. Readable service names in the project resolver.
-5. Phase B, after phase A has run on real hardware.
+3. Phase A for service ports in the CLI and the Console.
+4. `cvl connect` for environment ports, once a production target connector
+   carries lease tunnels.
+5. Readable service names in the project resolver.
+6. Phase B, after phase A has run on real hardware.
 
 ## Decisions
 
@@ -147,4 +159,4 @@ The first release ships phase A only (D130).
 | D128 | Project keys as clients | Yes, with a `client:connect` action in the key's allowlist. |
 | D129 | How a port is exposed | Per port in the spec, `clients: true`. |
 | D130 | Transparent tunnel in the first release | No. API streams (`cvl connect`) first; the gateway tunnel follows. |
-| D131 | Device validity | 30 days after last use by a signed-in session, renewed on use. |
+| D131 | Device validity | 30 days after its last use, renewed on use. |

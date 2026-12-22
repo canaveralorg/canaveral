@@ -976,6 +976,7 @@ Installation
 | **Project key** | A credential for an automation: an agent, a CI job, Terraform | Scoped to one project and to named actions |
 | **Lease key** | Issued with a lease | That one environment, until the lease ends |
 | **Node identity** | Issued when a node joins | Lets the node take part in the cluster; grants nothing in the API |
+| **Client** | An enrolled device of a member, or of a project key with `client:connect` (D126 to D131) | Proves who connects to a port marked `clients: true`; grants nothing by itself |
 
 People sign in with local accounts first; OpenID Connect follows, so that an
 organisation can use its own identity provider (A7). An operator who needs to
@@ -1469,6 +1470,6 @@ the offered options.
 | D128 | Project keys as clients (22 December 2026, owner decision) | A project key can act as a client only with a `client:connect` action in its allowlist. |
 | D129 | Client exposure (22 December 2026, owner decision) | A port is reachable by clients when its declaration in the spec says `clients: true`. |
 | D130 | First client transport (22 December 2026, owner decision) | The first release streams client connections through the API (`cvl connect`). The access gateway tunnel follows later. |
-| D131 | Client device validity (22 December 2026, owner decision) | A device stays valid for 30 days after a signed-in session last used it, and use renews it. |
+| D131 | Client device validity (22 December 2026, owner decision) | A client stays valid for 30 days after its last use, and use renews it. After it lapses, its person signs in again. |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.
