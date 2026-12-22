@@ -101,7 +101,7 @@ Sizes and times, arm64 unless noted:
 | Root slot data | about 200 MB, without canaverald | 98 MB with canaverald (47 MB of it), 59 MB with zstd. x86-64: 65 MB |
 | UKI | 147 MB, generic initrd | 43 MB, no initrd. x86-64: 17 MB |
 | First build | not timed; installs Debian packages | about 20 minutes for each architecture, clean: toolchain, kernel and 26 target packages from source |
-| Next release | a full mkosi build | about a minute: root, UKI and disk only |
+| Next release | a full mkosi build | under a minute: canaveral-core, root, UKI and disk |
 | Build tree | not measured | 18 GB per architecture, plus 1.2 GB of downloads |
 
 ### Findings
