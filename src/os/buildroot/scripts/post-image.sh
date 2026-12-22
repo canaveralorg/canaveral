@@ -9,6 +9,20 @@ bin=$1 efiarch=$2 console=$3 roottype=$4 arch=$5
 : "${CANAVERAL_OS_VERSION:?set CANAVERAL_OS_VERSION}"
 name=canaveral_$CANAVERAL_OS_VERSION
 
+# Kconfig silently drops options it does not know or whose dependencies are
+# missing, so check that the built kernel has every option asked for.
+fragments=$(sed -n 's/^BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="\(.*\)"$/\1/p' "$BR2_CONFIG" |
+  sed "s|\$(BR2_EXTERNAL_CANAVERAL_OS_PATH)|$BR2_EXTERNAL_CANAVERAL_OS_PATH|g")
+for fragment in $fragments; do
+  while read -r option; do
+    case $option in CONFIG_*) ;; *) continue ;; esac
+    grep -qx "$option" "$BUILD_DIR"/linux-[0-9]*/.config || {
+      echo "$fragment: $option is not in the built kernel" >&2
+      exit 1
+    }
+  done < "$fragment"
+done
+
 # Unified kernel image: the kernel with no initrd, and a command line that
 # only boots this release's root slot.
 stub=$(ls "$BUILD_DIR"/systemd-*/buildroot-build/src/boot/linux"$efiarch".efi.stub | head -n 1)

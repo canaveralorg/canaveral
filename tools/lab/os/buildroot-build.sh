@@ -1,8 +1,8 @@
 #!/bin/sh
 # Build one Canaveral OS release with Buildroot inside the lab VM.
 # Usage: buildroot-build.sh VERSION [--broken]
-# Output: ~/canaveral-os/releases/VERSION/, named as build.sh names its
-# releases, so scenario.sh runs on either build.
+# Output: ~/canaveral-os/releases-buildroot-ARCH/VERSION/, with the file names
+# build.sh uses. Point scenario.sh at them with CANAVERAL_OS_RELEASES.
 # See src/os/buildroot/README.md.
 set -eu
 version=$1
@@ -28,13 +28,13 @@ fi
 out=$work/buildroot-output/${defconfig%_defconfig}
 export BR2_DL_DIR="$work/buildroot-dl"
 make -s -C "$br" O="$out" BR2_EXTERNAL="$src/buildroot" "$defconfig" >/dev/null
-CANAVERAL_OS_VERSION=$version CANAVERAL_OS_BROKEN=$broken \
-  make -C "$br" O="$out" BR2_JLEVEL="${CANAVERAL_OS_JOBS:-0}"
+export CANAVERAL_OS_VERSION="$version" CANAVERAL_OS_BROKEN="$broken"
+# Buildroot does not notice changes to the unit, configuration and drop-in the
+# package installs, so install it again for every release.
+make -C "$br" O="$out" BR2_JLEVEL="${CANAVERAL_OS_JOBS:-0}" canaveral-core-reinstall
+make -C "$br" O="$out" BR2_JLEVEL="${CANAVERAL_OS_JOBS:-0}"
 
-# x86-64 releases go beside the arm64 ones the lab scenario reads.
-releases=$work/releases
-[ "$arch" = arm64 ] || releases=$work/releases-$arch
-rel=$releases/$version
+rel=$work/releases-buildroot-$arch/$version
 rm -rf "$rel"; mkdir -p "$rel"
 for f in "canaveral_$version.raw" "canaveral_$version.efi" "canaveral_$version.root-$arch.raw"; do
   cp --sparse=always "$out/images/$f" "$rel/"

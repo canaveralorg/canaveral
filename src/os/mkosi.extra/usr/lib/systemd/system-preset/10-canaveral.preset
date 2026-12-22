@@ -7,7 +7,7 @@ enable systemd-networkd-wait-online.service
 # mode, but a first boot applies them fully and would re-enable these.
 disable systemd-sysupdate.timer
 disable systemd-sysupdate-reboot.timer
-# systemd 258 and later: the update timer behind the old name, and the unit
+# systemd 262: the update timer behind the old name, and the unit
 # that turns on suggested update components before each automatic update.
 disable systemd-sysupdate-update.timer
 disable systemd-sysupdate-auto-enable.service

@@ -4,6 +4,8 @@
 # variables prefixed so they never overwrite the caller's.
 work=${CANAVERAL_OS_WORK:-$HOME/canaveral-os}
 mirror_port=${CANAVERAL_OS_MIRROR_PORT:-8080}
+# Each builder has its own release directory, so a scenario never mixes them.
+releases=${CANAVERAL_OS_RELEASES:-$work/releases}
 
 valid_name() { case $1 in ''|*[!A-Za-z0-9-]*) return 1 ;; esac; }
 node_dir() { valid_name "$1" || { echo "invalid node name: $1" >&2; return 1; }; echo "$work/nodes/$1"; }
@@ -35,8 +37,8 @@ node_send() {
 }
 
 # Serial output without carriage returns and terminal escape sequences.
-# Operating system commands (ESC ]) end with BEL or with ESC \; systemd 258
-# and later wraps every shell prompt and command in OSC 3008 context marks.
+# Operating system commands (ESC ]) end with BEL or with ESC \; systemd 262
+# wraps every shell prompt and command in OSC 3008 context marks.
 strip_escapes() { tr -d '\r' | sed 's/\x1b\[[0-9;=?!]*[a-zA-Z]//g; s/\x1b\][^\x07\x1b]*\(\x07\|\x1b\\\)//g'; }
 
 log_size() { _d=$(node_dir "$1") || return 1; wc -c < "$_d/serial.log" 2>/dev/null || echo 0; }
@@ -57,7 +59,7 @@ node_wait() {
 # Publish release VERSION (root partition + UKI) to the static mirror.
 publish() {
   valid_name "$1" || { echo "invalid version: $1" >&2; return 1; }
-  _rel=$work/releases/$1
+  _rel=$releases/$1
   mkdir -p "$work/mirror"
   cp "$_rel/canaveral_$1.efi" "$_rel/canaveral_$1.root-arm64.raw" "$work/mirror/"
   (cd "$work/mirror" && sha256sum canaveral_* > SHA256SUMS)

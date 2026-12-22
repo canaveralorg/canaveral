@@ -8,6 +8,7 @@ set -eu
 node=${1:-node-1}
 dir=$(node_dir "$node")
 [ "$mirror_port" = 8080 ] || { echo "the image's sysupdate transfers expect the mirror on port 8080" >&2; exit 2; }
+echo "releases: $releases"
 
 cleanup() { node_stop "$node"; mirror_stop; }
 trap cleanup EXIT
@@ -49,7 +50,7 @@ reboot_node() { reboot_off=$(log_size "$node"); node_send "$node" "systemctl reb
 
 node_stop "$node"; mirror_stop
 rm -rf "$dir" "$work/mirror"; mkdir -p "$dir"
-cp --sparse=always "$work/releases/1/canaveral_1.raw" "$dir/disk.raw"
+cp --sparse=always "$releases/1/canaveral_1.raw" "$dir/disk.raw"
 cp /usr/share/AAVMF/AAVMF_VARS.fd "$dir/vars.fd"
 mirror_start
 
