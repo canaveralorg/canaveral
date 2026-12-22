@@ -914,6 +914,11 @@ never needs a network route to the target to use a capability. Traffic to
 what a workload serves is separate and goes through
 [workload networks and ingress](#networking).
 
+A person's own device reaches what a workload serves in **client mode**
+(D126): an authenticated outsider that consumes workloads without joining
+the node network. The design is a proposal with open questions; see
+[client mode](client-mode.md).
+
 In 0.10, capability routes reach environment leases only (D102). A permanent
 virtual machine target needs its own reviewed API change first: a route, a
 credential, and its lifecycle as intents on Compute's desired state. The
@@ -1317,6 +1322,16 @@ ordering, with no moving of running replicas, until real clusters show a
 need. See
 [cluster](../src/core/cluster/README.md#open-placement-decisions).
 
+**Client mode (D126).** The owner decided that devices reach workloads as
+authenticated outsiders, not as nodes. How is open: who may connect, whether
+project keys can be clients, how a port is exposed to clients, whether the
+transparent tunnel is needed for the first release, and how long an enrolled
+device stays valid. The recommendation (lead, 22 December 2026) is a client
+credential bound to a person and a device, streams through the API first
+(`cvl connect`) and an access gateway with a WireGuard tunnel later
+(`cvl up`), both carrying the same grants. See [client mode](client-mode.md).
+No client transport is built before this is settled.
+
 The earlier numbers are retired and not reused: O1 became D33, O4, O5, O7 and
 O15 became D24 to D32, and the rest became A1 to A11 as listed above.
 
@@ -1327,7 +1342,7 @@ the first interview, D24 to D32 from the second, which settled the four
 decisions that blocked the cluster phase, and D33 from the third. The owner
 settled D34, D35, D36 and D37 on 6 December 2026, D38 to D60 on 9 December
 2026, D75 and D76 on 10 December, D67 to D71 on 14 December, and D72 to D74 and
-D77 to D96 on 15 December, and D118 to D124 on 18 December 2026. D61 to D66 and D97 to D104 were taken by the lead as
+D77 to D96 on 15 December, D118 to D124 on 18 December and D126 on 22 December 2026. D61 to D66 and D97 to D104 were taken by the lead as
 recommended and await owner confirmation. Quoted text is the owner's own wording where it differed from
 the offered options.
 
@@ -1458,5 +1473,6 @@ the offered options.
 | D123 | Recovery seed identity (18 December 2026, owner decision) | The approved candidate boots the selected image under its own node ID and keeps the replayed state. The new epoch starts with that candidate as its sole voter. |
 | D124 | Recovery approval authentication (18 December 2026, owner decision) | The operator keeps an offline installation recovery key and uses it to sign approvals. Every survivor verifies the signature using its durable copy of the installation public key, independently of quorum. |
 | D125 | Short name (16 December 2026, owner choice, compatibility policy selected during implementation) | `cvl` is the short form of Canaveral. The installer links `cvl` and `canaveral` to one CLI. The binary names `canaveral` and `canaverald` and `CANAVERAL_*` environment variables stay unchanged. For the 0.10 release line, new installations use the new prefix and upgrades accept the previous `cnv` form. Preserve existing group names, numeric ownership, running cgroups and service discovery so an upgrade does not interrupt a workload. A missing group prefix in the installer journal means a legacy account. The old DNS label remains reserved during the transition. Changing a versioned wire identifier or an operating-system resource that coordinates old and new processes requires its own compatible transition. |
+| D126 | Client mode (22 December 2026, owner decision) | A person's device reaches workloads through "a full client mode that is not part of the node network perhaps but more a 'outsider' that needs to consume things running on it but in an authenticated fashion". A client is never a node: it holds no cluster state and is outside the mesh peer plans and fencing. The transport, authorisation and exposure are open; see [client mode](client-mode.md). |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.
