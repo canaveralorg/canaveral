@@ -1,10 +1,9 @@
 # Client mode
 
-Status: proposal, 22 December 2026. The direction is the owner's decision
-D126 in the [architecture](architecture.md#decision-log). The design below is
-the lead's recommendation and is listed under
-[open decisions](architecture.md#open-decisions) until the owner settles the
-questions at the end. Do not build on a point marked open.
+Status: accepted direction, 22 December 2026. The owner decided the
+direction (D126) and the five questions it raised (D127 to D131) in the
+[architecture](architecture.md#decision-log). The rest is the lead's design
+and may change in review. Nothing of it is built yet.
 
 ## What it is
 
@@ -53,6 +52,12 @@ the member's organisation that names the device, its public key and an
 expiry. The member can list and revoke their clients, and an organisation
 owner can revoke any client in the organisation.
 
+A project key can also act as a client, but only when its allowlist
+carries the new `client:connect` action (D128). Existing keys gain nothing.
+
+A device stays valid for 30 days after a signed-in session last used it,
+and is renewed by use (D131). Revocation takes effect at once either way.
+
 A client grants nothing by itself. It proves who is connecting. What the
 client may reach is decided per connection by the person's project role and
 the target's exposure, below.
@@ -61,10 +66,9 @@ the target's exposure, below.
 
 A target is reachable from clients only where the project says so:
 
-- A **service port** named in the service spec, with a new exposure field
-  `clients: true` on the port, or a route with the existing
-  `project_members` audience, which today is accepted but cannot be
-  published.
+- A **service port** named in the service spec, marked with a new field
+  `clients: true` on that port (D129). Exposure is declared where the port
+  is, needs no route and stays apart from public ingress.
 - A **permanent VM port**, once permanent VM targets exist (D102 keeps them
   out of 0.10).
 - An **environment port**, through the existing `network.tunnel` capability,
@@ -72,8 +76,8 @@ A target is reachable from clients only where the project says so:
   decision "Viewing a lease you did not submit".
 
 A connection is authorised when the client is valid, its person or key holds
-a project role that allows connecting (recommended: owner and member, not
-viewer), and the target port is exposed to clients. Each authorised
+the project owner or member role (D127; a viewer may not connect), or is a
+project key with `client:connect`, and the target port is exposed to clients. Each authorised
 connection is recorded with the client, the target and the time, so that an
 organisation can see who reached what.
 
@@ -124,22 +128,23 @@ allow, filtered per client on the gateway. A resolver on the gateway answers
   filter, readable service names (today only `svc-<uuid>` resolves), and a
   client app per platform with a tunnel extension on macOS, iOS and Android.
 
-## Recommended order
+## Order
 
-1. Client identity and enrolment, with revocation and the audit record.
-2. Phase A for service ports, then environments, in the CLI and the Console.
-3. Readable service names in the project resolver.
-4. Phase B, after phase A has run on real hardware.
+The first release ships phase A only (D130).
 
-## Open questions for the owner
+1. Client identity and enrolment, with revocation, expiry and the audit
+   record.
+2. The `clients` field on service ports.
+3. Phase A for service ports, then environments, in the CLI and the Console.
+4. Readable service names in the project resolver.
+5. Phase B, after phase A has run on real hardware.
 
-1. Who may connect: every project owner and member, or only people given an
-   explicit connect grant?
-2. Can a project key be a client, so that CI reaches services the same way,
-   or are clients for people only?
-3. Is exposure per port in the service spec (`clients: true`), or by
-   publishing a route with the `project_members` audience?
-4. Is phase B, the transparent tunnel, needed for the first release, or does
-   phase A cover it?
-5. How long does an enrolled device stay valid before the person signs in
-   again?
+## Decisions
+
+| # | Question | Answer |
+| --- | --- | --- |
+| D127 | Who may connect | Project owners and members. Viewers may not. |
+| D128 | Project keys as clients | Yes, with a `client:connect` action in the key's allowlist. |
+| D129 | How a port is exposed | Per port in the spec, `clients: true`. |
+| D130 | Transparent tunnel in the first release | No. API streams (`cvl connect`) first; the gateway tunnel follows. |
+| D131 | Device validity | 30 days after last use by a signed-in session, renewed on use. |
