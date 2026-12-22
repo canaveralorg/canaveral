@@ -6358,23 +6358,49 @@ async fn environment_cli_requests_reads_and_bounds_environments() {
     assert_eq!(lifetime(run(&owner, env(&["policy"])).await), 60_000);
 
     // Specs that do not fit the contract and a missing project are refused
-    // before anything is sent.
-    let refused = |session: &std::path::Path, args: Vec<String>| {
-        let output = std::process::Command::new(common::client_binary())
-            .args(["--output", "json", "--api", &server.base, "--session-file"])
+    // before anything is sent. Nothing listens on the API given here, so a
+    // command that sent its request would fail with another exit code.
+    let offline_session = directory.path().join("offline");
+    let token = f.auth("project_owner").0.as_deref().unwrap();
+    private_test_file(
+        &offline_session,
+        &json!({"token": token.strip_prefix("Bearer ").unwrap(), "origin": "http://127.0.0.1:9"})
+            .to_string(),
+    );
+    let offline = |session: &std::path::Path, args: &[String]| {
+        std::process::Command::new(common::client_binary())
+            .args(["--output", "json", "--api", "http://127.0.0.1:9"])
+            .arg("--session-file")
             .arg(session)
-            .args(&args)
+            .args(args)
             .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2), "{args:?}");
+            .unwrap()
+            .status
+            .code()
     };
-    let mut unknown = json!(EphemeralPolicy::default());
-    unknown["unknownField"] = json!(true);
-    let unknown = file("unknown.json", unknown);
-    refused(&owner, env(&["set-policy", "--spec", &unknown]));
+    let refused = |session: &std::path::Path, args: Vec<String>| {
+        assert_eq!(offline(session, &args), Some(2), "{args:?}");
+    };
+    // A valid spec does reach the transport and fails there.
+    let sent = offline(
+        &offline_session,
+        &env(&["request", &id(6102).to_string(), "--spec", &spec]),
+    );
+    assert_ne!(sent, Some(2));
+    let with_unknown_field = |name: &str, mut value: Value| {
+        value["unknownField"] = json!(true);
+        file(name, value)
+    };
+    let policy_spec = with_unknown_field("unknown-policy.json", json!(EphemeralPolicy::default()));
     refused(
-        &owner,
-        env(&["request", &id(6101).to_string(), "--spec", &unknown]),
+        &offline_session,
+        env(&["set-policy", "--spec", &policy_spec]),
+    );
+    let submit: Value = serde_json::from_slice(&std::fs::read(&spec).unwrap()).unwrap();
+    let request_spec = with_unknown_field("unknown-request.json", submit);
+    refused(
+        &offline_session,
+        env(&["request", &id(6101).to_string(), "--spec", &request_spec]),
     );
 
     let installation = run(&operator, words(&["installation", "show"])).await;
@@ -6419,7 +6445,7 @@ async fn environment_cli_requests_reads_and_bounds_environments() {
     };
     let candidates = run(&org_owner, member(&["--project", &project, "candidates"])).await;
     assert!(candidates["items"].is_array());
-    refused(&org_owner, member(&["candidates"]));
+    refused(&offline_session, member(&["candidates"]));
     let audit = run(&org_owner, member(&["audit"])).await;
     let setup = audit["items"][0]["id"].as_str().unwrap().to_owned();
     assert_eq!(
