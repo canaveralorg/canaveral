@@ -15162,6 +15162,12 @@ coverage:
           - canaveral_network::resolver::rotation::rotates_groups_independently_per_querier_and_name
           - canaveral_network::resolver::tests::large_service_answers_use_tcp_for_all_32_addresses
   - capabilities:
+      - feature:project-dns-remote-addresses-stay-in-the-routed-project
+    checks:
+      - job: core/project-network
+        tests:
+          - canaveral_network::tests::project_answers_keep_possible_names_unavailable_and_impossible_ones_absent
+  - capabilities:
       - feature:control-names-a-moved-mesh-plan-position-and-its-own-mesh-fetch
     checks:
       - job: core/foundation
