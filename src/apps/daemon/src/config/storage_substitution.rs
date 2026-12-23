@@ -14,6 +14,9 @@ use std::sync::{
 };
 use uuid::Uuid;
 
+#[path = "storage_writer.rs"]
+mod writer;
+
 const BLOCK: u64 = 4096;
 const LIMITS: canaveral_volume::Limits = canaveral_volume::Limits {
     max_volumes: 8,

@@ -16210,6 +16210,7 @@ coverage:
     checks:
       - job: core/foundation
         tests:
+          - canaverald::storage_compose::substitution::writer::service_writer_changes_only_after_committed_stop_and_detach
           - canaverald::storage_host::service::tests::lost_attach_and_detach_reports_replay_without_repeating_mount_effects
           - canaverald::storage_host::service::tests::restart_after_lost_attach_report_cannot_remount_or_release_the_writer
           - canaverald::storage_host::service::tests::a_volume_mount_error_keeps_the_writer_until_committed_stop
