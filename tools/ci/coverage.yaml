@@ -7781,6 +7781,7 @@ coverage:
           - live::a_failed_read_says_why_and_try_again_reads_again
           - live::a_refresh_failure_clears_old_data_and_automatically_recovers
           - live::a_session_check_clears_old_data_and_reconnects
+          - live::a_saved_session_recovers_when_the_installation_is_down_at_startup
           - live::an_expired_answer_ends_the_session
           - live::a_profile_switch_drops_the_old_result
           - live::a_newer_read_replaces_an_older_one
@@ -7874,6 +7875,7 @@ coverage:
           - control::the_control_set_shows_voters_and_members_awaiting_confirmation
           - control::a_prepare_is_sent_against_the_committed_control_set
           - control::each_step_of_a_waiting_change_sends_its_own_body
+          - control::an_open_confirmation_keeps_the_operation_it_showed
           - control::a_refused_step_is_worded
   - capabilities:
       - feature:console-join-tokens

@@ -126,6 +126,17 @@ async fn a_new_name_is_sent_on_the_version_read_and_shown_everywhere(cx: &mut Te
 async fn a_change_on_an_old_version_says_so_and_reads_again(cx: &mut TestAppContext) {
     let (fixture, window, shell) = on_account(cx).await;
     let dialog = rename_to(cx, window, &shell, "Ada Lovelace");
+    fixture.api.reply(
+        "listOrganisations",
+        FakeResponse::new(200, common::organisations()),
+    );
+    fixture
+        .api
+        .reply("getMe", FakeResponse::new(200, renamed("Ada Byron", 5)));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(15));
+    settle(cx);
+    assert!(spoken(cx, window).contains("Signed in as Ada Byron"));
     fixture
         .api
         .reply("editMe", FakeResponse::problem(412, "version_conflict"));
@@ -134,18 +145,21 @@ async fn a_change_on_an_old_version_says_so_and_reads_again(cx: &mut TestAppCont
         .reply("getMe", FakeResponse::new(200, renamed("Ada Byron", 5)));
     click(cx, window, "submit");
 
-    assert_eq!(
-        stage(cx, &dialog),
-        Stage::Editing(Some(errors::CHANGED_MEANWHILE))
-    );
+    assert_eq!(stage(cx, &dialog), Stage::Stale);
+    assert_eq!(edits(&fixture)[0].expected_version, Some(4));
     assert!(dialog_open(cx, window));
     let tree = spoken(cx, window);
     assert!(
-        tree.contains(errors::CHANGED_MEANWHILE.what.as_ref()),
+        tree.contains(errors::REOPEN_CHANGED.then.as_ref()),
         "{tree}"
     );
-    // The account was read again, and the next try uses its new version.
+    // Reopen from the refreshed account before submitting another change.
     assert!(tree.contains("Signed in as Ada Byron"), "{tree}");
+    press(cx, window, &["escape"]);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    assert!(!dialog_open(cx, window));
+    rename_to(cx, window, &shell, "Ada Lovelace");
     fixture.api.reply(
         "editMe",
         FakeResponse::new(200, renamed("Ada Lovelace", 6)["account"].clone()),
@@ -286,10 +300,7 @@ async fn a_settled_change_is_forgotten(cx: &mut TestAppContext) {
     let dialog = rename_to(cx, window, &shell, "Ada Lovelace");
     fixture
         .api
-        .reply("editMe", FakeResponse::problem(412, "version_conflict"));
-    fixture
-        .api
-        .reply("getMe", FakeResponse::new(200, renamed("Ada Byron", 5)));
+        .reply("editMe", FakeResponse::problem(403, "forbidden"));
     click(cx, window, "submit");
     let refused = cx.update(|cx| dialog.read(cx).mutation()).expect("sent");
     let kept = |cx: &mut TestAppContext, id| {

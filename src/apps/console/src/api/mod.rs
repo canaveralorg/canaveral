@@ -542,23 +542,13 @@ impl Session {
                     }
                 }
             });
-            let Ok(Some((client, credentials))) = loaded else {
-                return;
-            };
-            let call = client.get_me();
-            let answer = cx
-                .update(|cx| bridge::run(cx, async move { call.await?.value() }))
-                .await;
-            let _ = this.update(cx, |this, cx| match answer {
-                Ok(me) => {
+            if let Ok(Some((client, credentials))) = loaded {
+                let _ = this.update(cx, |this, cx| {
                     this.client = Some(client);
-                    this.epoch += 1;
                     this.credentials = Some(credentials);
-                    this.set(model::Session::SignedIn(me.value), cx);
-                    this.schedule_me(live::REFRESH_INTERVAL, cx);
-                }
-                Err(error) => this.failed(&error, cx),
-            });
+                    this.read_me(cx);
+                });
+            }
         }));
     }
 
@@ -573,6 +563,15 @@ impl Session {
     /// The active session generation, available while the account is confirmed.
     pub fn epoch(&self) -> Option<u64> {
         self.state.me().map(|_| self.epoch)
+    }
+
+    /// Retry the retained session, or reread saved credentials if it ended.
+    pub fn retry_connection(&mut self, cx: &mut Context<Self>) {
+        if self.client.is_some() {
+            self.refresh_me(cx);
+        } else {
+            self.connect(cx);
+        }
     }
 
     /// Asks the API again who is signed in, including after a local change

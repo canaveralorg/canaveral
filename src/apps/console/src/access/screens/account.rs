@@ -54,13 +54,10 @@ impl AccountScreen {
 
     /// Opens the dialog that changes the account's name.
     pub fn change_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self
-            .session
-            .read(cx)
-            .state()
-            .me()
-            .map(|me| me.account.display_name.clone())
-            .unwrap_or_default();
+        let Some(me) = self.session.read(cx).state().me() else {
+            return;
+        };
+        let version = me.account.version;
         let change = Change {
             title: text::account::CHANGE_NAME_TITLE,
             intro: text::account::CHANGE_NAME_INTRO,
@@ -68,14 +65,15 @@ impl AccountScreen {
                 id: "display-name",
                 label: text::NAME,
                 secret: false,
-                value: name,
+                value: me.account.display_name.clone(),
             }],
             submit: text::account::SAVE,
-            send: Box::new(|values, cx| api::edit_me(&values[0], cx)),
+            send: Box::new(move |values, cx| api::edit_me(version, &values[0], cx)),
             describe: change_dialog::describe,
             clear_on_refusal: false,
         };
-        self.open(change, window, cx);
+        self.dialog =
+            Some(change_dialog::open_versioned(change, Default::default(), window, cx).downgrade());
     }
 
     /// Opens the dialog that accepts an invitation with a setup credential.
@@ -112,7 +110,7 @@ impl Render for AccountScreen {
             return kit::signed_out(
                 text::account_unavailable(state),
                 state.can_retry(),
-                move |_, _, cx| retry.update(cx, |session, cx| session.connect(cx)),
+                move |_, _, cx| retry.update(cx, |session, cx| session.retry_connection(cx)),
                 cx,
             )
             .into_any_element();

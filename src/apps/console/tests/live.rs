@@ -163,10 +163,34 @@ async fn a_session_check_clears_old_data_and_reconnects(cx: &mut TestAppContext)
     assert_eq!(organisations_state(cx), LiveState::SignedOut);
     assert!(!spoken(cx, window).contains("Ada Example"));
 
+    visit(cx, window, &shell, Route::Connection);
+    fixture.api.disconnect("getMe");
+    common::click(cx, window, "try-again");
+    assert!(matches!(state(cx), model::Session::ConnectionLost(_)));
+    let failed = operations(&fixture);
+    fixture.answer_me();
+    advance(cx, 29);
+    assert_eq!(operations(&fixture), failed);
+    advance(cx, 1);
+    visit(cx, window, &shell, Route::Account);
+    assert!(matches!(state(cx), model::Session::SignedIn(_)));
+    assert!(spoken(cx, window).contains("Ada Example"));
+}
+
+#[gpui_kit::test]
+async fn a_saved_session_recovers_when_the_installation_is_down_at_startup(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::signed_in();
+    fixture.api.disconnect("getMe");
+    let (_window, _) = open(cx, fixture.connection()).await;
+    settle(cx);
+    assert!(matches!(state(cx), model::Session::ConnectionLost(_)));
+
     fixture.answer_me();
     advance(cx, 15);
     assert!(matches!(state(cx), model::Session::SignedIn(_)));
-    assert!(spoken(cx, window).contains("Ada Example"));
+    assert_eq!(operations(&fixture), ["getMe", "getMe"]);
 }
 
 #[gpui_kit::test]

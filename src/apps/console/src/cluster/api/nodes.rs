@@ -9,7 +9,7 @@ use canaveral_sdk::{
         ControlSetReport, Id, JoinMaterial, JoinToken, Node, NodeDefaults, NodeIdentityPatch,
         NodeUsage,
     },
-    Body, CredentialKind, JoinStringError, RemoveNodeOptions, Secret, Uuid,
+    Body, CredentialKind, ErrorCode, JoinStringError, RemoveNodeOptions, Secret, Uuid,
 };
 use gpui_kit::{App, Entity};
 use serde_json::{json, Value};
@@ -33,13 +33,13 @@ fn again<T: Send + 'static>(live: &Entity<Live<T>>) -> Reload {
 }
 
 /// Sends `call`, then reads every entity in `reload` again where
-/// [`reads_again`] says so, with `on_conflict` for a version conflict, and the
+/// [`reads_again`] says so, including the supplied conflict code, and the
 /// shared nodes too where `nodes`.
 fn send<R: 'static>(
     call: canaveral_sdk::Call<R>,
     reload: Vec<Reload>,
     nodes: bool,
-    on_conflict: bool,
+    conflict: Option<ErrorCode>,
     cx: &mut App,
 ) -> MutationId {
     Mutations::global(cx).update(cx, |mutations, cx| {
@@ -49,7 +49,9 @@ fn send<R: 'static>(
                 if let MutationState::Failed(error) = state {
                     report(error, cx);
                 }
-                if reads_again(state, on_conflict) {
+                if reads_again(state, conflict.is_some())
+                    || matches!(state, MutationState::Failed(error) if conflict.as_ref().is_some_and(|code| error.code() == Some(code)))
+                {
                     for reload in &reload {
                         reload(cx);
                     }
@@ -63,15 +65,6 @@ fn send<R: 'static>(
     })
 }
 
-/// The node that `live` read.
-fn loaded_node(live: &Entity<Live<Node>>, cx: &App) -> Result<Node, Wording> {
-    live.read(cx)
-        .state()
-        .loaded()
-        .cloned()
-        .ok_or(errors::NOT_LOADED)
-}
-
 /// Edits a node's name, roles or budgets: `editNode`, on the version that
 /// `live` read, with only what changed. Then the node, its `usage`, which
 /// reports the budgets, and the list are read again, also after a version
@@ -79,36 +72,49 @@ fn loaded_node(live: &Entity<Live<Node>>, cx: &App) -> Result<Node, Wording> {
 pub fn edit_node(
     live: &Entity<Live<Node>>,
     usage: &Entity<Live<NodeUsage>>,
+    node: &Node,
     name: &str,
     roles: &str,
     budgets: &BudgetForm<'_>,
     cx: &mut App,
 ) -> Result<MutationId, Wording> {
-    let node = loaded_node(live, cx)?;
-    let patch = forms::node_edit(&node, name, roles, budgets)?;
+    let patch = forms::node_edit(node, name, roles, budgets)?;
     let call = client(cx)?.edit_node(node.id, node.version, patch);
-    Ok(send(call, vec![again(live), again(usage)], true, true, cx))
+    Ok(send(
+        call,
+        vec![again(live), again(usage)],
+        true,
+        Some(ErrorCode::VersionConflict),
+        cx,
+    ))
 }
 
 /// Replaces a node's public mesh key and endpoints: `rotateNodeIdentity`, on
 /// the version that `live` read.
 pub fn rotate_identity(
     live: &Entity<Live<Node>>,
+    id: Id,
+    version: u64,
     mesh_public_key: &str,
     endpoints: &str,
     cx: &mut App,
 ) -> Result<MutationId, Wording> {
-    let node = loaded_node(live, cx)?;
     let (mesh_public_key, endpoints) = forms::identity(mesh_public_key, endpoints)?;
     let call = client(cx)?.rotate_node_identity(
-        node.id,
-        node.version,
+        id,
+        version,
         NodeIdentityPatch {
             endpoints,
             mesh_public_key,
         },
     );
-    Ok(send(call, vec![again(live)], false, true, cx))
+    Ok(send(
+        call,
+        vec![again(live)],
+        false,
+        Some(ErrorCode::VersionConflict),
+        cx,
+    ))
 }
 
 /// Removes a node: `removeNode`, on the version that `live` read, with
@@ -116,35 +122,39 @@ pub fn rotate_identity(
 /// again.
 pub fn remove_node(
     live: &Entity<Live<Node>>,
+    id: Id,
+    version: u64,
     force: bool,
     cx: &mut App,
 ) -> Result<MutationId, Wording> {
-    let node = loaded_node(live, cx)?;
-    let call = client(cx)?.remove_node(
-        node.id,
-        node.version,
-        RemoveNodeOptions { force: Some(force) },
-    );
-    Ok(send(call, vec![again(live)], true, true, cx))
+    let call = client(cx)?.remove_node(id, version, RemoveNodeOptions { force: Some(force) });
+    Ok(send(
+        call,
+        vec![again(live)],
+        true,
+        Some(ErrorCode::VersionConflict),
+        cx,
+    ))
 }
 
 /// Sets the defaults for joining nodes: `setNodeDefaults`, on the version that
 /// `live` read.
 pub fn set_node_defaults(
     live: &Entity<Live<NodeDefaults>>,
+    current: &NodeDefaults,
     roles: &str,
     budgets: &BudgetForm<'_>,
     cx: &mut App,
 ) -> Result<MutationId, Wording> {
-    let current = live
-        .read(cx)
-        .state()
-        .loaded()
-        .cloned()
-        .ok_or(errors::NOT_LOADED)?;
-    let patch = forms::defaults_patch(&current, roles, budgets)?;
+    let patch = forms::defaults_patch(current, roles, budgets)?;
     let call = client(cx)?.set_node_defaults(current.version, patch);
-    Ok(send(call, vec![again(live)], false, true, cx))
+    Ok(send(
+        call,
+        vec![again(live)],
+        false,
+        Some(ErrorCode::VersionConflict),
+        cx,
+    ))
 }
 
 /// Makes a join token as `canaveral node token create` does: a new join
@@ -188,7 +198,7 @@ pub fn create_join_token(
     }
     let call = client(cx)?.create_join_token(Uuid::new_v4(), Body::raw(body));
     Ok((
-        send(call, vec![again(tokens)], false, false, cx),
+        send(call, vec![again(tokens)], false, None, cx),
         join_string,
     ))
 }
@@ -202,7 +212,13 @@ pub fn revoke_join_token(
     cx: &mut App,
 ) -> Result<MutationId, Wording> {
     let call = client(cx)?.revoke_join_token(id, version);
-    Ok(send(call, vec![again(tokens)], false, true, cx))
+    Ok(send(
+        call,
+        vec![again(tokens)],
+        false,
+        Some(ErrorCode::VersionConflict),
+        cx,
+    ))
 }
 
 /// A step of a control membership change.
@@ -225,15 +241,10 @@ pub enum Membership {
 /// nodes are read again, also after a refusal of a stale position.
 pub fn manage_control(
     live: &Entity<Live<ControlSetReport>>,
+    report: &ControlSetReport,
     step: Membership,
     cx: &mut App,
 ) -> Result<MutationId, Wording> {
-    let report = live
-        .read(cx)
-        .state()
-        .loaded()
-        .cloned()
-        .ok_or(errors::NOT_LOADED)?;
     let current = &report.current;
     let (body, operation) = match step {
         Membership::Prepare(change) => {
@@ -269,5 +280,11 @@ pub fn manage_control(
     if let Some(operation) = operation {
         call = call.operation_id(operation);
     }
-    Ok(send(call, vec![again(live)], true, true, cx))
+    Ok(send(
+        call,
+        vec![again(live)],
+        true,
+        Some(ErrorCode::OperationConflict),
+        cx,
+    ))
 }
