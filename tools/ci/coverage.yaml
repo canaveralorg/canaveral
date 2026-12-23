@@ -15174,6 +15174,7 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::control::endpoints_control::tests::aliases_are_carried_only_by_the_separate_opt_in_exchange
           - canaverald-bin::node_enrolment::control::endpoints_control::tests::a_full_alias_reply_fits_the_existing_project_frame_limit
+          - canaverald-bin::node_enrolment::control::renewal_tests::project_endpoint_tests::authenticated_project_endpoint_aliases_match_ready_sqlite_rows
           - canaverald-bin::node_enrolment::control::renewal_tests::project_endpoint_reads_run_as_the_authenticated_host
       - job: core/foundation-store
         tests:
