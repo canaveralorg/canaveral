@@ -13,13 +13,18 @@ testing = []
 testing-http = ["testing", "tokio/net"]
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+futures-util = { version = "0.3", default-features = false }
+hex = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
 rustix = { version = "1.1", features = ["fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["io"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+http = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
