@@ -1188,6 +1188,14 @@ mod native {
             );
             std::thread::park_timeout(Duration::from_millis(5));
         }
+        // An empty workload can still have cgroup files being removed. The
+        // parked watchdog has finished that step and still owns its own group.
+        // Keep this wait outside the stop bound checked above.
+        await_condition("watchdog did not park after guest containment", || {
+            dir.join("fixture-watchdog-exit-parked")
+                .exists()
+                .then_some(())
+        });
         let physical = await_condition("driver did not recover containment after deadline", || {
             let state = scoped.observe(&run.instance).ok()?.state;
             matches!(state, VmState::Stopped | VmState::ExitedUnverified).then_some(state)
@@ -1197,11 +1205,6 @@ mod native {
             scoped.acknowledge_exit(&run).unwrap();
         }
         assert!(scoped.resume(&run).is_err());
-        await_condition("watchdog did not park after guest containment", || {
-            dir.join("fixture-watchdog-exit-parked")
-                .exists()
-                .then_some(())
-        });
         assert_eq!(
             scoped.destroy(&run.instance),
             Err(DriverError::OutcomeUnknown(
