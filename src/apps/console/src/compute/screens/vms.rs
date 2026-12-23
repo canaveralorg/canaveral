@@ -4,10 +4,10 @@
 //! creates one from a form or from JSON. It says what the API does not offer
 //! yet, where a person would look for it.
 
-use canaveral_sdk::types::{Id, VmResource};
+use canaveral_sdk::types::{Id, PermanentVmConfigArchitecture, VmResource};
 use gpui_kit::{
-    div, AnyElement, AppContext as _, Context, ElementId, Entity, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, WeakEntity, Window,
+    div, AnyElement, App, AppContext as _, Context, ElementId, Entity, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window,
 };
 
 use crate::{
@@ -237,8 +237,57 @@ pub(super) fn vm_choices(architecture: Option<usize>, platform: Option<usize>) -
                 selected: platform,
             },
         ],
+        choice_help: Some(windows_media_help),
         ..Form::default()
     }
+}
+
+fn windows_media_help(choices: &[ChoiceSpec], cx: &App) -> Option<AnyElement> {
+    let [architecture, platform] = choices else {
+        return None;
+    };
+    if platform
+        .selected
+        .and_then(|index| specs::PLATFORMS.get(index))
+        != Some(&specs::Platform::Windows)
+    {
+        return None;
+    }
+
+    if architecture
+        .selected
+        .and_then(|index| specs::ARCHITECTURES.get(index))
+        != Some(&PermanentVmConfigArchitecture::X8664)
+    {
+        return Some(
+            kit::paragraphs(
+                "windows-architecture-required",
+                vec![words::WINDOWS_ARCHITECTURE_REQUIRED.into()],
+                cx,
+            )
+            .into_any_element(),
+        );
+    }
+
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(kit::paragraphs(
+                "windows-media-help",
+                vec![words::WINDOWS_MEDIA.into()],
+                cx,
+            ))
+            .child(kit::button(
+                "open-windows-iso",
+                words::OPEN_WINDOWS_ISO,
+                |_, _, cx| {
+                    cx.open_url("https://www.microsoft.com/en-us/software-download/windows11");
+                },
+            ))
+            .into_any_element(),
+    )
 }
 
 /// What the form of a virtual machine holds, to check.
