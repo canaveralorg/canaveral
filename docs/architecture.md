@@ -550,7 +550,10 @@ passes its checks, including the forced recovery and the return of a node,
 and the following are shown with a stateless VM, on both Macs and Linux, with
 timestamps from both sides. Items 1, 2 and 4 to 10 may be shown with Linux
 hosts in virtual machines on one Mac (D106). Item 3 on a Mac, item 11, and
-every item with a Mac host running Apple virtualisation need real machines:
+every item with a Mac host running Apple virtualisation need real machines.
+Until the whole list has passed, stateful failover runs only in the lab with
+disposable data. That is enough to finish a project, but no installation may
+turn it on for real data:
 
 1. Three control nodes, one host powered off: the replacement runs within the
    stated time.
@@ -1164,7 +1167,8 @@ separately from the daemon.
 
 ### Update tracks
 
-Canaveral OS nodes follow one of three tracks (D138):
+Canaveral OS nodes follow one of three tracks (D138). The three tracks are the
+owner's decision; the rules in the table are the lead's defaults:
 
 | Track | A new build appears | A node installs it, unless configured otherwise |
 | --- | --- | --- |
@@ -1178,7 +1182,7 @@ that was tested is the build that is installed.
 **Nodes pull; nothing pushes to them.** The repository is public, so no
 workflow, pull request or outside service gets a way in to a node. A node looks
 for builds itself and accepts only one that is signed and belongs to its track.
-Builds are public downloads and hold no keys, host names or other private data.
+Builds are public downloads and hold no private keys, host names or other private data.
 
 What a node trusts (lead's default):
 
@@ -1276,7 +1280,8 @@ A project is complete when it works on one real machine of each kind it needs.
 What needs several nodes, such as stateful failover, is proven in the lab with
 virtual nodes. Checks across several physical machines follow separately and do
 not hold a project open, and until they have run, such a feature is not called
-supported on real hardware (D18).
+supported on real hardware (D18). Stateful failover also stays off outside the
+lab until everything [phase 1 must prove](#what-phase-1-must-prove) has passed.
 
 Phase 1 keeps its own finish line: it is complete only when every item passes.
 The items D106 leaves to real machines (item 3 on a Mac, item 11 and every item
@@ -1287,7 +1292,7 @@ Older documents and decisions name the replaced phases. They map as follows:
 
 | Phase | Now |
 | --- | --- |
-| 2. Ephemeral | Agent sandboxes, device simulators, and the desktops in virtual machines |
+| 2. Ephemeral | Agent sandboxes (with browser sessions), device simulators, and the desktops in virtual machines |
 | 3. Permanent | Containers and services, virtual machines |
 | 4. Storage | Local volumes in containers and services; failover of VMs in virtual machines; images in the project that uses them (VM images, container images, device versions, models); everything else in managed databases |
 | 5. Models | AI models |
@@ -1583,6 +1588,6 @@ the offered options.
 | D135 | Database kinds (23 December 2026, owner decision) | PostgreSQL, SQLite, Valkey, and MySQL or MariaDB. That MariaDB comes first is the lead's default. |
 | D136 | Device types (23 December 2026, owner decision) | iPhone, iPad, Apple Watch, Apple TV and Vision Pro simulators, and Android phone, tablet, Wear OS and Android TV emulators. |
 | D137 | Pausing sandboxes (23 December 2026, owner decision) | A sandbox can be paused and resumed from the first version, so it is not always destroyed when its holder stops working. The [design](#lifecycle), including that files return and running programs may not, is the lead's. |
-| D138 | Update tracks (23 December 2026, owner decision) | Canaveral OS has a dev, a nightly and a stable track, because development moves too fast for nightly builds alone. "this project is public so nothing should be directly pushed to the nodes": nodes fetch signed builds of merged code themselves. When each track installs is the lead's default. See [update tracks](#update-tracks). |
+| D138 | Update tracks (23 December 2026, owner decision) | Canaveral OS has a dev, a nightly and a stable track, because development moves too fast for nightly builds alone. "this project is public so nothing should be directly pushed to the nodes": nodes fetch signed builds of merged code themselves. What starts a build, when a build moves to the next track, that it is not rebuilt, and when each track installs are the lead's defaults. See [update tracks](#update-tracks). |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.
