@@ -7540,6 +7540,8 @@ coverage:
           - ios::a_lease_needs_a_mac_and_the_operators_opt_in
           - ios::unavailable_selection_lists_usable_pairs_before_provisioning
           - ios::memory_admission_waits_before_provisioning_but_never_blocks_cleanup
+          - ios::workers_take_a_new_memory_sample_only_after_the_previous_boot_is_ready
+          - ios::an_uncertain_boot_holds_off_new_starts_until_stop_is_proven
           - ios::a_foreign_simulator_in_the_set_is_never_deleted
   - capabilities:
       - feature:swift-package-build
