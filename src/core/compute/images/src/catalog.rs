@@ -102,6 +102,9 @@ impl UbuntuImage {
         cancellation: &Cancellation,
     ) -> Result<ImageId, Error> {
         let client = Client::builder()
+            .use_rustls_tls()
+            .tls_built_in_root_certs(false)
+            .tls_built_in_native_certs(true)
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
