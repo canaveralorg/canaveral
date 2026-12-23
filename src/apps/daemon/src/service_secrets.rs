@@ -234,6 +234,13 @@ mod tests {
     };
     const VALUE: &[u8] = b"synthetic service secret\x00\xff";
 
+    fn private_scratch() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
+    }
+
     fn write_key(dir: &Path, byte: u8) {
         let contents = [KEY_FILE_PREFIX, &[byte; KEY_LEN]].concat();
         private_file::write_durable(&dir.join(KEY_FILE), &contents, true).unwrap();
@@ -268,7 +275,7 @@ mod tests {
 
     #[test]
     fn materialized_secret_is_anonymous_read_only_and_redacted() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_scratch();
         write_key(dir.path(), 5);
         let key = WrappingKey::load(dir.path()).unwrap();
         let sealed = key.seal(CONTEXT, VALUE).unwrap();
@@ -299,7 +306,7 @@ mod tests {
 
     #[test]
     fn file_materialization_refuses_a_mismatched_project_or_nonprivate_directory() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_scratch();
         write_key(dir.path(), 5);
         let key = WrappingKey::load(dir.path()).unwrap();
         let sealed = key.seal(CONTEXT, VALUE).unwrap();
