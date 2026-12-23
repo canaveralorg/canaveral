@@ -26,8 +26,8 @@ pub(in crate::apply) struct TenantEffects {
     pub removed_project: Option<ProjectScope>,
     /// Deleted project members, in the order Identity deleted them.
     pub removed_members: Vec<Object>,
-    /// A project member whose role became Viewer.
-    pub demoted_to_viewer: Option<Object>,
+    /// A project member whose role is no longer Owner.
+    pub no_longer_owner: Option<Object>,
 }
 
 pub(in crate::apply) fn prepare(
@@ -312,8 +312,8 @@ fn plan(
                 Subject::Object(object),
                 bumped(Resource::ProjectMember(value))?,
             );
-            if *role == ProjectRole::Viewer {
-                effects.demoted_to_viewer = Some(object);
+            if *role != ProjectRole::Owner {
+                effects.no_longer_owner = Some(object);
             }
             if changed {
                 touch_project_member(reader, &mut plan, *project, membership)?;

@@ -4661,6 +4661,8 @@ mod permanent_tests;
 
 #[path = "database_tests.rs"]
 mod database_tests;
+#[path = "project_role_tests.rs"]
+mod project_role_tests;
 #[path = "storage_tests.rs"]
 mod storage_tests;
 

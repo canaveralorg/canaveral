@@ -15676,7 +15676,7 @@ coverage:
           - canaveral_domain::apply::network::ingress::tests::fence_requires_the_exact_claim_and_its_grant_deadline
           - canaveral_domain::apply::network::ingress::tests::ingress_allocations_for_multiple_hosts_compose_in_one_transaction
           - canaveral_domain::apply::network::tests::forget_project_keeps_the_prune_order
-          - canaveral_domain::apply::network::ports::tests::may_publish_follows_the_permission_and_lets_owners_withdraw
+          - canaveral_domain::apply::network::ports::tests::may_publish_admits_owners_only_and_follows_the_permission
           - canaveral_domain::apply::network::ports::tests::ingress_host_is_live_and_eligible_by_explicit_rule
           - canaveral_domain::apply::network::ports::tests::ingress_host_at_refuses_another_incarnation
           - canaveral_domain::apply::network::ports::tests::bump_node_ledger_writes_the_node_then_the_ledger
@@ -15947,6 +15947,24 @@ coverage:
       - job: core/foundation
         tests:
           - canaveral-bin::cli::ingress_client::tests::hostname_client_uses_only_public_http_resources
+  - capabilities:
+      - feature:project-owners-build
+      - query:ServiceOutput
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain_identity::policy::tests::project_owners_build_and_members_use
+          - canaveral_domain::apply::cluster_tests::project_role_tests::a_role_builds_in_its_own_project_only
+          - canaveral_domain::apply::cluster_tests::project_role_tests::members_use_apps_and_borrow_environments_without_reading_output
+          - canaveral_domain::apply::cluster_tests::project_role_tests::a_role_change_counts_from_the_next_command_and_keeps_what_was_built
+          - canaveral_store::tests::project_roles::an_upgrade_keeps_a_members_work_and_ends_their_right_to_build
+      - job: core/foundation
+        tests:
+          - http::openapi_conformance
+          - http::tenant_matrix
+          - http::members_use_a_project_and_only_its_owners_build
+          - http::service_output_queries_share_project_scope_and_use_named_missing_state
+          - http::ingress_cases::publication_rechecks_permission_before_replay
 
 unhosted:
   - capability: local-volume-native-writer-handoff

@@ -461,7 +461,7 @@ async fn schema_upgrade_preserves_existing_raft_state() {
     assert_eq!(
         crate::database::require_supported_schema(version, 50),
         Err(OpenError::NewerSchema {
-            found: 57,
+            found: 58,
             supported: 50
         }),
     );

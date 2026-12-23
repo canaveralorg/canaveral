@@ -1209,13 +1209,13 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             )?;
             View::Resource(resource(reader, Subject::Installation)?.ok_or(ErrorCode::NotFound)?)
         }
-        QueryKind::Get(Subject::Object(object)) => {
-            check(
-                reader,
-                identity,
-                object.collection.read_action(),
-                Target::Object(object),
-            )?;
+        kind @ (QueryKind::Get(Subject::Object(object)) | QueryKind::ServiceOutput(object)) => {
+            let action = if matches!(kind, QueryKind::ServiceOutput(_)) {
+                Action::ReadServiceOutput
+            } else {
+                object.collection.read_action()
+            };
+            check(reader, identity, action, Target::Object(object))?;
             let mut value = required(reader, object)?;
             project_member_name(reader, &mut value).map_err(projection_failure)?;
             if let Resource::Permanent(permanent) = &mut value {

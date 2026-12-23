@@ -14073,8 +14073,7 @@
           {
             "action": "write_database",
             "actors": [
-              "project_owner",
-              "member"
+              "project_owner"
             ],
             "scope": "project"
           }
@@ -14178,8 +14177,7 @@
           {
             "action": "write_database",
             "actors": [
-              "project_owner",
-              "member"
+              "project_owner"
             ],
             "scope": "project"
           }
@@ -17237,7 +17235,6 @@
             "action": "write_permanent",
             "actors": [
               "project_owner",
-              "member",
               "permanent_key"
             ],
             "scope": "project"
@@ -17463,7 +17460,6 @@
             "action": "write_permanent",
             "actors": [
               "project_owner",
-              "member",
               "permanent_key"
             ],
             "scope": "project"
@@ -17572,7 +17568,6 @@
             "action": "write_permanent",
             "actors": [
               "project_owner",
-              "member",
               "permanent_key"
             ],
             "scope": "project"
@@ -17652,8 +17647,7 @@
           {
             "action": "publish_ingress",
             "actors": [
-              "project_owner",
-              "member"
+              "project_owner"
             ],
             "scope": "project"
           }
@@ -17851,8 +17845,7 @@
           {
             "action": "publish_ingress",
             "actors": [
-              "project_owner",
-              "member"
+              "project_owner"
             ],
             "scope": "project"
           }
@@ -17974,8 +17967,7 @@
           {
             "action": "publish_ingress",
             "actors": [
-              "project_owner",
-              "member"
+              "project_owner"
             ],
             "scope": "project"
           }
@@ -18113,7 +18105,7 @@
     },
     "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/publication": {
       "delete": {
-        "description": "Requires an explicit project member publication grant. A project owner can also withdraw a claim.",
+        "description": "Requires the project owner role. An owner can withdraw a claim without a publication grant.",
         "operationId": "withdrawIngress",
         "parameters": [
           {
@@ -18183,8 +18175,7 @@
           {
             "action": "publish_ingress",
             "actors": [
-              "project_owner",
-              "member"
+              "project_owner"
             ],
             "scope": "project"
           }
@@ -18292,7 +18283,7 @@
         }
       ],
       "put": {
-        "description": "Requires an explicit project member publication grant.",
+        "description": "Requires the project owner role and an explicit publication grant.",
         "operationId": "publishIngress",
         "parameters": [
           {
@@ -18379,8 +18370,7 @@
           {
             "action": "publish_ingress",
             "actors": [
-              "project_owner",
-              "member"
+              "project_owner"
             ],
             "scope": "project"
           }
@@ -18590,7 +18580,6 @@
             "action": "write_permanent",
             "actors": [
               "project_owner",
-              "member",
               "permanent_key"
             ],
             "scope": "project"
@@ -18602,7 +18591,7 @@
         "operationId": "getService",
         "parameters": [
           {
-            "description": "Request bounded host-local output and select which tail to prefer for each replica. Omit this parameter to skip the host read.",
+            "description": "Request bounded host-local output and select which tail to prefer for each replica. Omit this parameter to skip the host read. Setting it also requires read_service_output, which members and viewers do not have.",
             "in": "query",
             "name": "output",
             "schema": {
@@ -18692,6 +18681,14 @@
               "project_owner",
               "member",
               "viewer",
+              "project_key"
+            ],
+            "scope": "project"
+          },
+          {
+            "action": "read_service_output",
+            "actors": [
+              "project_owner",
               "project_key"
             ],
             "scope": "project"
@@ -18830,7 +18827,6 @@
             "action": "write_permanent",
             "actors": [
               "project_owner",
-              "member",
               "permanent_key"
             ],
             "scope": "project"
@@ -18939,7 +18935,6 @@
             "action": "write_permanent",
             "actors": [
               "project_owner",
-              "member",
               "permanent_key"
             ],
             "scope": "project"
@@ -19278,7 +19273,6 @@
             "action": "write_permanent",
             "actors": [
               "project_owner",
-              "member",
               "permanent_key"
             ],
             "scope": "project"
@@ -19504,7 +19498,6 @@
             "action": "write_permanent",
             "actors": [
               "project_owner",
-              "member",
               "permanent_key"
             ],
             "scope": "project"
@@ -19613,7 +19606,6 @@
             "action": "write_permanent",
             "actors": [
               "project_owner",
-              "member",
               "permanent_key"
             ],
             "scope": "project"
@@ -19955,7 +19947,6 @@
             "action": "write_volume",
             "actors": [
               "project_owner",
-              "member",
               "permanent_key"
             ],
             "scope": "project"
@@ -20184,7 +20175,6 @@
             "action": "write_volume",
             "actors": [
               "project_owner",
-              "member",
               "permanent_key"
             ],
             "scope": "project"
@@ -20292,7 +20282,6 @@
             "action": "write_volume",
             "actors": [
               "project_owner",
-              "member",
               "permanent_key"
             ],
             "scope": "project"

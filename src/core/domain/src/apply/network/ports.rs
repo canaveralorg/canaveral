@@ -40,14 +40,15 @@ pub(in crate::apply::network) fn publisher(
     })
 }
 
-/// The publication rule (D46): a member needs the ingress permission to
-/// publish or withdraw, except that a project owner may always withdraw.
+/// The publication rule (D46). Policy admits project owners only (CVRL-308):
+/// an owner needs the ingress permission to publish and may always withdraw.
+/// Any other role is refused, even with a permission kept from before.
 pub(in crate::apply::network) fn may_publish(
     publisher: &Publisher,
     permitted: bool,
     withdrawing: bool,
 ) -> Decision<()> {
-    if (withdrawing && publisher.role == ProjectRole::Owner) || permitted {
+    if publisher.role == ProjectRole::Owner && (withdrawing || permitted) {
         Ok(())
     } else {
         Err(ErrorCode::Forbidden.into())
@@ -290,7 +291,7 @@ mod tests {
     }
 
     #[test]
-    fn may_publish_follows_the_permission_and_lets_owners_withdraw() {
+    fn may_publish_admits_owners_only_and_follows_the_permission() {
         use ProjectRole::*;
         let cases = [
             (
@@ -308,18 +309,25 @@ mod tests {
                 Err(ErrorCode::Forbidden),
             ),
             (
-                "member with permission publishes",
-                Member,
+                "owner publishes with permission",
+                Owner,
                 true,
                 false,
                 Ok(()),
             ),
             (
-                "member with permission withdraws",
+                "member with an earlier permission publishes",
+                Member,
+                true,
+                false,
+                Err(ErrorCode::Forbidden),
+            ),
+            (
+                "member with an earlier permission withdraws",
                 Member,
                 true,
                 true,
-                Ok(()),
+                Err(ErrorCode::Forbidden),
             ),
             (
                 "member without permission publishes",

@@ -939,7 +939,7 @@ pub(in crate::apply::network) fn prepare(
         }
         Mutation::SetIngressPermission { member, allowed } => {
             let role = ports::member_role(reader, *member)?;
-            if *allowed && role == ProjectRole::Viewer {
+            if *allowed && role != ProjectRole::Owner {
                 return Err(ErrorCode::IngressInvalid.into());
             }
             plan.put(
@@ -1270,11 +1270,18 @@ mod tests {
                 Some(ErrorCode::Forbidden),
             ),
             (
-                "member publishes with permission",
-                person(12),
+                "owner publishes with permission",
+                person(11),
                 true,
                 false,
                 None,
+            ),
+            (
+                "member publishes with an earlier permission",
+                person(12),
+                true,
+                false,
+                Some(ErrorCode::Forbidden),
             ),
             (
                 "member withdraws without permission",
