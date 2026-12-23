@@ -612,11 +612,14 @@ impl<C: OrderControl> Scheduler<'_, C> {
             Err(error) => Err(error),
         };
         let update = match update {
-            Ok(Update::StoreCertificate { lifetime, .. })
-                if lifetime.expires_at <= self.control.clock().await? =>
-            {
-                Update::Fail {
-                    reason: Failure::CertificateRejected,
+            Ok(update @ Update::StoreCertificate { lifetime, .. }) => {
+                let at = self.control.clock().await?;
+                if lifetime.not_before <= at && at < lifetime.expires_at {
+                    update
+                } else {
+                    Update::Fail {
+                        reason: Failure::CertificateRejected,
+                    }
                 }
             }
             Ok(update) => update,

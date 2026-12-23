@@ -15834,6 +15834,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald::acme::worker::tests::leader_resumes_known_orders_and_reconciles_a_lost_finalise_reply
+          - canaverald::acme::worker::tests::worker_keeps_the_current_certificate_when_a_renewal_is_not_yet_valid
           - canaverald::acme::worker::tests::worker_rechecks_dns_and_reconciles_an_unknown_order_after_restart
           - canaverald::acme::worker::tests::worker_releases_a_withdrawing_claim_during_unknown_creation_hold
           - canaverald::acme::worker::tests::worker_skips_orders_for_nodes_without_port_80

@@ -5,8 +5,9 @@ use crate::{
 };
 use canaveral_domain::{
     Actor, Collection, Command, CommandV2, CredentialKind, Fingerprint, HostPlatform, HostRole,
-    HostnameCertificateState, IngressProjection, NodeActor, NodeInventory, Operation, PasswordHash,
-    PermanentKind, PermanentManager, Query, Resource, SetupGrant, SharedWebListeners,
+    HostnameCertificateLifetime, HostnameCertificateState, IngressProjection, NodeActor,
+    NodeInventory, Operation, PasswordHash, PermanentKind, PermanentManager, Query, Resource,
+    SetupGrant, SharedWebListeners,
 };
 use canaveral_store::{
     replication::{
@@ -39,6 +40,7 @@ struct AuthorityState {
     validations: usize,
     finalises: usize,
     certificate: Option<String>,
+    lifetime: HostnameCertificateLifetime,
     lose_creation_reply: bool,
     create_error: Option<AuthorityError>,
     inspect_error: Option<AuthorityError>,
@@ -54,6 +56,10 @@ impl Default for Authority {
             validations: 0,
             finalises: 0,
             certificate: None,
+            lifetime: HostnameCertificateLifetime {
+                not_before: AT - 1,
+                expires_at: AT + 300,
+            },
             lose_creation_reply: false,
             create_error: None,
             inspect_error: None,
@@ -77,8 +83,9 @@ impl OrderAuthority for Authority {
         OrderLocator::from_stored(
             Directory::Staging,
             format!(
-                "{}/order/1",
-                Directory::Staging.url().trim_end_matches("/directory")
+                "{}/order/{}",
+                Directory::Staging.url().trim_end_matches("/directory"),
+                state.creates,
             ),
         )
     }
@@ -139,9 +146,10 @@ impl OrderAuthority for Authority {
         }
         let mut csr =
             rcgen::CertificateSigningRequestParams::from_der(&request.as_der().into()).unwrap();
-        csr.params.not_before = time::OffsetDateTime::from_unix_timestamp(AT as i64 - 1).unwrap();
+        csr.params.not_before =
+            time::OffsetDateTime::from_unix_timestamp(state.lifetime.not_before as i64).unwrap();
         csr.params.not_after =
-            time::OffsetDateTime::from_unix_timestamp((AT + 300) as i64).unwrap();
+            time::OffsetDateTime::from_unix_timestamp(state.lifetime.expires_at as i64).unwrap();
         let issuer = rcgen::Issuer::new(
             rcgen::CertificateParams::default(),
             rcgen::KeyPair::generate().unwrap(),
@@ -1131,6 +1139,86 @@ async fn leader_resumes_known_orders_and_reconciles_a_lost_finalise_reply() {
     assert_eq!(failed.last_attempt_at, Some(renew_at));
     assert_eq!(failed.failure_reason, Some(Failure::ProofRecheckFailed));
     assert_eq!(authority.0.lock().unwrap().creates, 1);
+    fixture.store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn worker_keeps_the_current_certificate_when_a_renewal_is_not_yet_valid() {
+    let fixture = Fixture::start().await;
+    let authority = Authority::default();
+    let original = HostnameCertificateLifetime {
+        not_before: AT - 1,
+        expires_at: AT + 960,
+    };
+
+    async fn finish_order(
+        fixture: &Fixture,
+        authority: &Authority,
+        lifetime: HostnameCertificateLifetime,
+    ) {
+        {
+            let mut state = authority.0.lock().unwrap();
+            state.phase = Phase::Ready;
+            state.lifetime = lifetime;
+        }
+        for _ in 0..4 {
+            fixture.tick(authority).await.unwrap();
+        }
+        // The fake authority loses the finalisation reply after signing.
+        assert_eq!(
+            fixture.tick(authority).await,
+            Err(AuthorityError::Uncertain)
+        );
+        fixture.tick(authority).await.unwrap();
+        assert_eq!(fixture.order().await.1.unwrap().state, State::Finalised);
+        fixture.tick(authority).await.unwrap();
+    }
+
+    finish_order(&fixture, &authority, original).await;
+    assert_eq!(fixture.status().await.expires_at, Some(original.expires_at));
+    let renew_at = original.renew_at().unwrap();
+    fixture.advance_to(renew_at).await;
+    let replacement_expiry = renew_at + 1200;
+    finish_order(
+        &fixture,
+        &authority,
+        HostnameCertificateLifetime {
+            not_before: renew_at + 1,
+            expires_at: replacement_expiry,
+        },
+    )
+    .await;
+
+    let status = fixture.status().await;
+    assert_eq!(status.state, HostnameCertificateState::Ready);
+    assert_eq!(status.expires_at, Some(original.expires_at));
+    assert_eq!(status.failure_reason, Some(Failure::CertificateRejected));
+    let (claim, order) = fixture.order().await;
+    assert!(claim.order_attempt.is_none());
+    let failed = order.unwrap();
+    assert_eq!(failed.state, State::Failed);
+    assert!(failed.pending_key.is_none());
+    let retry_at = renew_at + canaveral_domain::HOSTNAME_ORDER_RETRY_SECONDS;
+    assert_eq!(failed.retry_at, Some(retry_at));
+    fixture.advance_to(retry_at - 1).await;
+    fixture.tick(&authority).await.unwrap();
+    assert_eq!(authority.0.lock().unwrap().creates, 2);
+
+    fixture.advance_to(retry_at).await;
+    finish_order(
+        &fixture,
+        &authority,
+        HostnameCertificateLifetime {
+            not_before: retry_at,
+            expires_at: replacement_expiry,
+        },
+    )
+    .await;
+    let status = fixture.status().await;
+    assert_eq!(status.state, HostnameCertificateState::Ready);
+    assert_eq!(status.expires_at, Some(replacement_expiry));
+    assert_eq!(status.failure_reason, None);
+    assert_eq!(authority.0.lock().unwrap().creates, 3);
     fixture.store.shutdown().await.unwrap();
 }
 
