@@ -16011,6 +16011,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald::compute::microvm::tests::validates_project_image_resources_and_kvm_before_provisioning
+          - canaverald::compute::microvm::tests::retry_refuses_saved_network_attachments_and_allows_cleanup
           - canaverald::compute::microvm::tests::restart_adopts_one_run_and_watchdog_enforces_the_committed_deadline
           - canaverald::compute::microvm::tests::renewal_changes_the_watchdog_deadline_and_a_stale_lease_cannot_release_it
           - canaverald::compute::microvm::tests::restart_recovers_paused_start_and_lost_resume_reply_without_repeating_either
