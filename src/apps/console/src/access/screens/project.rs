@@ -229,7 +229,7 @@ impl ProjectScreen {
         };
         let change = Change::new(
             words::GRANT,
-            words::GRANT_INTRO,
+            words::ROLE_INTRO,
             Vec::new(),
             words::GRANT,
             Box::new(move |values, cx| {
@@ -253,26 +253,31 @@ impl ProjectScreen {
     ) {
         let (organisation, id, reload) = (self.organisation, self.id, self.reload_access());
         let (member_id, version) = (member.id, member.version);
-        let current = words::ROLES.iter().position(|role| *role == member.role);
-        let change = Change::new(
-            words::CHANGE_ROLE,
-            words::CHANGE_ROLE_INTRO,
-            Vec::new(),
-            words::SAVE,
-            Box::new(move |values, cx| {
-                let role = chosen_role(values, 0)?;
-                let reload = reload.clone();
-                api::change_access_role(
-                    organisation,
-                    id,
-                    member_id,
-                    version,
-                    role,
-                    move |cx| reload(cx),
-                    cx,
-                )
-            }),
-        );
+        let current = words::ASSIGNABLE_ROLES
+            .iter()
+            .position(|role| *role == member.role);
+        let change = Change {
+            describe: errors::describe_project_access_change,
+            ..Change::new(
+                words::CHANGE_ROLE,
+                words::ROLE_INTRO,
+                Vec::new(),
+                words::SAVE,
+                Box::new(move |values, cx| {
+                    let role = chosen_role(values, 0)?;
+                    let reload = reload.clone();
+                    api::change_access_role(
+                        organisation,
+                        id,
+                        member_id,
+                        version,
+                        role,
+                        move |cx| reload(cx),
+                        cx,
+                    )
+                }),
+            )
+        };
         let form = Form {
             choices: vec![role_choice(current)],
             ..Form::default()
@@ -284,23 +289,26 @@ impl ProjectScreen {
     pub fn remove(&mut self, member: &ProjectMember, window: &mut Window, cx: &mut Context<Self>) {
         let (organisation, id, reload) = (self.organisation, self.id, self.reload_access());
         let (member_id, version) = (member.id, member.version);
-        let change = Change::new(
-            words::REMOVE_TITLE,
-            words::REMOVE_INTRO,
-            Vec::new(),
-            words::REMOVE_SUBMIT,
-            Box::new(move |_, cx| {
-                let reload = reload.clone();
-                api::remove_access(
-                    organisation,
-                    id,
-                    member_id,
-                    version,
-                    move |cx| reload(cx),
-                    cx,
-                )
-            }),
-        );
+        let change = Change {
+            describe: errors::describe_project_access_change,
+            ..Change::new(
+                words::REMOVE_TITLE,
+                words::REMOVE_INTRO,
+                Vec::new(),
+                words::REMOVE_SUBMIT,
+                Box::new(move |_, cx| {
+                    let reload = reload.clone();
+                    api::remove_access(
+                        organisation,
+                        id,
+                        member_id,
+                        version,
+                        move |cx| reload(cx),
+                        cx,
+                    )
+                }),
+            )
+        };
         self.open(change, Form::default(), None, window, cx);
     }
 
@@ -641,7 +649,7 @@ fn role_choice(current: Option<usize>) -> ChoiceSpec {
     ChoiceSpec {
         id: "project-role",
         name: words::ROLE,
-        options: words::ROLES
+        options: words::ASSIGNABLE_ROLES
             .iter()
             .map(|role| {
                 (
@@ -656,7 +664,7 @@ fn role_choice(current: Option<usize>) -> ChoiceSpec {
 
 fn chosen_role(values: &Values, choice: usize) -> Result<ProjectRole, Wording> {
     values.choices[choice]
-        .and_then(|index| words::ROLES.get(index).cloned())
+        .and_then(|index| words::ASSIGNABLE_ROLES.get(index).cloned())
         .ok_or(errors::CHOICE_MISSING)
 }
 

@@ -260,6 +260,12 @@ pub const LAST_OWNER: Wording = w(
     "Make another member an owner first.",
 );
 
+/// A change that would leave a project without an admin.
+pub const LAST_PROJECT_ADMIN: Wording = w(
+    "This is the project's last admin.",
+    "Make someone else an admin first.",
+);
+
 /// A list of IDs that are not all UUIDs.
 pub const IDS_INVALID: Wording = w(
     "Every ID in the list must be a UUID.",
@@ -362,6 +368,14 @@ pub const SECONDS_INVALID: Wording = w(
 pub fn describe_member_change(error: &Error) -> Wording {
     match error.code() {
         Some(ErrorCode::LastOwner) => LAST_OWNER,
+        _ => describe_change(error),
+    }
+}
+
+/// The text for a failed change to someone's project access.
+pub fn describe_project_access_change(error: &Error) -> Wording {
+    match error.code() {
+        Some(ErrorCode::LastOwner) => LAST_PROJECT_ADMIN,
         _ => describe_change(error),
     }
 }

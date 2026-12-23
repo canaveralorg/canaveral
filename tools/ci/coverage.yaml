@@ -7956,6 +7956,8 @@ coverage:
         tests:
           - projects::access_is_granted_to_a_candidate
           - projects::a_role_is_changed_and_access_removed
+          - projects::existing_viewer_and_unknown_roles_require_an_explicit_choice
+          - projects::last_admin_refusals_name_the_project_role
           - canaveral_console::model::text::projects::tests::roles_and_actions_read_well
   - capabilities:
       - feature:console-project-keys
