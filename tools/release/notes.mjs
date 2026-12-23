@@ -1,7 +1,7 @@
 /** Release notes from squash-merged commits, the support statement, and the compatibility gate. */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { cellTerms, evidencePath, sectionTable, trialTerm } from '../ci/check-evidence.mjs';
+import { cellTerms, evidencePath, recordLinks, sectionTable, trialTerm } from '../ci/check-evidence.mjs';
 import { REPOSITORY, SIGNATURE, SIGNING_ISSUER, SUMS, TARGETS, signingIdentity } from './assets.mjs';
 import { checkRelease } from './package.mjs';
 import { compareVersions, parseVersion } from './version.mjs';
@@ -94,7 +94,7 @@ export function renderSupport({ version, candidate, support, evidence = readFile
     let state = 'supported';
     if (support.trial_once.includes(target)) {
       const cell = installer?.[matrix.header.indexOf(target)] ?? '';
-      const recordedTrial = cellTerms(cell).terms.some(({ term }) => term === trialTerm);
+      const recordedTrial = cellTerms(cell).terms.some(({ term, detail }) => term === trialTerm && recordLinks(detail).files.length > 0);
       const smokeFailed = candidate?.trials?.[target]?.ok === false;
       state = recordedTrial && !smokeFailed ? 'supported (one trial run)' : 'builds, not trialled';
     }

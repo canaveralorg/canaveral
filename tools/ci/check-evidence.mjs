@@ -22,8 +22,21 @@ export const trialTerm = 'trial record';
 // A record outside the tree is a file in this repository's history, pinned to a
 // full commit, or a Linear document. No check here can read Linear, so a Linear
 // document alone never meets a mandatory proof.
-const pinnedUrl = /https:\/\/github\.com\/seventwo-studio\/canaveral\/blob\/([\da-f]{40})\/([^)\s#]+)(?:#([^)\s]*))?/;
+const pinnedUrl = /^https:\/\/github\.com\/seventwo-studio\/canaveral\/blob\/([\da-f]{40})\/([^)\s#]+)(?:#([^)\s]+))?$/;
 const linearUrl = /^https:\/\/linear\.app\/seventwo\/document\/[\w-]+$/;
+
+// The link destinations of a text, each matched whole.
+const destinations = text => [...text.matchAll(/\]\(([^)\s]+)\)/g)].map(match => match[1]);
+
+// The records a trial record's detail links: `files` are tracked or pinned and
+// this check can find them, `linear` are documents it cannot read.
+export function recordLinks(detail) {
+  const links = destinations(detail);
+  return {
+    files: links.filter(link => pinnedUrl.test(link) || !/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(link)),
+    linear: links.filter(link => linearUrl.test(link)),
+  };
+}
 
 // What is wrong with a file pinned at `commit`, or null: the commit must be in
 // the history of HEAD, hold the file and, with an anchor, that heading.
@@ -172,7 +185,7 @@ export function checkEvidence(markdown, map, { exists = () => true, pinned = () 
     if (!table) issues.push(`${evidencePath} has no ${name} table`);
   }
   if (issues.length) return issues;
-  for (const [url, commit, path, anchor] of markdown.matchAll(new RegExp(pinnedUrl, 'g'))) {
+  for (const [url, commit, path, anchor] of destinations(markdown).map(link => pinnedUrl.exec(link)).filter(Boolean)) {
     const problem = pinned({ commit, path, anchor });
     if (problem) issues.push(`${url} ${problem}`);
   }
@@ -242,15 +255,14 @@ export function checkEvidence(markdown, map, { exists = () => true, pinned = () 
         if (!terms.has(term)) issues.push(`Matrix cell ${where} uses \`${term}\`, which is not in the vocabulary`);
         if (term !== trialTerm) continue;
         // (c) a trial record links its record and gives its revision.
-        const links = [...detail.matchAll(/\]\(([^)\s#]+)(?:#[^)\s]*)?\)/g)].map(match => match[1])
-          .filter(link => pinnedUrl.test(link) || linearUrl.test(link) || !/^[a-z]+:/i.test(link));
-        if (!links.length) issues.push(`Trial record ${where} links no record file`);
-        for (const link of links) {
-          if (linearUrl.test(link)) continue;
-          recorded.add(where);
+        const { files, linear } = recordLinks(detail);
+        if (!files.length && !linear.length) issues.push(`Trial record ${where} links no record file`);
+        if (files.length) recorded.add(where);
+        for (const link of files) {
           if (pinnedUrl.test(link)) continue;
-          const path = posix.normalize(posix.join(posix.dirname(evidencePath), link));
-          if (!exists(path)) issues.push(`Trial record ${where} links ${link}, which is not a tracked file`);
+          const file = link.split('#')[0];
+          const path = posix.normalize(posix.join(posix.dirname(evidencePath), file));
+          if (!exists(path)) issues.push(`Trial record ${where} links ${file}, which is not a tracked file`);
         }
         const fields = codes(detail);
         if (name === 'installer') {

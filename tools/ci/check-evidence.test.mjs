@@ -114,7 +114,8 @@ test('(c) a record outside the tree is a pinned file of this repository or a Lin
   for (const url of [file + 'a'.repeat(40) + '/docs/run.md#result', 'https://linear.app/seventwo/document/run-0123456789ab']) {
     assert.deepEqual(checkEvidence(cell(url), map, { exists }), [], url);
   }
-  for (const url of [file + 'main/docs/run.md', file + 'abcdef1/docs/run.md', 'https://example.org/run.md', 'https://linear.app/seventwo/issue/CVRL-1']) {
+  for (const url of [file + 'main/docs/run.md', file + 'abcdef1/docs/run.md', 'https://example.org/run.md', 'https://linear.app/seventwo/issue/CVRL-1',
+    `https://example.org/?from=${file}${'a'.repeat(40)}/docs/run.md`, `//example.org/${'a'.repeat(40)}/run.md`]) {
     assert.deepEqual(checkEvidence(cell(url), map, { exists }), ['Trial record daemon on linux-arm64 links no record file'], url);
   }
 });

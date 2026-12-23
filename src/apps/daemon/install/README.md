@@ -153,10 +153,13 @@ A control node needs more steps, because the cluster must admit it first:
 3. As the service account, run the staged executable with
    `control-request --system --replication-address ADDRESS:PORT`, the same
    address as `replication_bind`. It prints an `AddLearner` change.
-4. On the existing cluster, commit that change: `canaveral --operation-id ID
-   node membership REQUEST.json`, first with
-   `{"action":"prepare","expectedRevision":REVISION,"change":CHANGE}`, then
-   with `{"action":"apply","expectedRevision":REVISION}`.
+4. On the existing cluster, commit that change in two calls of
+   `canaveral --operation-id ID node membership REQUEST.json`. Choose one new
+   UUID as `ID` and use it for both. `REVISION` is the `term`, `index` and
+   `leader` of the current membership, from
+   `canaveral node control-set --output json`. The first file holds
+   `{"action":"prepare","expectedRevision":REVISION,"change":CHANGE}`, the
+   second `{"action":"apply","expectedRevision":REVISION}`.
 5. Run `sudo ./canaverald install` again. It checks the admission before it
    starts the service. Wait until the node has caught up before you promote it.
 
@@ -181,8 +184,8 @@ follow these steps in the directory containing the files.
 
    ```sh
    archive=canaveral-0.10.0-rc.1-linux-x86_64.tar.gz
-   grep "  $archive\$" SHA256SUMS | sha256sum --check        # Linux
-   grep "  $archive\$" SHA256SUMS | shasum -a 256 --check    # macOS
+   awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum --check        # Linux
+   awk -v file="$archive" '$2 == file' SHA256SUMS | shasum -a 256 --check    # macOS
    ```
 
 The checksums alone detect a damaged download. They do not show who made the

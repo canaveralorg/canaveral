@@ -93,7 +93,7 @@ export const allowedDocs = new Set([
 
 // Tracked documents that belong in Linear instead.
 export function unexpectedDocs(tracked, allowed = allowedDocs) {
-  return tracked.filter(path => /\.(?:md|mdx|mdown|mkd|markdown|rst|adoc|asciidoc)$/i.test(path) && !allowed.has(path))
+  return tracked.filter(path => /\.(?:md|mdx|mdown|mdwn|mkd|mkdn|mkdown|livemd|markdown|ronn|scd|rst|adoc|asciidoc)$/i.test(path) && !allowed.has(path))
     .map(path => path + ': write documentation in Linear, not in the repository; see AGENTS.md');
 }
 

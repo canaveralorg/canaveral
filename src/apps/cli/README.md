@@ -14,11 +14,12 @@ cargo build -p canaveral-cli --locked
 
 ## First setup
 
-[Start the daemon](../daemon/README.md#run-locally), then:
+[Start the daemon](../daemon/README.md#run-locally). Replace `CREDENTIAL_FILE`
+with the path it printed, and `ACCOUNT_ID` with the ID that `setup` prints:
 
 ```sh
-canaveral setup --credential-file <path the daemon printed> --display-name "Operator"
-canaveral login <account-id-from-setup>
+canaveral setup --credential-file "CREDENTIAL_FILE" --display-name "Operator"
+canaveral login "ACCOUNT_ID"
 canaveral status
 ```
 
