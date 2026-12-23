@@ -15948,6 +15948,20 @@ coverage:
         tests:
           - canaveral-bin::cli::ingress_client::tests::hostname_client_uses_only_public_http_resources
 
+  - capabilities:
+      - feature:console-canvas-engine
+    checks:
+      - job: core/console
+        tests:
+          - canaveral_console::canvas::tests::registrations_refuse_duplicate_kinds_and_ambiguous_ports
+          - canaveral_console::canvas::tests::independent_providers_submit_only_from_the_starting_point
+          - canaveral_console::canvas::tests::invalid_endpoints_and_port_capacity_are_checked_before_drafting
+          - canaveral_console::canvas::tests::the_first_provider_refusal_is_preserved_and_absence_refuses_either_end
+          - canaveral_console::canvas::tests::every_action_has_its_own_answer_and_missing_answers_disable_it
+          - canaveral_console::canvas::tests::changed_answers_take_effect_during_a_gesture_and_before_submission
+          - canaveral_console::canvas::tests::missing_and_failing_providers_do_not_break_other_blocks
+          - canaveral_console::canvas::tests::engine_sources_do_not_name_application_features
+
 unhosted:
   - capability: local-volume-native-writer-handoff
     reason: Requires production VM disk wiring and approved Linux and Apple guest I/O trials

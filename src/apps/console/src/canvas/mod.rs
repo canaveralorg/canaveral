@@ -1,0 +1,17 @@
+//! The Console's in-memory canvas. Register each block kind once, then give
+//! the canvas the registry and the blocks it should display. Providers receive
+//! their own block IDs and, for connections, only the other port's type.
+
+mod graph;
+mod provider;
+
+pub use graph::{
+    BlockView, Canvas, Connection, ConnectionId, ConnectionState, Endpoint, SubmissionId,
+};
+pub use provider::{
+    Action, BlockId, BlockKind, BlockVisual, ConnectionRequest, Direction, Port, PortType,
+    Provider, Refusal, RegistrationError, Registry, Zoom,
+};
+
+#[cfg(test)]
+mod tests;
