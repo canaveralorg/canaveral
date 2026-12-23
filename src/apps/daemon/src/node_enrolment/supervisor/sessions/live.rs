@@ -1074,8 +1074,7 @@ fn anchored_successors(
 }
 
 // Placement evidence: one JSON record per event on the supervisor's
-// CLOCK_BOOTTIME, as documented in docs/vm-dispatch.md. `event` names the
-// record; every nanosecond field is a decimal string on `boot`.
+// CLOCK_BOOTTIME. `event` names the record; every nanosecond field is a decimal string on `boot`.
 fn record_deadline(execution: Uuid, boot: Uuid, deadline_ns: u64) {
     tracing::info!(
         target: "canaveral::vm_placement_evidence",

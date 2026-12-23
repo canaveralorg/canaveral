@@ -28,7 +28,7 @@ export CFLAGS="-ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$PWD=/cana
 # The daemon has a dev dependency on its own package. A qualified feature
 # can select that dependency and leave the release binary without the hook.
 # lab-sleep-rehearsal lets the supervisor rehearse a planned host sleep on
-# request; see docs/vm-dispatch.md. No other build turns it on.
+# request. No other build turns it on.
 cargo build --locked --release -p canaverald -p canaveral-cli --features lab-raft-faults,lab-sleep-rehearsal
 cargo build --locked --release -p canaveral-vm --example qemu-helper
 cargo test --locked --release -p canaveral-vm --test native --no-run --message-format=json,json-render-diagnostics > "$build/artifacts.jsonl"

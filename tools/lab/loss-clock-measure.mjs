@@ -1,5 +1,5 @@
 // Measures guest clock bounds for a measured-lab loss timing profile on the
-// managed phase1 deployment. See docs/lab.md#lab-loss-clock-measurement.
+// managed phase1 deployment.
 //
 // It changes no guest: each guest runs a read-only sampler that answers
 // bracketed clock requests. It writes one evidence file with every raw

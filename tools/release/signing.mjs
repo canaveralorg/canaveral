@@ -1,7 +1,7 @@
 /**
  * The code signature of macOS binaries, and the rule that a final release
  * needs Developer ID signing. A release candidate may ship macOS binaries with
- * the linker's ad-hoc signature; see docs/releasing.md.
+ * the linker's ad-hoc signature.
  */
 import { spawnSync } from 'node:child_process';
 import { parseVersion } from './version.mjs';

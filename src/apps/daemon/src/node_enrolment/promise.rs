@@ -121,7 +121,7 @@ pub(super) async fn answer(
 /// writes nothing. A retry of the same reservation signs again and writes
 /// the same identifiers again. Identifiers and nanosecond values are decimal
 /// strings: `sent_ns` and `deadline_ns` are on the host's `host_boot`, and
-/// `boot_ns` is this voter's CLOCK_BOOTTIME on `boot`. See docs/vm-dispatch.md.
+/// `boot_ns` is this voter's CLOCK_BOOTTIME on `boot`.
 fn record_reserved(
     issuer: Uuid,
     request: &canaveral_supervisor::promise::Request,

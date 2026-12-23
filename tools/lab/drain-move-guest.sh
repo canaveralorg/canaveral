@@ -1,6 +1,5 @@
 #!/bin/bash
-# Streamed to an owned phase1 guest by tools/lab/drain-move.mjs. See
-# tools/lab/cluster.md#planned-drain-move. Every operation reads state, except
+# Streamed to an owned phase1 guest by tools/lab/drain-move.mjs. Every operation reads state, except
 # drain and undrain, which run the managed CLI on c1 with the lab operator
 # session. Nothing here touches a guest outside the receipt's installation.
 # shellcheck disable=SC2016 # jq expands its own variables.

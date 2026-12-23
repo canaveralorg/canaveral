@@ -1,4 +1,4 @@
-# Stable capability IDs and exact test names. See docs/testing.md.
+# Stable capability IDs and exact test names.
 coverage:
   - capabilities:
       - daemon:status
@@ -408,7 +408,7 @@ coverage:
           - "lab::phase1 keeps profiles separate and validates stored roles on restart"
           - "lab::cluster provisioning supplies network tools and persists IPv4 forwarding"
           - "lab::HTTP forwarding uses only an owned guest and one foreground loopback tunnel"
-          - "lab::cluster recipe is read-only and runtime installation is sent only to an owned guest"
+          - "lab::runtime installation is sent only to an owned guest"
           - "lab::networks-native dispatches the packet fixture command to a pinned guest snapshot"
           - "lab::mesh-native dispatches the mesh wire job commands to a pinned guest snapshot"
           - "lab::executor-native dispatches the enrolled host fixture command with guest scratch space"
@@ -540,7 +540,7 @@ coverage:
           - "lab::phase1 keeps profiles separate and validates stored roles on restart"
           - "lab::cluster provisioning supplies network tools and persists IPv4 forwarding"
           - "lab::HTTP forwarding uses only an owned guest and one foreground loopback tunnel"
-          - "lab::cluster recipe is read-only and runtime installation is sent only to an owned guest"
+          - "lab::runtime installation is sent only to an owned guest"
           - "lab::networks-native dispatches the packet fixture command to a pinned guest snapshot"
           - "lab::mesh-native dispatches the mesh wire job commands to a pinned guest snapshot"
           - "lab::executor-native dispatches the enrolled host fixture command with guest scratch space"
@@ -5770,7 +5770,7 @@ coverage:
         tests:
           - supervision::maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged
           - supervision::maintenance::maintenance_activation_requires_a_qualified_bound_covering_the_offer
-  # The session worker's maintenance bridge (docs/vm-dispatch.md), closed by default.
+  # The session worker's maintenance bridge, closed by default.
   - capabilities:
       - feature:lease-maintenance-session-bridge
     checks:
@@ -5789,7 +5789,7 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::planned_shutdown::the_store_gate_counts_a_live_confirmation_only_for_its_own_solicitation
 
-  # The lab sleep rehearsal (docs/vm-dispatch.md): a Linux lab-sleep-rehearsal
+  # The lab sleep rehearsal: a Linux lab-sleep-rehearsal
   # build only, driving the supervisor's own PrepareSleep and Wake.
   - capabilities:
       - feature:lab-sleep-rehearsal
@@ -6617,7 +6617,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::placement_evidence_uses_the_supervisor_json_log_contract
-  # Planned move evidence (docs/vm-dispatch.md): the supervisor's launch
+  # Planned move evidence: the supervisor's launch
   # bracket and stop cause, the host's withdrawal, and the leader's bracket
   # around the proposal that committed the exact destination permit.
   - capabilities:
@@ -6628,7 +6628,7 @@ coverage:
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::placement_evidence_uses_the_supervisor_json_log_contract
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::a_stop_nobody_asked_for_is_recorded_as_unrequested
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::a_run_its_session_drops_records_its_stop_as_released
-  # Continuation evidence (docs/vm-dispatch.md): a voter's signed reserved
+  # Continuation evidence: a voter's signed reserved
   # promise and the supervisor's installed continuation with its issuers.
   - capabilities:
       - feature:vm-continuation-evidence
@@ -7184,7 +7184,9 @@ coverage:
           - coverage-checker::relative targets must resolve to a tracked file or a directory with tracked files
           - coverage-checker::heading anchors are checked in the target document
           - coverage-checker::line anchors are accepted on files that exist, and rejected elsewhere
-          - coverage-checker::every relative link in the repository resolves
+          - coverage-checker::the repository holds only allowed documents and every relative link resolves
+          - coverage-checker::a document outside the allowed list is refused, whatever its folder or format
+          - coverage-checker::every allowed document exists
   # Native helpers and tools without a derived capability surface. Each job must
   # run these commands unconditionally.
   # The Rust SDK, the one client of the API.

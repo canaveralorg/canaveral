@@ -8,8 +8,7 @@
 persisted state format or the public API of the Rust crates (canaveral-sdk).
 Any other text marks the pull request as a compatibility change in the release
 notes. Add one line per changed state format, such as
-"State format: schema 50 to 51. The upgrade migrates existing state.".
-See docs/releasing.md. -->
+"State format: schema 50 to 51. The upgrade migrates existing state.". -->
 
 None.
 

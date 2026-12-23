@@ -1,5 +1,4 @@
-//! Stream admission, tested as an invariant rather than as scenarios. See
-//! "Stream admission" in `src/core/access/capabilities/guide.md`.
+//! Stream admission, tested as an invariant rather than as scenarios.
 //!
 //! Invariant: both ends compute the admission count from wire-visible facts
 //! only, in the same way, so an open or a reserving request that is valid for

@@ -2,8 +2,7 @@
 
 //! Install the running Canaveral binary as a system service.
 //!
-//! The installer runs as root and upholds three invariants. The crate README
-//! states them with the interruption table that the fixture tests exercise.
+//! The installer runs as root and upholds three invariants.
 //!
 //! I. Root never resolves a path that a less privileged party can influence.
 //!    Every filesystem action is descriptor-relative from a verified, pinned

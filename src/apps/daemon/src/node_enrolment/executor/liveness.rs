@@ -261,13 +261,72 @@ mod tests {
         }
     }
 
-    /// Every executor condition the runbook names exists as that exact
-    /// literal in the executor's sources, so renaming one in code alone fails.
+    /// Every executor condition operators act on exists as that exact literal
+    /// in the executor's sources, so renaming one in code alone fails.
     #[test]
     fn documented_condition_names_exist_in_the_executor() {
-        let runbooks = [
-            include_str!("../../../../../core/compute/backends/container/guide.md"),
-            include_str!("../../../../../core/cluster/README.md"),
+        let names = [
+            "control_replacement_offered",
+            "control_replacement_reserved",
+            "control_restart_backoff_held",
+            "control_restart_backoff_released",
+            "control_restart_policy_held",
+            "control_restart_policy_released",
+            "control_store_unavailable",
+            "host_executor_already_owned",
+            "host_executor_assignment_fenced",
+            "host_executor_attachment_cutoff_reached",
+            "host_executor_attachment_renewal_unconfirmed",
+            "host_executor_boot_clock_unavailable",
+            "host_executor_committed_image_missing",
+            "host_executor_container_tool_unverified",
+            "host_executor_containerd_unavailable",
+            "host_executor_dns_poll_gap",
+            "host_executor_dns_thread_restarted",
+            "host_executor_dns_unavailable",
+            "host_executor_endpoint_reads_rate_limited",
+            "host_executor_endpoint_reads_stopped",
+            "host_executor_engine_unavailable",
+            "host_executor_execution_capacity",
+            "host_executor_exit_classified",
+            "host_executor_image_process_unsupported",
+            "host_executor_launch_phase",
+            "host_executor_lease_expired",
+            "host_executor_local_name_restored",
+            "host_executor_local_name_withdrawn",
+            "host_executor_namespace_absent",
+            "host_executor_namespace_cleared",
+            "host_executor_namespace_foreign",
+            "host_executor_namespace_is_live",
+            "host_executor_namespace_label_mismatch",
+            "host_executor_namespace_not_empty",
+            "host_executor_namespace_removed",
+            "host_executor_namespace_retained",
+            "host_executor_namespace_unavailable",
+            "host_executor_network_engine_unavailable",
+            "host_executor_network_journal_unavailable",
+            "host_executor_network_mode_change_requires_drain",
+            "host_executor_network_tool_unverified",
+            "host_executor_organisation_mismatch",
+            "host_executor_output_capture_unavailable",
+            "host_executor_output_replica_limit",
+            "host_executor_ownership_refused",
+            "host_executor_process_invalid",
+            "host_executor_renewal_recording_failed",
+            "host_executor_renewal_refused",
+            "host_executor_shared_container_host",
+            "host_executor_task_not_running",
+            "host_executor_thread_panicked",
+            "placement_dispatch_received",
+            "placement_poll_failed",
+            "placement_poll_recovered",
+            "placement_poll_withheld",
+            "placement_report_resync",
+            "placement_start_confirmed",
+            "placement_start_handed_off",
+            "raft_store_startup_refused",
+            "raft_store_startup_timed_out",
+            "raft_store_task_outlived_shutdown",
         ];
         let sources = [
             include_str!("../executor.rs"),
@@ -286,33 +345,6 @@ mod tests {
         ];
         // Only production code counts, not the literals these tests pin.
         let sources = sources.map(|source| source.split("mod tests {").next().unwrap());
-        let mut names = std::collections::BTreeSet::new();
-        let prefixes = [
-            "host_executor_",
-            "placement_poll_",
-            "placement_report_",
-            "placement_dispatch_",
-            "placement_start_",
-            "control_store_",
-            "control_restart_",
-            "control_replacement_",
-            "raft_store_",
-        ];
-        for (runbook, prefix) in runbooks
-            .iter()
-            .flat_map(|runbook| prefixes.map(|prefix| (*runbook, prefix)))
-        {
-            let mut rest = runbook;
-            while let Some(start) = rest.find(prefix) {
-                let tail = &rest[start..];
-                let end = tail
-                    .find(|c: char| !(c.is_ascii_lowercase() || c == '_'))
-                    .unwrap_or(tail.len());
-                names.insert(&tail[..end]);
-                rest = &tail[end..];
-            }
-        }
-        assert!(names.len() >= 20, "{names:?}");
         for name in names {
             let literal = format!("\"{name}\"");
             assert!(

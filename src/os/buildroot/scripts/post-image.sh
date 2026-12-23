@@ -1,7 +1,7 @@
 #!/bin/sh
 # Buildroot post-image script: build release $CANAVERAL_OS_VERSION's UKI,
 # root partition image and installable disk. The names and the partition
-# layout match the mkosi build (src/os/README.md#layout), so the lab
+# layout match the mkosi build, so the lab
 # scenario and the sysupdate transfers work on either.
 # Arguments: BINARIES_DIR EFI_ARCH CONSOLE ROOT_TYPE_UUID ARCH
 set -eu

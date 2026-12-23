@@ -1,4 +1,4 @@
-//! Writes a screen of the Console to a PNG file. See `src/apps/console/guide.md`.
+//! Writes a screen of the Console to a PNG file.
 
 mod render;
 

@@ -729,7 +729,7 @@ components:
                   code: {enum: [unavailable, enrolment_unavailable]}
   schemas:
     PlacementBlockReason:
-      description: Why no host can take a service replica. See docs/containers.md.
+      description: Why no host can take a service replica.
       enum:
         [
           no_eligible_host,

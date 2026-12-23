@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Grades the evidence that tools/lab/service-upgrade.md collects with
+// Grades the evidence collected with
 // service-upgrade-guest.sh: a 0.10.0-rc.1 single-voter container host whose
 // daemon is upgraded first and whose host executor is restarted on the new
 // binary afterwards. It reads five JSON files from one evidence directory and

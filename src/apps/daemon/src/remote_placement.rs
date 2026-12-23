@@ -279,7 +279,6 @@ type EvidenceClock = std::sync::Arc<dyn Fn() -> Option<PlacementTime> + Send + S
 /// later than `returned`. Recorded only for an `Applied::PermanentPermit`
 /// outcome of this exact proposal: a timed-out, retried, replayed or
 /// rejected proposal, or a permit another leader created, records nothing.
-/// See docs/vm-dispatch.md.
 fn record_permit(
     requested: (Object, u16, Version, NodeActor),
     permit: ReportPermit,

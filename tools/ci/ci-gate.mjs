@@ -117,7 +117,7 @@ export function gateErrors(results, cancelled = false, { full = false, ready } =
 // base tip at the time of the event. Re-read the pull request and its base at
 // gate time. Reject an older head or another target branch. Reject an older
 // base unless its merge queue is confirmed to revalidate against the current
-// base. See the repository settings in docs/testing.md.
+// base.
 export function freshnessErrors(tested, current) {
   if (!tested || !current) return ['Could not re-read the pull request and its base branch. Re-run this job.'];
   if (tested.parents !== 2 || ![tested.base, tested.head, current.base, current.head].every(sha => /^[\da-f]{40}$/i.test(sha ?? ''))

@@ -17,7 +17,7 @@ testing = ["canaveral-vm/testing"]
 native-host-fixture = ["canaveral-container/native-fixture", "canaveral-network/native-fixture"]
 lab-raft-faults = ["canaveral-store/lab-raft-faults"]
 # Lets a Linux lab daemon rehearse a planned host sleep on one protected
-# execution, by root-owned request on a marked lab guest. See docs/vm-dispatch.md.
+# execution, by root-owned request on a marked lab guest.
 # Only tools/lab/build-phase1.sh turns it on.
 lab-sleep-rehearsal = []
 

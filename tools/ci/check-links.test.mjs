@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { anchors, checkLinks, links, slug, stripCode } from './check-links.mjs';
+import { allowedDocs, anchors, checkLinks, links, slug, stripCode, trackedFiles, unexpectedDocs } from './check-links.mjs';
 
 const check = files => checkLinks(Object.keys(files), path => files[path]);
 
@@ -23,6 +23,23 @@ test('code fences and inline code hide headings and links', () => {
   assert.deepEqual(links(text), [{ line: 5, target: 'real.md' }]);
   assert.equal(anchors(text).size, 0);
   assert.equal(stripCode(text).split('\n').length, text.split('\n').length);
+});
+
+test('escaped brackets are text, and an escaped backslash is not an escape', () => {
+  const text = String.raw`\[a](a.md) \\[b](b.md) \![c](c.md) [d\](d.md) [e\]e](e.md)`;
+  assert.deepEqual(links(text).map(link => link.target), ['b.md', 'c.md', 'e.md']);
+});
+
+test('a destination ends where Markdown ends it', () => {
+  const text = '[a](<a.md)\n[b](b.md>) [![i](i.png)](c.md) [d](d.md (title)) [e [f](f.md)](e.md)';
+  assert.deepEqual(links(text).map(link => link.target), ['b.md>', 'c.md', 'd.md', 'f.md']);
+});
+
+test('a malformed link does not take cubic time', () => {
+  // Cubic matching took about 25 seconds for this line, quadratic 40 milliseconds.
+  const started = performance.now();
+  assert.deepEqual(links('[a'.repeat(3000) + ']](' + ' '.repeat(3000) + '!'), []);
+  assert.ok(performance.now() - started < 5000);
 });
 
 test('inline links, images, reference definitions and href attributes are collected', () => {
@@ -64,7 +81,22 @@ test('line anchors are accepted on files that exist, and rejected elsewhere', ()
   ]);
 });
 
-test('every relative link in the repository resolves', () => {
+test('a document outside the allowed list is refused, whatever its folder or format', () => {
+  assert.deepEqual(unexpectedDocs(['README.md', 'docs/evidence.md', 'src/lib.rs', 'docs/design.md', 'src/core/guide.mdx', 'src/core/README.md', 'a.mkdn', 'a.asciidoc']), [
+    'docs/design.md: write documentation in Linear, not in the repository; see AGENTS.md',
+    'src/core/guide.mdx: write documentation in Linear, not in the repository; see AGENTS.md',
+    'src/core/README.md: write documentation in Linear, not in the repository; see AGENTS.md',
+    'a.mkdn: write documentation in Linear, not in the repository; see AGENTS.md',
+    'a.asciidoc: write documentation in Linear, not in the repository; see AGENTS.md',
+  ]);
+});
+
+test('every allowed document exists', () => {
+  const tracked = new Set(trackedFiles(fileURLToPath(new URL('../..', import.meta.url))));
+  assert.deepEqual([...allowedDocs].filter(path => !tracked.has(path)), []);
+});
+
+test('the repository holds only allowed documents and every relative link resolves', () => {
   const script = fileURLToPath(new URL('./check-links.mjs', import.meta.url));
   const run = spawnSync(process.execPath, [script], { encoding: 'utf8' });
   assert.equal(run.stdout, '');

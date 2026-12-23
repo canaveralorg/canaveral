@@ -6,7 +6,7 @@
 //! run loop that owns the execution, the way a host about to sleep would. It
 //! is compiled into a Linux daemon only with the `lab-sleep-rehearsal` feature
 //! and acts only on a disposable lab guest, for one root-owned request per
-//! execution. See docs/vm-dispatch.md.
+//! execution.
 //!
 //! It never grants, renews, launches or resumes anything. While the sleep is
 //! verified the run loop sends the supervisor no ticks, serves stops, and the

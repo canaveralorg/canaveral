@@ -5,7 +5,7 @@ export const rustRuns = [{
   platformJob: true,
 }];
 
-export function derive(add, rustMembers, read) {
+export function derive(add, rustMembers) {
   const sources = 'src/core/cluster/mesh/src';
   for (const [file, name] of [
     ['lib', 'Adapter'],
@@ -33,7 +33,7 @@ export function derive(add, rustMembers, read) {
     add('limit', rustMembers(`${sources}/relay.rs`, `pub struct ${name}`, /^    pub (\w+):/gm)
       .map(field => `${name}.${field}`));
   }
-  const section = read('src/core/cluster/mesh/guide.md').split('## Peer state and revisions\n')[1]?.split(/^## /m)[0] ?? '';
-  add('state', [...section.matchAll(/^\| ([A-Z][a-z]+) \|/gm)]
-    .map(([, state]) => state).filter(state => state !== 'State').map(state => `MeshPeer.${state}`));
+  // What a peer can be to this receiver. The crate has no enum of these
+  // states: the packet gate and the durable revision produce them together.
+  add('state', ['Unknown', 'Planned', 'Enforced', 'Revoking', 'Revoked'].map(state => `MeshPeer.${state}`));
 }

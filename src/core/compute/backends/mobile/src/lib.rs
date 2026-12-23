@@ -12,9 +12,6 @@
 //!
 //! All calls block. Nothing here reads the process environment: paths, the tools' base
 //! environment and the host itself are injected by the caller.
-//!
-//! See `src/core/compute/backends/mobile/guide.md` for the rules, what was carried over from release
-//! 0.9, and which of it has run on real devices.
 #![cfg(unix)]
 
 mod android;

@@ -1,5 +1,5 @@
 // Bounded netem jitter and loss soak on the managed phase1 cluster with a
-// live protected VM under the default timings. See docs/lab.md#netem-soak.
+// live protected VM under the default timings.
 // This is a VM rehearsal on one Mac. It does not prove phase 1 item 11.
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';

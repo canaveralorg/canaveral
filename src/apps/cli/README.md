@@ -1,144 +1,92 @@
 # Canaveral CLI
 
-`canaveral` manages a running installation through the [public API](../../core/api/openapi.yaml).
-The [source installer](../../../docs/releasing.md#the-install-script)
-links `canaveral` and its short form `cvl` to the same binary. Try
-`cvl --help` or `cvl status`. Both names report `canaveral` with
-`--version`. The binary, its package and the `CANAVERAL_*` environment
-variables keep the long name. The published 0.10.0-rc.1 script installs
-only the daemon. Run `canaveral` from that release's extracted archive.
-Every command and the MCP server reach it through the [SDK](../../sdk/rust/guide.md).
-The CLI links no workspace crate but the SDK: its build has no store, driver
-or apply dependency. Its tests alone also link `canaveral-domain`, to check
-the CLI's copy of the output escape against the host's, and
-`npm run check:boundaries` refuses any other link.
+`canaveral` manages an installation through the
+[API](../../core/api/openapi.yaml). The current
+[install script](../daemon/install/README.md#the-install-script) links it as
+`canaveral` and `cvl`. The 0.10.0-rc.1 script installs only the daemon, so run
+`canaveral` from that release's archive.
 
-The CLI and MCP tools support Linux and macOS. Windows is not supported in the
-first release (decision of 15 December 2026): the stored sign-in needs Unix
-permissions, and the [SDK guide](../../sdk/rust/guide.md#windows) lists what
-Windows would need.
-
-## Project databases
-
-Use a project owner or member session. A viewer can run `list` and `show`.
-The database ID and service ID below are UUIDs. Use a disposable project
-because it cannot be deleted while a database exists. Database deletion
-is not available yet.
-
-```bash
-db() { canaveral database --organisation "$org" --project "$project" "$@"; }
-db create "$id" --name library --engine postgresql
-db list
-db show "$id"
-db connect "$id" --version 1 --service "$service"
-db disconnect "$id" --version 2
-```
-
-Choose `sqlite` for an embedded database. Use the version from the latest
-response when changing a connection. These calls save the desired binding.
-The [private Linux pilot](../../../tools/lab/watchlist/README.md) shows how a
-host acts on it. Installed hosts do not provision database engines yet.
-
-## Ephemeral environments
-
-`environment` requests and follows environments in one project as the
-signed-in person, the same calls the MCP server makes with a project key.
-`request` reads a JSON file in the `EphemeralSubmit` shape of the
-[contract](../../core/api/openapi.yaml). `renew`, `release` and `cancel`
-name the request's current `generation` from the latest `show`.
-
-```bash
-environment() { canaveral environment --organisation "$org" --project "$project" "$@"; }
-environment request "$id" --spec request.json
-environment show "$id"
-environment explain "$id"        # where it would run, or why it waits
-environment renew "$id" --generation 2 --ttl-seconds 3600
-environment release "$id" --generation 3
-environment policy               # and set-policy --spec policy.json
-canaveral queue          # waiting requests in the installation, as an operator
-canaveral org policy "$org"   # org set-policy, ceiling and set-ceiling
-```
-
-`placement` asks where a workload of a given size would go, for example
-`canaveral placement --architecture aarch64 --role vm --bucket permanent
---cpu-millicores 1000 --memory-bytes 2147483648`. `installation rename`
-and `account rename` take the version from `installation show` and
-`whoami`. `member --project UUID candidates` lists the organisation members
-who could join the project, and `member audit-show SETUP_ID` reads one
-setup credential record.
-
-These commands do not open a terminal, files or a tunnel into an
-environment yet: the CLI has no capability or `network.tunnel` command.
-
-## Run locally
-
-Build the client with `cargo build -p canaveral-cli --locked`. For a local
-installation, [start the daemon](../daemon/README.md#run-locally) first.
+The CLI and its MCP server support Linux and macOS. Windows is not supported.
 
 ```sh
-canaveral setup --credential-file /path/printed/by/serve --display-name "Local operator"
-canaveral login <account-id-from-setup>
-canaveral --output json status
+cargo build -p canaveral-cli --locked
 ```
 
-Setup and login prompt for passwords without echo. For automation, pass
-`--password-file` pointing to a user-only file. Keep the newly issued setup
-credentials and project keys printed by provisioning commands private. Those
-commands return the credential once. `login` saves the bearer token in a
-user-only file and prints the session metadata. Use `--session-file` for
-separate sign-ins, such as an operator and a tenant owner. To join under an
-existing account, sign in and use `setup --accept` with the invitation token.
-Use `org create --self-owner` to take the initial ownership grant directly.
-As an operator, use `org replace-setup <organisation-id>` while `ownerSetup`
-is `pending`. The command invalidates the previous credential and prints
-the new one once in `setupCredential`. As an organisation owner, pass the
-pending member ID as the second argument to replace that member's setup.
+## First setup
 
-`canaveral openapi` prints the API contract that the daemon serves to a
-signed-in caller: the same document as `canaverald --openapi` of that build.
-A session file belongs to the exact API origin that issued it. Without
-`--session-file`, the CLI shares its sign-in with the other first-party programs.
+[Start the daemon](../daemon/README.md#run-locally). Replace `CREDENTIAL_FILE`
+with the path it printed, and `ACCOUNT_ID` with the ID that `setup` prints:
 
-A profile keeps a sign-in per installation. `--profile NAME`, or
-`CANAVERAL_CORE_PROFILE`, picks one: `login` creates or updates it with the
-origin of `--api`, the account and a copy of `--ca-cert`, and later commands
-use that origin and certificate unless `--api` or `--ca-cert` says otherwise.
-Without `--profile` the CLI uses the profile `default`, with `--api` and
-`--ca-cert` as before. The first run moves an existing sign-in into it.
-`logout` forgets the session only if it is still the one it signed out, so a
-newer sign-in by another program stays. See [profiles](../../sdk/rust/guide.md#profiles-and-the-shared-sign-in).
+```sh
+canaveral setup --credential-file "CREDENTIAL_FILE" --display-name "Operator"
+canaveral login "ACCOUNT_ID"
+canaveral status
+```
 
-`org` manages organisations and pending first-owner setup. `member
---organisation UUID` manages organisation members and lists setup audit
-records. Add `--project UUID` for project membership operations. `project`
-and `key` manage resources in their respective parent scopes. A project
-key starts with an empty allowlist unless `key create --project-read` is used.
-`show` returns the version for edits and deletions. Pass it to
-`update --version` or `delete --version`. Use `--limit` and `--cursor` on
-list commands to page through results.
+Operator setup writes a recovery key file named
+`canaveral-recovery-key-<installation>-<revision>.txt` in the current
+directory. **Move it offline and keep it secret.** Choose the path with
+`--recovery-key-file`.
 
-| Exit code | Meaning |
+Passwords are prompted without echo. For automation use `--password-file` with
+a user-only file. Commands that create setup credentials or project keys show
+them once. Keep them private. `setup --accept` joins another organisation with
+the account you are signed in to.
+
+## Connection
+
+| Option | Variable | Meaning |
+| --- | --- | --- |
+| `--api` | `CANAVERAL_CORE_API` | Origin without `/api/v1` |
+| `--ca-cert` | `CANAVERAL_CORE_CA_CERT` | PEM CA to trust for HTTPS |
+| `--profile` | `CANAVERAL_CORE_PROFILE` | Named sign-in (`default`) |
+| `--session-file` | `CANAVERAL_CORE_SESSION_FILE` | A single session file |
+
+The address is HTTPS, or HTTP on loopback only. Without `--api` the CLI uses
+the origin and CA of the profile you name with `--profile`, or else
+`http://127.0.0.1:8080`. The default profile supplies only its sign-in. `--profile` and
+`--session-file` cannot be combined. Sign-ins are stored in user-only files
+and shared with the [Console](../console/README.md). A session works only with
+the origin that issued it. To reach a loopback daemon on another machine, use
+an SSH port forward.
+
+## Commands
+
+| Command | For |
+| --- | --- |
+| `setup`, `login`, `logout`, `whoami`, `account` | Your account |
+| `status`, `installation`, `openapi` | The installation |
+| `recovery-key` | Offline recovery key |
+| `org`, `member`, `project`, `key` | Organisations, projects and keys |
+| `node`, `node-defaults`, `join-token` | Nodes (preview) |
+| `environment`, `queue`, `placement` | Ephemeral environments |
+| `permanent`, `service`, `ingress` | VMs, services and routes (preview) |
+| `database`, `volume` | Storage (preview) |
+| `mcp` | [MCP server](src/mcp/README.md) |
+
+Run `canaveral <command> --help` for arguments. `--output json` gives machine
+output. Changes to an existing resource take its `--version` or
+`--generation` from the latest `show`. Page lists with `--limit` and
+`--cursor`.
+
+Some things are previews. Installed hosts do not provision database engines
+yet, so a database is saved intent only. Virtual machines run only on hosts
+configured for them. A project cannot be deleted
+while it holds a database, and databases cannot be deleted yet.
+
+## Exit codes and retries
+
+| Code | Meaning |
 | --- | --- |
 | 0 | Success |
 | 2 | Invalid input, configuration or local file error |
 | 3 | Authentication or access denied |
-| 4 | Resource absent or cursor expired |
-| 5 | Conflict or failed version precondition |
+| 4 | Not found, or cursor expired |
+| 5 | Conflict or failed version check |
 | 6 | Rate limited |
 | 7 | Network or server failure |
-| 8 | Outcome unknown: a change may have been applied |
+| 8 | Outcome unknown: the change may have been applied |
 
-A change that Canaveral answers with a server error or a timeout may have
-been applied. The CLI then exits with 8 and reports `outcome_unknown` with
-the operation ID. Repeat the same command with `--operation-id <id>` within
-24 hours: Canaveral applies it at most once and returns its outcome. Setup,
-login and logout cannot be repeated that way, so read the current state
-instead, for example with `whoami`. A refusal in a `watch` stream, such as
-`cursor_expired`, exits with the code of that refusal.
-
-## API connection
-
-For HTTPS, supply a PEM trust anchor with `--ca-cert` or
-`CANAVERAL_CORE_CA_CERT`. The CLI's `--api` or `CANAVERAL_CORE_API` takes the
-origin without the `/api/v1` path. To reach a loopback listener remotely, use
-an SSH port forward.
+On exit 8, repeat the same command with `--operation-id <id>` from the message
+within 24 hours. It is applied at most once. Setup, login and logout cannot be
+repeated this way. Read the current state instead, for example with `whoami`.

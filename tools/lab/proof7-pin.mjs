@@ -24,8 +24,7 @@
 //    A's promises past its last ordinary grant plus the loss margin.
 //
 // Faults go only through lab fault-group and fault-heal; guests are read only
-// through read-only verbs. Every fault is healed on error or signal. See
-// tools/lab/cluster.md#rehearse-the-two-voter-split-with-a-pin-proof-7.
+// through read-only verbs. Every fault is healed on error or signal.
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';

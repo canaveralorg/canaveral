@@ -12,8 +12,7 @@
 // that covers the execution, so the run binds the exact measured-lab profile
 // lab apply-pair-timing applied and refuses before any fault unless both
 // voters report it committed and it covers the execution. Guests are read
-// only through read-only verbs. See
-// tools/lab/cluster.md#rehearse-a-two-voter-split-proof-7.
+// only through read-only verbs.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';
@@ -917,7 +916,7 @@ export function assessProof7Split(plan, evidence) {
   if (execution && lastGrant === null) missing.push('No ordinary grant deadline for the execution before the split.');
   const granted = new Set(grants.map(grant => grant.row.grantDeadlineHostBootNs));
 
-  // Continuation, shown directly (docs/vm-dispatch.md#continuation-evidence).
+  // Continuation, shown directly.
   // The target supervisor journals one continuation record when it verified
   // the reserved promises for the execution's outstanding heartbeat and its
   // timer holds the new deadline. Each record names its verified issuers,

@@ -2,7 +2,7 @@
 // stateless VM's host is powered off (proof 1), or cut off from the cluster
 // with its daemon running, paused or killed (proof 2). Faults go only through
 // tools/lab/lab fault and fault-group; guests are read through read-only
-// verbs. See tools/lab/cluster.md#prove-host-loss-proofs-1-and-2.
+// verbs.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { closeSync, fstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync, constants } from 'node:fs';

@@ -1,7 +1,7 @@
 // Called only by `lab workload` and `lab workload-status`, after lab has
 // checked cvl-lab-c1..cN and both hosts under the lifecycle lock. Declares
 // or reads the lab's protected Linux VM through the operator session that
-// stays on cvl-lab-c1. See tools/lab/cluster.md#declare-the-lab-vm.
+// stays on cvl-lab-c1.
 //
 // Declaring the VM only records its desired state. Nothing here claims that
 // it was placed, runs or is ready: workload-status reports what the cluster

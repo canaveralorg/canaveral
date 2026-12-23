@@ -1,7 +1,6 @@
 #!/bin/sh
 # Canaveral OS dev loop, run from the Mac (or any host with limactl). Builds
 # canaverald in the lab VM and runs it in the dev container there.
-# See src/os/README.md#dev-loop.
 #
 #   dev                 build canaverald and restart it in the dev container
 #   dev os              rebuild the dev image and reboot the container

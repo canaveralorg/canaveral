@@ -1,7 +1,6 @@
 # Code owners for the CI trust boundary and pinned release assets.
 # GitHub enforces these owners only when the branch protection or ruleset
-# for the target branch requires review from Code Owners. See
-# docs/testing.md.
+# for the target branch requires review from Code Owners.
 
 # CI workflows, actions, scope map, coverage map and gate tooling.
 /.github/CODEOWNERS @lucasilverentand

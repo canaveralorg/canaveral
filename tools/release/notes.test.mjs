@@ -192,6 +192,13 @@ test('a recorded installer trial establishes Linux arm64 support', () => {
   }
 });
 
+test('a record that only Linear holds does not establish support in the notes', () => {
+  const linear = '[record](https://linear.app/seventwo/document/run-0123456789ab)';
+  const notes = detail => renderSupport({ version: '0.10.0', support: SUPPORT, candidate: hostedPass, evidence: installerEvidence(`\`trial record\` (${detail}, \`0123abcd\`, \`physical\`)`) });
+  assert.match(notes(linear), arm64Build);
+  assert.match(notes(linear + ', [result](trial.json)'), /^- Linux arm64 \(`linux-arm64`\): supported \(one trial run\)$/m);
+});
+
 test('the verify section names the release tag', () => {
   const text = renderVerify('0.10.0-rc.2');
   assert.ok(text.includes('--certificate-identity https://github.com/seventwo-studio/canaveral/.github/workflows/release.yaml@refs/tags/v0.10.0-rc.2 \\\n'));

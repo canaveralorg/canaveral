@@ -1,4 +1,4 @@
-//! The layers of the application. See `src/apps/console/guide.md`.
+//! The layers of the application.
 
 use std::{
     fs,

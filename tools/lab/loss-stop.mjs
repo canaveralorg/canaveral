@@ -1,6 +1,5 @@
 // Measures the stopHostNs and initiationRealNs loss timing evidence of one
-// phase1 host from repeated supervised watchdog expiries. See
-// docs/lab.md#lab-loss-stop-measurement.
+// phase1 host from repeated supervised watchdog expiries.
 //
 // `run` repeats `lab renewal-probe` on the host, bracketing each probe with
 // the host's managed daemon status so every run is bound to the deployed

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { blockerReport, blockersFail, cellTerms, checkEvidence, coverageCapabilities, evaluate } from './check-evidence.mjs';
+import { blockerReport, blockersFail, cellTerms, checkEvidence, coverageCapabilities, evaluate, pinnedProblem, recordLinks } from './check-evidence.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -108,6 +108,46 @@ test('(c) a trial record needs a tracked record file and a revision', () => {
   }
 });
 
+test('(c) a record outside the tree is a pinned file of this repository or a Linear document', () => {
+  const cell = url => page({ daemon: `\`trial record\` ([record](${url}), \`0123abcd\`)` });
+  const file = 'https://github.com/seventwo-studio/canaveral/blob/';
+  for (const url of [file + 'a'.repeat(40) + '/docs/run.md#result', 'https://linear.app/seventwo/document/run-0123456789ab']) {
+    assert.deepEqual(checkEvidence(cell(url), map, { exists }), [], url);
+  }
+  for (const url of [file + 'main/docs/run.md', file + 'abcdef1/docs/run.md', 'https://example.org/run.md', 'https://linear.app/seventwo/issue/CVRL-1',
+    `https://example.org/?from=${file}${'a'.repeat(40)}/docs/run.md`, `//example.org/${'a'.repeat(40)}/run.md`]) {
+    assert.deepEqual(checkEvidence(cell(url), map, { exists }), ['Trial record daemon on linux-arm64 links no record file'], url);
+  }
+});
+
+test('(c) a pinned file must exist, with its heading, in the history of the checkout', () => {
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  const commit = git('rev-parse', 'HEAD');
+  assert.equal(pinnedProblem({ commit, path: 'README.md', anchor: 'install' }), null);
+  assert.equal(pinnedProblem({ commit, path: 'README.md' }), null);
+  assert.equal(pinnedProblem({ commit, path: 'README.md', anchor: 'no-such-heading' }), 'has no such heading at that commit');
+  assert.equal(pinnedProblem({ commit, path: 'docs/no-such-file.md' }), 'does not exist at that commit');
+  assert.equal(pinnedProblem({ commit, path: 'docs' }), 'is not a file at that commit');
+  assert.equal(pinnedProblem({ commit: 'a'.repeat(40), path: 'README.md' }), 'is pinned at a commit that is not in the history of this checkout');
+  // Every pinned link of the page is checked, whatever its term.
+  const url = `https://github.com/seventwo-studio/canaveral/blob/${'a'.repeat(40)}/docs/run.md`;
+  for (const link of [`[run](${url})`, `[run](${url} "A titled run")`, `[run](${url} (A titled run))`, `[run](<${url}>)`]) {
+    assert.deepEqual(checkEvidence(page({ daemon: `\`fixture only\` (${link})` }), map, { exists, pinned: pinnedProblem }), [
+      `${url} is pinned at a commit that is not in the history of this checkout`,
+    ], link);
+  }
+});
+
+test('(e) a Linear record alone never meets a mandatory proof', () => {
+  const mandatory = '| `daemon` | `linux-arm64` | The same |\n';
+  const linear = '[record](https://linear.app/seventwo/document/run-0123456789ab)';
+  const blockers = daemon => evaluate(page({ daemon, mandatory }), map, { exists }, '0.10.0').blockers;
+  assert.deepEqual(blockers(`\`trial record\` (${linear}, \`0123abcd\`)`), [
+    "Mandatory proof for daemon on linux-arm64 has only a Linear record, which no check can read: also link the trial's result file",
+  ]);
+  assert.deepEqual(blockers(`\`trial record\` (${linear}, [result](../records/run.md), \`0123abcd\`)`), []);
+});
+
 test('(d) a cell uses only vocabulary terms', () => {
   assert.deepEqual(checkEvidence(page({ daemon: '`supported` (on real hardware)' }), map, { exists }), [
     'Matrix cell daemon on linux-arm64 uses `supported`, which is not in the vocabulary',
@@ -165,7 +205,7 @@ test('the checked-in evidence matrix matches the coverage map', () => {
   assert.ok(coverageCapabilities(coverage).length > 100);
   const jobs = ['validate', ...Object.keys(parse(read('.github/workflows/core.yaml')).jobs).map(id => 'core/' + id)];
   const blockers = [];
-  assert.deepEqual(checkEvidence(read('docs/evidence.md'), coverage, { exists: path => tracked.has(path), jobs, blockers }), []);
+  assert.deepEqual(checkEvidence(read('docs/evidence.md'), coverage, { exists: path => tracked.has(path), pinned: pinnedProblem, jobs, blockers }), []);
   // Unmet mandatory proofs are release blockers, never pull request failures.
   for (const blocker of blockers) assert.match(blocker, /^Mandatory proof for installer on (linux-x86_64|macos-arm64) has no `trial record`/);
 });
@@ -231,4 +271,20 @@ test('the command reports blockers to the job summary and fails only a final rel
   assert.throws(() => run('--final'), /Usage/);
   if (/Release blockers/.test(report)) assert.throws(() => run('--release', '0.10.0'), error => /refuse final release 0\.10\.0/.test(error.stdout) && error.status === 1);
   else assert.match(run('--release', '0.10.0'), /No release blockers/);
+});
+
+test('a link in a form the check cannot follow is refused and is no record', () => {
+  const url = `https://github.com/seventwo-studio/canaveral/blob/${'a'.repeat(40)}/docs/gone.md`;
+  for (const link of [`<a href="${url}">run</a>`, 'href="../README.md"', url, `<${url}>`, '[run][record]', '\\[run](../README.md (A run))', '\\\\\\[run](../README.md)', '[run\\](../README.md)', '<!-- [run](../README.md) -->',
+    '[run](../README.md `noise`)', '[run](`noise`../README.md)', '[run](../README.md "a `noise`")', '[run](<../README.md)', '![run](../README.md)', '\\``[a](``[run](../README.md)) "t"', '[<!--](../README.md)-->', '`` `[run](../README.md)`', '[a [b](x.md) c](../README.md)',
+    `[run](${url} "a" "b")`]) {
+    const issues = checkEvidence(page({ daemon: `\`fixture only\` (${link})` }), map, { exists, pinned: () => null });
+    assert.equal(issues.filter(issue => issue.startsWith('Write links as [text](address)')).length, 1, link);
+    assert.deepEqual(recordLinks(link), { files: [], linear: [] }, link);
+  }
+  // These are links, but to another address than the file they resemble.
+  for (const link of ['[run](../README.md>)', '[x](\\)[run](../README.md))', '[run](../README.md\u00a0"title")']) assert.ok(!recordLinks(link).files.includes('../README.md'), link);
+  for (const link of ['[run](<../README.md>)', '[`run` 1](../README.md)', '[run [1]](../README.md "title")']) assert.deepEqual(recordLinks(link).files, ['../README.md'], link);
+  assert.equal(checkEvidence(page() + `\n[record]: ${url}\n`, map, { exists, pinned: () => null }).length, 1);
+  assert.equal(checkEvidence(page() + `\n[run](${url}\n"title")\n`, map, { exists, pinned: () => null }).length, 1);
 });

@@ -1,6 +1,5 @@
 #!/bin/bash
-# Streamed to an owned phase1 control guest by tools/lab/loss-apply.mjs. See
-# docs/lab.md#apply-a-lab-loss-timing-profile. It places the measured-lab
+# Streamed to an owned phase1 control guest by tools/lab/loss-apply.mjs. It places the measured-lab
 # loss timing envelope where a managed control daemon installed with
 # lab_loss_timing_profile reads it at startup, and restarts that daemon.
 #

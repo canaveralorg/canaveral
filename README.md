@@ -5,8 +5,9 @@ ephemeral compute. You install it on one machine or on many. It forms them into 
 cluster, places work where there is room and lets the operator say what each
 machine provides.
 
-The [architecture](docs/architecture.md) defines that design and the decisions
-behind it.
+The maintainers keep design and technical documentation in a private Linear
+workspace, not in this repository. The last version published here is
+[in its history](https://github.com/seventwo-studio/canaveral/tree/c38dc0e812fe1df83f0e2f04edaff94e77fd3d6e/docs).
 
 ## Status
 
@@ -21,15 +22,17 @@ and documents are at tag
 compatibility between 0.x and the new core.
 
 The web client and the TypeScript SDK were removed on 2026-12-15.
-[Canaveral Console](src/apps/console/guide.md) replaces the web client and the
-[Rust SDK](src/sdk/rust/guide.md) replaces the TypeScript SDK (D72, D73).
+[Canaveral Console](src/apps/console/README.md) replaces the web client and the
+[Rust SDK](src/sdk/rust/README.md) replaces the TypeScript SDK.
 
 ## Where to read
 
 | Read | For |
 | --- | --- |
-| [Architecture](docs/architecture.md) | Concepts, system shape, decisions and build order |
-| [Technical guide](docs/project-guidance.md) | Project-wide and product-area guides |
+| [Installing](src/apps/daemon/install/README.md) | Install, verify, upgrade and remove |
+| [Daemon](src/apps/daemon/README.md) and [CLI](src/apps/cli/README.md) | First setup and everyday use |
+| [API reference](docs/api-reference.md) | Every operation of the API |
+| [Evidence](docs/evidence.md) | What has been proven, and on which platform |
 | [Contributing](.github/CONTRIBUTING.md) | Checks, commits and pull requests |
 | [Security](.github/SECURITY.md) | Supported versions and how to report a vulnerability |
 | [Support](.github/SUPPORT.md) | How to get help |
@@ -38,18 +41,17 @@ The web client and the TypeScript SDK were removed on 2026-12-15.
 | Path | Contains |
 | --- | --- |
 | `src/apps/` | The [CLI](src/apps/cli/README.md), [Console](src/apps/console/README.md) and [daemon](src/apps/daemon/README.md) |
-| `src/core/` | [Access](src/core/access/README.md), [cluster](src/core/cluster/README.md), [compute](src/core/compute/README.md), networking and [storage](src/core/storage/README.md), with the assembled [OpenAPI contract](src/core/api/openapi.yaml) |
+| `src/core/` | Access, cluster, compute, networking and storage, with the assembled [OpenAPI contract](src/core/api/openapi.yaml) |
 | `src/sdk/rust/` | The [Rust SDK](src/sdk/rust/README.md) used by first-party clients |
-| `src/os/` | [Canaveral OS](src/os/README.md) and its mkosi configuration |
-| `docs/` | [Architecture](docs/architecture.md) and project-wide guides |
-| `tools/` | [Build, CI, lab and release tooling](tools/README.md) |
+| `src/os/` | Canaveral OS and its mkosi configuration |
+| `docs/` | Generated references and the tables that checks read |
+| `tools/` | Build, CI, lab and release tooling |
 
 ## Install
 
 Use a disposable test machine running Linux x86-64, Linux arm64 or macOS on
 Apple silicon. The prerelease uses ad-hoc macOS signatures. It has no
-Developer ID signature or notarisation. The [release plan](docs/releasing.md#public-alpha-release-plan)
-proposes checks for a future signed build.
+Developer ID signature or notarisation.
 
 Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
 first. Run these commands in an empty directory. The script verifies the
@@ -63,7 +65,7 @@ curl -fsSLo install.sh "https://github.com/seventwo-studio/canaveral/releases/do
 ```
 
 Use the explicit tag for both steps. GitHub excludes prereleases from
-`latest`. The [installer guide](docs/releasing.md#the-install-script)
+`latest`. The [installer guide](src/apps/daemon/install/README.md#the-install-script)
 describes verification.
 
 Before upgrading an existing installation, read the
@@ -95,10 +97,10 @@ npm run test:tools                # build, hook and release tool tests
 ```
 
 `npm run hooks` installs only the Git hooks. The Console is its own workspace;
-see [src/apps/console/guide.md](src/apps/console/guide.md#build-run-and-test).
+see [its README](src/apps/console/README.md).
 
 A pull request gets fast checks only, and the merge queue runs
-[full validation](docs/testing.md#the-pipeline), so run the checks for what you
+full validation, so run the checks for what you
 changed. Native experiments, signing and deployment need
 explicit operator authorization.
 

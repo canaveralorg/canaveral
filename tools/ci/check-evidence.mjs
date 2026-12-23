@@ -2,7 +2,7 @@
 // Checks docs/evidence.md against the coverage map: every capability has
 // a family, every family has a capability, every cell uses the vocabulary, a
 // trial record links its record and revision, and every mandatory proof is met
-// by a trial record or the alternative its row names. See docs/testing.md.
+// by a trial record or the alternative its row names.
 //
 // Rules (a) to (d) fail every run. An unmet mandatory proof, rule (e), is a
 // release blocker: it is reported and passes, except with --release <version>
@@ -12,12 +12,61 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { anchors, inlineLinks, stripCode } from './check-links.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 export const evidencePath = 'docs/evidence.md';
 export const coveragePath = 'tools/ci/coverage.yaml';
 export const platforms = ['linux-x86_64', 'linux-arm64', 'macos-arm64'];
 export const trialTerm = 'trial record';
+// A record outside the tree is a file in this repository's history, pinned to a
+// full commit, or a Linear document. No check here can read Linear, so a Linear
+// document alone never meets a mandatory proof.
+const pinnedUrl = /^https:\/\/github\.com\/seventwo-studio\/canaveral\/blob\/([\da-f]{40})\/([^)\s#]+)(?:#([^)\s]+))?$/;
+const linearUrl = /^https:\/\/linear\.app\/seventwo\/document\/[\w-]+$/;
+
+// The inline link destinations of a text, each matched whole.
+const destinations = text => inlineLinks(text).targets;
+
+// The first line that holds HTML, a backtick that is escaped or has no pair, or
+// a link of any form but [text](address): a reference, an image, a bare address,
+// an escaped bracket, or one split over lines or by code. The page may not use
+// those, because this check could read them differently than Markdown does.
+const html = /(?<!\]\()<[a-z\/!?]/i;
+const otherLink = /\]\(|\]\[|^ {0,3}\[[^\]]+\]:|:\/\/|\bwww\.|\bhref\b|`/i;
+const unreadLink = text => text.split('\n').find(line => line.includes('\\`'))
+  ?? stripCode(text).split('\n').find(line => html.test(line))
+  ?? inlineLinks(text).rest.split('\n').find(line => otherLink.test(line));
+
+// The records a trial record's detail links: `files` are tracked or pinned and
+// this check can find them, `linear` are documents it cannot read. A detail with
+// a link this check cannot follow has none.
+export function recordLinks(detail) {
+  const links = unreadLink(detail) === undefined ? destinations(detail) : [];
+  return {
+    files: links.filter(link => pinnedUrl.test(link) || !/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(link)),
+    linear: links.filter(link => linearUrl.test(link)),
+  };
+}
+
+// What is wrong with a file pinned at `commit`, or null: the commit must be in
+// the history of HEAD, hold the file and, with an anchor, that heading.
+export function pinnedProblem({ commit, path, anchor }, cwd = root) {
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    git('merge-base', '--is-ancestor', commit, 'HEAD');
+  } catch {
+    return 'is pinned at a commit that is not in the history of this checkout';
+  }
+  let text;
+  try {
+    if (git('cat-file', '-t', `${commit}:${path}`).trim() !== 'blob') return 'is not a file at that commit';
+    text = git('cat-file', 'blob', `${commit}:${path}`);
+  } catch {
+    return 'does not exist at that commit';
+  }
+  return anchor && !anchors(text).has(anchor) ? 'has no such heading at that commit' : null;
+}
 
 // The rows of the first table under a `## heading`, as arrays of trimmed cells.
 export function sectionTable(markdown, heading) {
@@ -136,7 +185,7 @@ export function coverageCapabilities(map) {
 
 // `jobs`, when given, lists the hosted jobs: each must have one owning family.
 // Unmet mandatory proofs go to `blockers` when it is given, else to the issues.
-export function checkEvidence(markdown, map, { exists = () => true, jobs, blockers } = {}) {
+export function checkEvidence(markdown, map, { exists = () => true, pinned = () => null, jobs, blockers } = {}) {
   const issues = [];
   const vocabulary = sectionTable(markdown, 'Vocabulary');
   const families = sectionTable(markdown, 'Families');
@@ -147,6 +196,12 @@ export function checkEvidence(markdown, map, { exists = () => true, jobs, blocke
     if (!table) issues.push(`${evidencePath} has no ${name} table`);
   }
   if (issues.length) return issues;
+  const unread = unreadLink(markdown);
+  if (unread !== undefined) issues.push(`Write links as [text](address) on one line, without HTML; this check cannot read: ${unread.trim()}`);
+  for (const [url, commit, path, anchor] of destinations(markdown).map(link => pinnedUrl.exec(link)).filter(Boolean)) {
+    const problem = pinned({ commit, path, anchor });
+    if (problem) issues.push(`${url} ${problem}`);
+  }
 
   const terms = new Set(vocabulary.rows.map(([term]) => codes(term)[0]).filter(Boolean));
   if (!terms.has(trialTerm)) issues.push(`The vocabulary has no \`${trialTerm}\` term`);
@@ -196,6 +251,8 @@ export function checkEvidence(markdown, map, { exists = () => true, jobs, blocke
     issues.push(`The matrix columns must be ${platforms.join(', ')}`);
   }
   const cells = new Map();
+  // Cells whose trial record is a file this check can find.
+  const recorded = new Set();
   for (const [id, ...row] of matrix.rows) {
     const name = codes(id)[0];
     if (!family.has(name)) issues.push(`Matrix row ${id} names no family`);
@@ -211,11 +268,14 @@ export function checkEvidence(markdown, map, { exists = () => true, jobs, blocke
         if (!terms.has(term)) issues.push(`Matrix cell ${where} uses \`${term}\`, which is not in the vocabulary`);
         if (term !== trialTerm) continue;
         // (c) a trial record links its record and gives its revision.
-        const links = [...detail.matchAll(/\]\(([^)\s#]+)(?:#[^)\s]*)?\)/g)].map(match => match[1]).filter(link => !/^[a-z]+:/i.test(link));
-        if (!links.length) issues.push(`Trial record ${where} links no record file`);
-        for (const link of links) {
-          const path = posix.normalize(posix.join(posix.dirname(evidencePath), link));
-          if (!exists(path)) issues.push(`Trial record ${where} links ${link}, which is not a tracked file`);
+        const { files, linear } = recordLinks(detail);
+        if (!files.length && !linear.length) issues.push(`Trial record ${where} links no record file`);
+        if (files.length) recorded.add(where);
+        for (const link of files) {
+          if (pinnedUrl.test(link)) continue;
+          const file = link.split('#')[0];
+          const path = posix.normalize(posix.join(posix.dirname(evidencePath), file));
+          if (!exists(path)) issues.push(`Trial record ${where} links ${file}, which is not a tracked file`);
         }
         const fields = codes(detail);
         if (name === 'installer') {
@@ -253,7 +313,10 @@ export function checkEvidence(markdown, map, { exists = () => true, jobs, blocke
       else accepted.push(term);
     }
     const cell = cells.get(name)?.[index] ?? '';
-    if (!cellTerms(cell).terms.some(({ term }) => accepted.includes(term))) {
+    const met = cellTerms(cell).terms.map(({ term }) => term).filter(term => accepted.includes(term));
+    if (met.length && met.every(term => term === trialTerm) && !recorded.has(`${name} on ${column}`)) {
+      unmet.push(`Mandatory proof for ${name} on ${column} has only a Linear record, which no check can read: also link the trial's result file`);
+    } else if (!met.length) {
       unmet.push(`Mandatory proof for ${name} on ${column} has no ${accepted.map(term => `\`${term}\``).join(' or ')}`);
     }
   }
@@ -301,7 +364,7 @@ function main(parse) {
   const read = path => readFileSync(root + path, 'utf8');
   const core = parse(read('.github/workflows/core.yaml'));
   const jobs = ['validate', ...Object.keys(core.jobs).map(id => 'core/' + id)];
-  const { issues, blockers } = evaluate(read(evidencePath), parse(read(coveragePath)), { exists: path => tracked.has(path), jobs }, release);
+  const { issues, blockers } = evaluate(read(evidencePath), parse(read(coveragePath)), { exists: path => tracked.has(path), pinned: pinnedProblem, jobs }, release);
   for (const issue of issues) console.error(issue);
   const report = blockerReport(blockers, release);
   process.stdout.write(report);

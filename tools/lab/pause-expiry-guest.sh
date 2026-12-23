@@ -6,7 +6,7 @@
 # writes are one lab sleep request, which `sleep-request` creates for the
 # supervisor and `sleep-clear` removes again. It never signals, stops, pauses,
 # resumes or starts a process or VM, never connects to QMP and changes no
-# rule or unit. See tools/lab/cluster.md#rehearse-a-vm-pause-past-expiry.
+# rule or unit.
 # shellcheck disable=SC2016 # jq expands its own variables.
 set -euo pipefail
 export LC_ALL=C

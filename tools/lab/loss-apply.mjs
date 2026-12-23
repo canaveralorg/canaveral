@@ -1,5 +1,5 @@
 // Applies a qualified measured-lab loss timing profile to the managed phase1
-// deployment. See docs/lab.md#apply-a-lab-loss-timing-profile.
+// deployment.
 //
 // Usage: node loss-apply.mjs apply [--spare=cvl-lab-c4] DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
 //

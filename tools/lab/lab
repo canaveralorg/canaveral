@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux rehearsal lab harness. See docs/lab.md.
+# Linux rehearsal lab harness.
 #
 # The harness holds these invariants. lab.test.mjs tests each one against a
 # stubbed limactl; none of them has been checked against a running Lima here.
@@ -81,7 +81,6 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab fault NAME PEER MODE EVIDENCE_DIR [SECONDS]
        tools/lab/lab fault-group FROM_CSV TO_CSV MODE TOPOLOGY EVIDENCE_DIR SECONDS
        tools/lab/lab fault-heal ID
-       tools/lab/lab cluster
        tools/lab/lab --help
 
 NAME is cvl-lab- followed by 1–24 lowercase letters, digits or hyphens
@@ -138,7 +137,6 @@ CANAVERAL_LAB_PROFILE=cluster enables three smaller guests in a dedicated home.
 CANAVERAL_LAB_PROFILE=phase1 enables nested KVM in a fresh dedicated home:
 cvl-lab-c1 through cvl-lab-c4 are controls, cvl-lab-h1 and cvl-lab-h2 are hosts.
 Forward runs until stopped and binds only to 127.0.0.1 on the Mac.
-Cluster prints the rehearsal recipe without creating guests.
 Networks-native, mesh-native and executor-native check that REF holds
 their suite, then sync it and run that suite in a running guest.
 Fault targets two distinct ready, running lab guests. Modes are partition,
@@ -166,10 +164,6 @@ if [[ $# == 0 || ( $# == 1 && $1 == --help ) ]]; then
   exit 0
 fi
 verb=$1
-if [[ $verb == cluster && ( $# == 1 || ( $# == 2 && $2 == --help ) ) ]]; then
-  cat "$(dirname "${BASH_SOURCE[0]}")/cluster.md"
-  exit
-fi
 case "$verb" in
   create|start|stop|destroy|list|clean|sync|run|forward|container-runtime|networks-native|mesh-native|executor-native|fault|fault-group|fault-heal)
     if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;

@@ -4,7 +4,6 @@
  * candidate on this machine with the archive's own installer, signs in once
  * through the API and removes it again, recording each step. It needs root
  * through `sudo -n` and changes the machine; run it on a disposable runner.
- * See docs/releasing.md.
  */
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';

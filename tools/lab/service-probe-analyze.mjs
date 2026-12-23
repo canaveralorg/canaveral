@@ -1,6 +1,5 @@
 // Offline analysis of one tools/lab/service-probe-guest.sh run around an
-// operator-recorded outage. See
-// tools/lab/service-probe.md#analyse-an-interruption.
+// operator-recorded outage.
 //
 // It reads one local JSONL file and prints one JSON report. It opens no
 // socket, starts no process, writes no file and changes no state. It reports
@@ -17,7 +16,7 @@ export const REPORT = 'canaveral-lab-service-probe-analysis/v1';
 export const BOOT_STEP_NS = 10_000_000n;
 // The controlled cuts this analysis covers, each healed by normal cleanup.
 export const CUTS = Object.freeze({ '10s': 10_000_000_000n, '40s': 40_000_000_000n });
-// The run guidance of service-probe.md: sample at least 10 s before the cut
+// The run guidance: sample at least 10 s before the cut
 // and at least 30 s after it heals. Used for coverage only, never for grading.
 export const GUIDANCE = Object.freeze({ before_ns: 10_000_000_000n, after_ns: 30_000_000_000n });
 export const MAX_BYTES = 64 * 1024 * 1024;

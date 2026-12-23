@@ -1,108 +1,192 @@
-# Canaveral service installer
+# Install the Canaveral service
 
-This crate installs the running daemon executable as a launchd job on Apple silicon macOS or a systemd unit on Linux. It provisions an unprivileged user and dedicated primary group, records ownership, and reconciles interrupted changes. The daemon CLI integration is described in [INTEGRATION.md](INTEGRATION.md).
+`canaverald install` sets up the daemon as a launchd job on Apple silicon
+macOS or a systemd unit on Linux (x86-64 or arm64). It creates an
+unprivileged service account and listens on `127.0.0.1:8080`. See the
+[daemon](../README.md) for configuration.
 
-The dedicated group is named `cvl-` and 26 hexadecimal digits of the installation's account marker. 0.10.0-rc.1 named it `cnv-` and the same digits. The manifest records the prefix with the account (`"group_prefix": "cvl"`); an rc.1 manifest has no such field and means `cnv`. An upgrade, repair or uninstall keeps the recorded prefix: it never renames the group or changes its GID, so the user, group and file ownership stay as provisioned. An rc.1 manifest's account object and `account_sha256` stay as written; the rest of the manifest changes with the release. The installer never guesses between prefixes: a group under the other name is refused as foreign. A fresh install after a purge uses `cvl`. Every 0.10 release accepts `cnv`. A later release keeps accepting it until it ships a migration: renaming the group in place with the same GID, or refusing it with instructions.
+## The install script
 
-A same-version install verifies or repairs the service. Joining modes stage the account, managed configuration and executable before the service definition. The existing enrolment and learner admission commands run under that account. See [the joining procedure](INTEGRATION.md#install-a-member-into-an-existing-cluster). An upgrade verifies health for the journaled role before committing. A failed upgrade restores the previous executable and service definition.
+[`install.sh`](../../../../tools/release/install.sh) is published with every
+release and covered by `SHA256SUMS`. The published 0.10.0-rc.1 script below
+installs only the daemon. Its CLI remains in the archive.
 
-On Linux, `host-join` also provisions the dedicated `canaveral-supervisor`
-account and starts `canaveral-supervisor.service` after enrolment succeeds.
-The installer keeps the supervisor executable and protocol version in the
-release journal. A daemon-only upgrade or rollback keeps the same supervisor
-image running. Bump the supervisor protocol version when the wire or service
-contract requires replacement. Replacing the supervisor fences the slice
-until package 16 adds drain-first maintenance.
-The supervisor fences surviving VM scopes in `canaveral-vm.slice` before it
-accepts requests and again on stop. Keep-state removal preserves the supervisor
-journal and account. Purge removes them. The single-node bootstrap retains
-its existing unit, account and configuration bytes. Joining control nodes
-keep their existing service. The [Apple host trial](../../../../tools/lab/cluster-results.md#supervised-apple-host-on-21-december-2026)
-used a separate test supervisor. Installed macOS services still lack
-protected VM containment and admission.
+```sh
+version=0.10.0-rc.1
+curl -fsSLo install.sh "https://github.com/seventwo-studio/canaveral/releases/download/v$version/install.sh" &&
+  sh install.sh --version "$version"
+```
 
-Upgrades compare the state formats of both releases: the SQLite schema, the Raft log format and the snapshot format. By default, all three must match and be known. `--allow-state-format-change` permits a change. The installer then copies the stopped state into its root-only asset directory before the new release starts. If the upgrade rolls back, it restores that copy before the previous release starts, so the previous release never opens state it cannot read. Writes the new release accepted after the copy are discarded by that rollback. The copy needs free space equal to the state's size, and a failed copy leaves the old release in place. A successful upgrade deletes the copy.
+Without `--version` it takes the latest release. It checks the signature with
+cosign, which you must install first, then the archive checksum, and runs
+`canaverald install` with `sudo`. `--checksum-only` skips the signature. The
+checksums then show the download is intact, not who made it.
 
-The daemon keeps SQLite and its sidecars in the private `store/` subdirectory of the state directory. Uninstall keeps state and its account. Run `uninstall --purge` to remove state after confirming the installation name from the live daemon, or `uninstall --purge-all-state-without-confirmation` to remove it without prompting. The lock directory and its mode-0600 file remain to coordinate subsequent installer invocations.
+The script in the current source tree also installs the CLI, as
+`canaveral` and `cvl` under `/usr/local/bin`. Use `--prefix DIR` or
+`CANAVERAL_PREFIX` for another place. It never replaces a file it did not
+install. `sh install.sh --uninstall-cli` removes only the CLI.
+`CANAVERAL_RELEASES_URL` names a mirror. `CANAVERAL_SUDO` names the command
+that gains root (empty for none).
 
-Run the portable installer tests with `cargo test -p canaveral-install --locked`. The [native trial](TRIAL.md) checks service startup, OS account provisioning, privileges, logging, rollback and power-loss recovery on disposable machines.
+## Install from an archive
 
-### Replicated installations
+Run the verified executable from a directory outside the installation.
 
-The database upgrade from schema 56 to 57 also moves peers from
-`canaveral-store/32` to `canaveral-store/33`. This changes the
-replication protocol, including its VM dispatch variant. Old and new
-voters cannot replicate with each other. A rolling upgrade across this
-boundary is unsupported. Plan for loss of quorum. The installer's
-`--allow-state-format-change` flag permits a local state change only.
-It cannot make a mixed group available or coordinate rollback across
-nodes.
+```sh
+sudo ./canaverald install
+```
 
-## Invariants
+It prints the path of the setup credential file when one is pending. Running
+the same command again verifies or repairs the service. If it is interrupted,
+run it again.
 
-The installer runs as root. Three invariants govern every change to it.
+| | Linux | macOS |
+| --- | --- | --- |
+| Service | `canaveral-core.service` | `system/com.canaveral.core` |
+| Account | `canaveral-core` | `_canaveral_core` |
+| Binary | `/usr/lib/canaveral-core/canaverald` | `/Library/Application Support/Canaveral Core/canaverald` |
+| State | `/var/lib/canaveral-core` | `/Library/Application Support/Canaveral Core/state` |
+| Configuration | `/etc/canaveral-core/config.json` | `/Library/Application Support/Canaveral Core/config.json` |
+| Logs | systemd journal | `/Library/Application Support/Canaveral Core/logs` |
 
-**I. Root never resolves a path that a less privileged party can influence.** Every filesystem action as root opens the host root once and walks one component at a time with `openat(O_NOFOLLOW | O_DIRECTORY)`. Each directory descriptor is verified before use: a directory owned by root, not writable by group or others, and on macOS without an ACL entry that grants write access. The final action is relative to that verified parent descriptor. Nothing is reopened by name after it was checked. On Linux, a POSIX ACL that grants write access sets the group mode bits, so the mode check covers it. Recursive removal and the state copy are one descriptor-relative walk. It never follows symlinks, opens each child from its parent's descriptor (with `openat2` and `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV` on Linux where available), and checks the mount of every descriptor it traverses. The candidate's state formats are compiled in. A joining service verifies admission by running the installed image as its dedicated account. The image is read once from a descriptor verified to be the running executable.
+## First setup
 
-**II. At every instant, what boot would start is one consistent release.** The service definition is what boot starts. Before the executable changes, the installer removes the definition durably, which suspends boot activation. It writes the new executable, then the definition last. Boot therefore starts nothing, the previous release with its state, or the new release. A rollback that restores migrated state removes the definition first and writes the previous definition only after the state is back.
+The CLI requires the caller to own the credential file, even under `sudo`, so
+run setup as the service account. That account cannot reach your private
+directories, so give it a copy of the verified CLI and a directory of its own
+for the installation recovery key. Run this next to the extracted `canaveral`,
+on Linux:
 
-**III. Every interruption point leaves a state from which a retry converges.** The journal records each phase before its effects. Every step is idempotent or recognises its own partial result. The fixture tests inject an interruption after every effect of install, upgrade, migrating upgrade, rollback, uninstall and purge. After each one, they check invariant II, rerun the operation and compare the result with an uninterrupted run. Separate tests interrupt `useradd` and `dsimport` midway.
+```sh
+account=canaveral-core
+state=/var/lib/canaveral-core
+scratch=$(mktemp -d /tmp/canaveral-setup.XXXXXXXX)
+install -m 755 ./canaveral "$scratch/canaveral"
+chmod 711 "$scratch"
+sudo install -d -m 700 -o "$account" "$scratch/keys"
+sudo -u "$account" -- "$scratch/canaveral" --session-file "$scratch/unused" \
+  setup --credential-file "$state/operator-setup.token" \
+  --display-name "Operator" --recovery-key-file "$scratch/keys/recovery-key.txt"
+```
 
-### Root-side operations
+On macOS use `account=_canaveral_core` and
+`state="/Library/Application Support/Canaveral Core/state"`. The 0.10.0-rc.1
+CLI has no `--recovery-key-file`: leave it out.
 
-| Operation | Resolution |
-| --- | --- |
-| `entry`, `read`, `link_target`, `setup_file` | `statat`, `openat(O_NOFOLLOW)` or `readlinkat` on the verified parent descriptor. File type, owner and mode are checked with `fstat` on the opened descriptor. |
-| `atomic_write` | Scratch file created with `openat(O_CREAT \| O_EXCL \| O_NOFOLLOW)` in the verified parent, then `fchown`, `fchmod`, `fsync` (`F_FULLFSYNC` on macOS), `renameat` within the same descriptor and `fsync` of the directory. |
-| `create_directory`, `create_link`, `remove_file`, non-recursive `remove_directory` | `mkdirat`, `symlinkat` or `unlinkat` on the verified parent, then `fsync` of the parent. |
-| `set_directory` | `openat(O_DIRECTORY \| O_NOFOLLOW)` on the verified parent, then `fchmod`, `fchown` and `fsync` on that descriptor. |
-| `children` | The directory itself is opened and verified like an ancestor, then read through its descriptor. |
-| `lock` | `mkdirat` in the verified parent. The lock directory and `lock` file are opened without following symlinks and verified on their descriptors before `flock`. |
-| Recursive `remove_directory` (purge, logs, assets) | One walk with `openat`/`openat2`, `fdopendir` and `unlinkat`. Each traversed descriptor must be on the starting directory's mount, and depth is bounded. |
-| `copy_tree` (state backup and restore) | The same walk. Copies are created with `mkdirat` and `openat(O_CREAT \| O_EXCL \| O_NOFOLLOW)`, symlinks are copied as symlinks, and owners and modes come from `fstat` on the source descriptors. Sockets, FIFOs and devices are skipped. |
-| `preflight` | `fstatvfs` on verified descriptors for `/usr` and `/usr/lib`. |
-| `source_image` | Linux opens `/proc/self/exe`, which procfs resolves to the mapped image itself. macOS asks the kernel for the vnode mapped at the installer's own code, opens the kernel's name for it without following a final symlink, and accepts the descriptor only if its device and inode match. Both refuse an image that others can write. |
-| Candidate state format | Compiled into the daemon and passed to the installer. Nothing is executed. |
-| Installed state format, local status | The installed executable runs as the service account for the state-format, local status and join staging probes. The child drops privileges before it resolves the root-owned path. |
-| Service and account commands | Fixed absolute paths of system tools under root-owned directories. `dsimport` reads its import document from the root-only asset directory. `launchctl bootstrap` and systemd read the definition from a root-owned directory. |
+**Move `recovery-key.txt` offline, keep it secret and check the copy**, then
+remove the scratch directory with `sudo rm -r`. Sign in with
+`canaveral login <account-id>`.
 
-## Interruption points
+## Upgrade
 
-A retry is the same command again: `install` for an interrupted install, upgrade or rollback, and `uninstall` with the same mode for removal. Boot shows what the machine starts if power returns at that point.
+Run the newer release's executable.
 
-After a state-format upgrade saves its backup, keep-state uninstall refuses while the backup is needed for rollback. This also applies if install repeatedly fails in `Prepare` before the new release starts. Correct the reported failure and rerun install to preserve state. If install cannot proceed, purge is the only supported removal mode and deletes both state and its backup.
+```sh
+sudo ./canaverald-next install
+```
 
-| Operation | Interrupted | State left | Boot starts | A retry |
-| --- | --- | --- | --- | --- |
-| Install | Lock, owner marker or first journal written | No installation, or a journal with no operation | Nothing | Recovers scratch files in owned directories and continues |
-| Install | Assets staged, journal `prepare` | Rollback assets partly written | Nothing | Restages the verified copies |
-| Install | Group created, user not | Group record only | Nothing | Verifies the group and creates the user |
-| Install | Inside `useradd`, after passwd and before shadow | Marked passwd line without shadow | Nothing | Recognises the marked record, deletes it with `userdel` and creates the user again |
-| Install | Inside `dsimport` | User or group record without its attributes | Nothing | Recognises the record from the journaled import document, deletes it and imports again. Without the document it is refused as foreign |
-| Install | Directories, config or executable written | Files without a definition | Nothing | Rewrites what differs |
-| Join install | Journal `await_join` | Account, configuration and executable without a definition | Nothing | Returns staged, or verifies enrolment and learner admission before journaling `start` |
-| Join install | Journal `start` before publishing the definition | Verified local join state and complete files | Nothing until the definition is published | Publishes the definition and checks role health |
-| Join install | Failed first activation or interrupted cleanup | The cluster still counts the member. Local cleanup keeps its state | Nothing after cleanup | Retry install, or retire the member before purge |
-| Install | Definition written, journal still `prepare` | Complete files | The new release | Repeats `prepare` without changes, then starts |
-| Install | `start`: enabled or started, health pending | Service running or loaded | The new release | Starts and checks health. A failed first activation removes the service and keeps state |
-| Install | Committed, asset cleanup pending | Unused assets | The new release | Finishes cleanup, then verifies |
-| Upgrade | Journal `prepare`, service stopped | Old files | The old release | Repeats `prepare` |
-| Upgrade | Definition removed, executable old or new | No definition | Nothing | Writes the new executable and definition |
-| Upgrade | New definition written, journal still `prepare` | New files | The new release | Repeats `prepare`, then starts |
-| Upgrade | `start` or health check | New release running | The new release | Checks health, then commits or rolls back |
-| Migrating upgrade | Copying state into the backup | Partial copy, state unchanged | The old release | Deletes the partial copy and copies again |
-| Migrating upgrade | Backup journaled as saved | Complete copy | The old release | Continues as an upgrade |
-| Migrating upgrade | After the new release started | State possibly migrated | The new release | Checks health, then commits or rolls back. Ordinary uninstall refuses until install resolves it |
-| Rollback | Journal `restore`, definition removed | New executable, no definition | Nothing | Stops the service and restores |
-| Rollback | Restoring state | State partly removed or copied | Nothing | Removes the state and copies the backup again |
-| Rollback | State restored and journaled | Restored state | Nothing | Does not restore again, so writes after a later boot are kept |
-| Rollback | Previous executable or definition written | Previous files | The previous release, or nothing until the definition is written | Repeats the restore of files, then starts the previous release |
-| Rollback | `restore_start` | Previous release running | The previous release | Starts, checks health and reports the rollback |
-| Uninstall | Journal `remove`, service stopped or disabled | Files present | The installed release until the definition is removed | Continues the removal |
-| Uninstall | Definition removed | Executable, assets | Nothing | Removes the executable, logs and release assets, then marks the journal inactive. A `dsimport` document from an interrupted install stays until the record it identifies is completed or purged |
-| Purge | Any uninstall step | As above | As above | Continues |
-| Purge | Deleting state | State partly deleted | Nothing | Walks the state again from the top |
-| Purge | User deleted, group not | Group record only | Nothing | Deletes the group |
-| Purge | Journal deleted, owner marker left | Owner marker only | Nothing | Releases the marker |
+The installer compares the state formats of both releases. If the new release
+does not start, it restores the previous binary and service definition.
 
-The fake root models each removal walk as one step and each copied entry as one step. The native walks are restartable: removal skips entries that have already gone, and a copy starts again from an empty destination.
+A release that changes a state format needs
+`--allow-state-format-change`. The installer then copies the stopped state
+first, which needs free space equal to the state's size.
+
+## Roll back
+
+If an upgrade of a **running service** fails, it rolls back by itself. With a
+format change it also restores the state copy. **Writes the new release
+accepted after the copy are lost.** A successful upgrade deletes the copy, and
+the installer refuses a downgrade. Back up the state before an upgrade if you
+may need to go back.
+
+**There is no automatic copy or rollback when you install over state that an
+uninstall kept.** A newer release can then change that state for good. Make
+your own backup of the state directory first.
+
+Replicated clusters: `--allow-state-format-change` permits a local change
+only. It cannot keep a mixed group available or coordinate rollback across
+nodes. A rolling upgrade across a replication protocol change, such as
+database schema 56 to 57, is unsupported. Plan for loss of quorum.
+
+## Uninstall
+
+To remove the service and keep its state and account:
+
+```sh
+sudo ./canaverald uninstall
+```
+
+**A purge permanently deletes the database and the configuration.** It asks you
+to type the installation name, which needs a healthy daemon:
+
+```sh
+sudo ./canaverald uninstall --purge
+```
+
+If the daemon no longer runs, `--purge-all-state-without-confirmation` in
+place of `--purge` deletes everything **without asking**.
+
+While an unfinished format upgrade still needs its state copy, plain
+`uninstall` refuses. Fix the reported error and run `install` again. If that
+cannot work, only a purge removes the service, and it deletes the state and
+the copy.
+
+## Joining an existing cluster (preview)
+
+The mode and network settings are fixed for a state directory. Remove a member
+through the cluster before you delete its state. To add a host, on Linux:
+
+```sh
+sudo ./canaverald install --mode host-join --stage
+sudo -u canaveral-core /usr/lib/canaveral-core/canaverald join --system < private-offer
+sudo ./canaverald install
+```
+
+A control node needs more steps, because the cluster must admit it first:
+
+1. Run `install --mode control-join --stage --network-config JSON`. The JSON
+   sets `replication_bind`.
+2. Enrol it with `join --system` as above, using an offer with control
+   disabled, then grant it the control role through the existing cluster.
+3. As the service account, run the staged executable with
+   `control-request --system --replication-address ADDRESS:PORT`, the same
+   address as `replication_bind`. It prints an `AddLearner` change.
+4. On the existing cluster, commit that change in two calls of
+   `canaveral --operation-id ID node membership REQUEST.json`. Choose one new
+   UUID as `ID` and use it for both. `REVISION` is the `term`, `index` and
+   `leader` of the current membership, from
+   `canaveral node control-set --output json`. The first file holds
+   `{"action":"prepare","expectedRevision":REVISION,"change":CHANGE}`, the
+   second `{"action":"apply","expectedRevision":REVISION}`.
+5. Run `sudo ./canaverald install` again. It checks the admission before it
+   starts the service. Wait until the node has caught up before you promote it.
+
+## Verify a download
+
+Use the tag of the release you downloaded. For the first release candidate,
+follow these steps in the directory containing the files.
+
+1. Check the signature in `SHA256SUMS.sigstore.json` over `SHA256SUMS`
+   against the identity of the release workflow at the release tag. The
+   install script runs the same command.
+
+   ```sh
+   cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+     --certificate-identity https://github.com/seventwo-studio/canaveral/.github/workflows/release.yaml@refs/tags/v0.10.0-rc.1 \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+     SHA256SUMS
+   ```
+
+2. Check the archive against the signed checksums. Set `archive` to the exact
+   name of the file you downloaded. It must print that name and `OK`.
+
+   ```sh
+   archive=canaveral-0.10.0-rc.1-linux-x86_64.tar.gz
+   awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum --check        # Linux
+   awk -v file="$archive" '$2 == file' SHA256SUMS | shasum -a 256 --check    # macOS
+   ```
+
+The checksums alone detect a damaged download. They do not show who made the
+release.
