@@ -7841,6 +7841,7 @@ coverage:
       - job: core/console
         tests:
           - installation::an_operator_sees_the_settings_and_the_diagnostics
+          - installation::installed::loads_installation_from_local_daemon
           - installation::only_an_operator_reads_the_installation
           - installation::a_refused_read_says_why_and_reads_again
           - installation::an_operator_renames_the_installation

@@ -420,7 +420,8 @@
     ],
     "core/console": [
       "console",
-      "sdk"
+      "sdk",
+      "foundation"
     ],
     "core/sdk": [
       "sdk"
