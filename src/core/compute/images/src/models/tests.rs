@@ -4,6 +4,8 @@ use std::io::Read;
 use std::os::unix::fs::{symlink, MetadataExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod transfers;
+
 fn op(value: u64) -> OperationId {
     OperationId::new(value).unwrap()
 }
@@ -121,13 +123,13 @@ async fn model_staging_refuses_insufficient_disk_space_and_can_retry() {
     assert_eq!(
         cache
             .cache
-            .fetch_with_allocation(
+            .fetch_with_stage(
                 model.image(),
                 larger_than_disk,
                 op(1),
                 Arc::new(LocalOrigin(Mutex::new(None))),
                 &cancellation,
-                true,
+                Stage::Preallocated(None),
             )
             .await,
         Err(Error::DiskFull)
