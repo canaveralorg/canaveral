@@ -22,10 +22,11 @@ pub(super) async fn get<S: Store>(
 ) -> ApiResult<Response> {
     let Options { output } = serde_urlencoded::from_str(query.unwrap_or_default())
         .map_err(|_| ErrorCode::InvalidRequest)?;
-    let mut service = authorised(state, actor, object).await?;
     let Some(output) = output else {
+        let service = read(state, actor, QueryKind::Get(Subject::Object(object))).await?;
         return resource_response(StatusCode::OK, Resource::Permanent(service));
     };
+    let mut service = read(state, actor, QueryKind::ServiceOutput(object)).await?;
     let relay = state.diagnostics.as_ref().and_then(|d| d.output.as_deref());
     let mut tails = unavailable(&service);
     // Keep an admission slot until the JSON response has been constructed.
@@ -56,7 +57,7 @@ pub(super) async fn get<S: Store>(
         {
             // A revocation or deletion while the host was answering must
             // take effect before any bytes are returned.
-            let latest = authorised(state, actor, object).await?;
+            let latest = read(state, actor, QueryKind::ServiceOutput(object)).await?;
             tails = if latest.state == service.state
                 && latest.generation == service.generation
                 && latest.replica_steps == service.replica_steps
@@ -84,16 +85,13 @@ pub(super) async fn get<S: Store>(
     Ok(response)
 }
 
-async fn authorised<S: Store>(
+/// The service under `kind`, which names the access the caller needs.
+async fn read<S: Store>(
     state: &State<S>,
     actor: Actor,
-    object: Object,
+    kind: QueryKind,
 ) -> ApiResult<Box<PermanentResource>> {
-    match state
-        .read(actor, QueryKind::Get(Subject::Object(object)))
-        .await?
-        .value
-    {
+    match state.read(actor, kind).await?.value {
         View::Resource(Resource::Permanent(service)) => Ok(service),
         _ => Err(ErrorCode::Internal.into()),
     }
@@ -238,7 +236,7 @@ mod tests {
             self.reads.fetch_add(1, Ordering::Relaxed);
             assert!(matches!(query.actor, Actor::Anonymous));
             assert!(
-                matches!(query.kind, QueryKind::Get(Subject::Object(object)) if object == self.object)
+                matches!(query.kind, QueryKind::Get(Subject::Object(object)) | QueryKind::ServiceOutput(object) if object == self.object)
             );
             Ok(Err(ErrorCode::Unauthenticated))
         }
@@ -309,7 +307,7 @@ mod tests {
             }
             let resource = || Resource::Permanent(Box::new(service.clone()));
             let value = match query.kind {
-                QueryKind::Get(Subject::Object(object)) => {
+                QueryKind::Get(Subject::Object(object)) | QueryKind::ServiceOutput(object) => {
                     assert_eq!((query.actor, object), (self.reader, self.object));
                     if self.revoked.load(Ordering::Relaxed) {
                         return Ok(Err(ErrorCode::NotFound));

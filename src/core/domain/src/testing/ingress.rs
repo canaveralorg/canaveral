@@ -458,6 +458,42 @@ pub async fn ingress_conformance_at_checkpoint<F, Fut>(
         .await,
         Applied::Resource(Resource::ProjectMember(_))
     ));
+    // Only an owner can hold the permission to publish.
+    assert_eq!(
+        send(
+            store,
+            at,
+            owner,
+            692,
+            None,
+            Mutation::SetIngressPermission {
+                member: project_member,
+                allowed: true,
+            }
+        )
+        .await,
+        Applied::Rejected(ErrorCode::IngressInvalid)
+    );
+    assert_eq!(
+        send(store, at, publisher, 693, None, publish(contender)).await,
+        Applied::Rejected(ErrorCode::Forbidden)
+    );
+    assert!(matches!(
+        send(
+            store,
+            at,
+            owner,
+            694,
+            Some(1),
+            Mutation::EditProjectMember {
+                project,
+                member_id: project_member.id,
+                role: ProjectRole::Owner,
+            }
+        )
+        .await,
+        Applied::Resource(Resource::ProjectMember(_))
+    ));
     assert_eq!(
         send(
             store,
@@ -477,7 +513,9 @@ pub async fn ingress_conformance_at_checkpoint<F, Fut>(
         send(store, at, publisher, 675, None, publish(contender)).await,
         Applied::Rejected(ErrorCode::IngressPortTaken)
     );
-    for (seq, version, role) in [(676, 1, ProjectRole::Viewer), (677, 2, ProjectRole::Member)] {
+    // Losing the owner role drops the permission, so a later owner role does
+    // not bring it back.
+    for (seq, version, role) in [(676, 2, ProjectRole::Member), (677, 3, ProjectRole::Owner)] {
         assert!(matches!(
             send(
                 store,

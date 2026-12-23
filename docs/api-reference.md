@@ -2705,7 +2705,7 @@ Query parameters:
 
 | Name | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `output` | one of `last_exit`, `running` | no | Request bounded host-local output and select which tail to prefer for each replica. Omit this parameter to skip the host read. |
+| `output` | one of `last_exit`, `running` | no | Request bounded host-local output and select which tail to prefer for each replica. Omit this parameter to skip the host read. Setting it also requires read_service_output, which members and viewers do not have. |
 
 Success: `200`: `ServiceResource`.
 

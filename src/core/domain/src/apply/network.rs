@@ -208,7 +208,7 @@ pub(in crate::apply) fn forget_project(
 }
 
 /// Forget a project member's ingress permission, when the member is deleted
-/// or demoted to Viewer.
+/// or no longer a project owner.
 pub(in crate::apply) fn forget_member_permission(plan: &mut Plan, member: Object) {
     plan.put(RecordKey::IngressPermission(member), Record::Pruned);
 }

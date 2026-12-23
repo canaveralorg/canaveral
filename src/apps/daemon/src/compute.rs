@@ -8,6 +8,8 @@
 
 mod journal;
 pub mod media;
+#[cfg(any(target_os = "linux", test))]
+pub mod microvm;
 pub mod protected;
 pub mod spec;
 mod vm_driver;

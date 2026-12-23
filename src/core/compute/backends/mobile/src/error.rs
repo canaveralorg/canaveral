@@ -37,6 +37,8 @@ pub enum Code {
     /// A host record cannot be read or written.
     Storage,
     NoPort,
+    /// Host memory pressure or estimated available memory prevents admission.
+    NoMemory,
     ToolUnavailable,
     /// The supervisor refused and proved that it started nothing.
     LaunchRefused,
@@ -80,6 +82,7 @@ impl MobileError {
                 | Code::StopUnconfirmed
                 | Code::RemovalIncomplete
                 | Code::NoPort
+                | Code::NoMemory
                 | Code::ObservationUnavailable
         )
     }

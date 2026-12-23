@@ -99,7 +99,8 @@ impl NodeScreen {
     }
 
     fn open(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
-        self.dialog = Some(change_dialog::open(change, window, cx).downgrade());
+        self.dialog =
+            Some(change_dialog::open_versioned(change, Default::default(), window, cx).downgrade());
     }
 
     /// Opens the dialog that edits the node's name, roles and budgets. It
@@ -108,8 +109,10 @@ impl NodeScreen {
         let (Some(live), Some(usage)) = (self.node().cloned(), self.usage().cloned()) else {
             return;
         };
-        let node = live.read(cx).state().loaded().cloned();
-        let entry = |pick: fn(&Node) -> String| node.as_ref().map(pick).unwrap_or_default();
+        let Some(node) = live.read(cx).state().loaded().cloned() else {
+            return;
+        };
+        let entry = |pick: fn(&Node) -> String| pick(&node);
         let change = Change {
             title: words::EDIT_TITLE,
             intro: words::EDIT_INTRO,
@@ -143,7 +146,7 @@ impl NodeScreen {
                     ephemeral: &values[3],
                     headroom: &values[4],
                 };
-                api::edit_node(&live, &usage, &values[0], &values[1], &budgets, cx)
+                api::edit_node(&live, &usage, &node, &values[0], &values[1], &budgets, cx)
             }),
             describe: change_dialog::describe,
             clear_on_refusal: false,
@@ -157,11 +160,11 @@ impl NodeScreen {
         let Some(live) = self.node().cloned() else {
             return;
         };
-        let identity = live
-            .read(cx)
-            .state()
-            .loaded()
-            .map(|node| node.cluster.identity.clone());
+        let Some(node) = live.read(cx).state().loaded() else {
+            return;
+        };
+        let (id, version) = (node.id, node.version);
+        let identity = &node.cluster.identity;
         let change = Change {
             title: words::ROTATE_TITLE,
             intro: words::ROTATE_INTRO,
@@ -169,22 +172,13 @@ impl NodeScreen {
                 field(
                     "mesh-key",
                     words::MESH_KEY,
-                    identity
-                        .as_ref()
-                        .map(|identity| identity.mesh_public_key.clone())
-                        .unwrap_or_default(),
+                    identity.mesh_public_key.clone(),
                 ),
-                field(
-                    "endpoints",
-                    words::ENDPOINTS,
-                    identity
-                        .map(|identity| identity.endpoints.join(", "))
-                        .unwrap_or_default(),
-                ),
+                field("endpoints", words::ENDPOINTS, identity.endpoints.join(", ")),
             ],
             submit: words::ROTATE_SUBMIT,
             send: Box::new(move |values, cx| {
-                api::rotate_identity(&live, &values[0], &values[1], cx)
+                api::rotate_identity(&live, id, version, &values[0], &values[1], cx)
             }),
             describe: change_dialog::describe,
             clear_on_refusal: false,
@@ -198,6 +192,10 @@ impl NodeScreen {
         let Some(live) = self.node().cloned() else {
             return;
         };
+        let Some(node) = live.read(cx).state().loaded() else {
+            return;
+        };
+        let (id, version) = (node.id, node.version);
         let (title, intro, submit) = if force {
             (
                 words::FORCE_REMOVE_TITLE,
@@ -212,7 +210,7 @@ impl NodeScreen {
             intro,
             fields: Vec::new(),
             submit,
-            send: Box::new(move |_, cx| api::remove_node(&live, force, cx)),
+            send: Box::new(move |_, cx| api::remove_node(&live, id, version, force, cx)),
             describe: change_dialog::describe,
             clear_on_refusal: false,
         };

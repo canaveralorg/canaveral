@@ -890,9 +890,9 @@ fn tenant(reader: &impl Reader, identity: Identity, command: &CommandV2) -> Deci
     let TenantEffects {
         removed_project,
         removed_members,
-        demoted_to_viewer,
+        no_longer_publisher,
     } = effects;
-    if let Some(member) = demoted_to_viewer {
+    if let Some(member) = no_longer_publisher {
         network::forget_member_permission(&mut plan, member);
     }
     match removed_project {

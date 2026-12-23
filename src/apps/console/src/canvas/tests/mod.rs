@@ -1,0 +1,373 @@
+mod counter;
+mod readout;
+
+use super::*;
+use std::{fs, path::Path};
+
+const COUNTER: BlockId = BlockId(1);
+const READOUT: BlockId = BlockId(2);
+const OTHER_COUNTER: BlockId = BlockId(3);
+
+fn endpoint(block: BlockId, port: &str) -> Endpoint {
+    Endpoint {
+        block,
+        port: port.into(),
+    }
+}
+
+fn points() -> (Endpoint, Endpoint) {
+    (
+        endpoint(COUNTER, counter::OUTPUT),
+        endpoint(READOUT, readout::INPUT),
+    )
+}
+
+fn fixture() -> (
+    Canvas,
+    std::rc::Rc<counter::CounterState>,
+    std::rc::Rc<readout::ReadoutState>,
+) {
+    let mut registry = Registry::default();
+    let counter = counter::register(&mut registry);
+    let readout = readout::register(&mut registry);
+    let mut canvas = Canvas::new(registry);
+    canvas.observe_block(COUNTER, counter::KIND).unwrap();
+    canvas.observe_block(READOUT, readout::KIND).unwrap();
+    canvas.observe_block(OTHER_COUNTER, counter::KIND).unwrap();
+    (canvas, counter, readout)
+}
+
+struct Unanswered;
+
+impl Provider for Unanswered {
+    fn visual(&self, _: BlockId, _: Zoom) -> BlockVisual {
+        panic!("no visual should be requested without look permission");
+    }
+}
+
+#[test]
+fn registrations_refuse_duplicate_kinds_and_ambiguous_ports() {
+    let mut registry = Registry::default();
+    counter::register(&mut registry);
+    assert_eq!(
+        registry.register(
+            BlockKind {
+                name: counter::KIND,
+                ports: &[]
+            },
+            Unanswered
+        ),
+        Err(RegistrationError::DuplicateKind(counter::KIND))
+    );
+    const PORT: Port = Port {
+        name: "value",
+        kind: PortType("number"),
+        direction: Direction::Input,
+        capacity: None,
+    };
+    assert_eq!(
+        registry.register(
+            BlockKind {
+                name: readout::KIND,
+                ports: &[PORT, PORT]
+            },
+            Unanswered
+        ),
+        Err(RegistrationError::DuplicatePort("value"))
+    );
+    readout::register(&mut registry);
+    let mut canvas = Canvas::new(registry);
+    canvas.observe_block(COUNTER, counter::KIND).unwrap();
+    assert!(canvas.observe_block(COUNTER, readout::KIND).is_err());
+    assert_eq!(canvas.ports(COUNTER).unwrap()[0].name, counter::OUTPUT);
+    for (zoom, detail) in [
+        (Zoom::Normal, Some("Counting".into())),
+        (Zoom::Overview, None),
+    ] {
+        assert_eq!(
+            canvas.view(COUNTER, zoom),
+            Some(BlockView::Known(BlockVisual {
+                label: "Counter 1".into(),
+                detail
+            }))
+        );
+    }
+}
+
+#[test]
+fn independent_providers_submit_only_from_the_starting_point() {
+    let (mut canvas, counter, readout) = fixture();
+    let (start, end) = points();
+    let id = canvas.draft_connection(start.clone(), end.clone()).unwrap();
+    assert_eq!(canvas.connection_state(id), Some(&ConnectionState::Draft));
+    assert!(counter.submissions.borrow().is_empty());
+    canvas.submit_connection(id).unwrap();
+    assert_eq!(canvas.connection_state(id), Some(&ConnectionState::Busy));
+    assert!(canvas.submit_connection(id).is_err());
+    assert!(canvas.discard_connection(id).is_err());
+    assert!(readout.submission.borrow().is_none());
+    let submissions = counter.submissions.borrow();
+    let [(submission, block, port, peer_type)] = submissions.as_slice() else {
+        panic!("the originating provider should receive exactly one submission");
+    };
+    assert_eq!(
+        (*block, *port, *peer_type),
+        (COUNTER, counter::OUTPUT, PortType("number"))
+    );
+    let submission = *submission;
+    drop(submissions);
+    let failure = Refusal::new("The change was refused.");
+    canvas
+        .finish_connection(submission, Err(failure.clone()))
+        .unwrap();
+    assert_eq!(
+        canvas.connection_state(id),
+        Some(&ConnectionState::Failed(failure))
+    );
+    assert_eq!(canvas.visible_connections().count(), 0);
+
+    let reversed = canvas.draft_connection(end, start).unwrap();
+    canvas.submit_connection(reversed).unwrap();
+    let reverse_submission = readout.submission.borrow().unwrap();
+    assert!(canvas.finish_connection(submission, Ok(())).is_err());
+    canvas
+        .finish_connection(reverse_submission, Ok(()))
+        .unwrap();
+    assert_eq!(
+        canvas.connection_state(reversed),
+        Some(&ConnectionState::Real)
+    );
+    assert_eq!(canvas.visible_connections().count(), 1);
+    assert!(canvas
+        .finish_connection(reverse_submission, Ok(()))
+        .is_err());
+    assert!(canvas.discard_connection(reversed).is_err());
+    assert_eq!(counter.submissions.borrow().len(), 1);
+}
+
+#[test]
+fn invalid_endpoints_and_port_capacity_are_checked_before_drafting() {
+    let (mut canvas, counter, _) = fixture();
+    let (start, end) = points();
+    assert!(canvas
+        .check_connection(&start, &endpoint(BlockId(99), readout::INPUT))
+        .is_err());
+    assert!(canvas
+        .check_connection(&start, &endpoint(READOUT, "missing"))
+        .is_err());
+    assert!(canvas
+        .check_connection(&start, &endpoint(OTHER_COUNTER, counter::OUTPUT))
+        .is_err());
+    assert!(canvas
+        .check_connection(&endpoint(COUNTER, counter::OTHER_OUTPUT), &end)
+        .is_err());
+
+    let other_start = endpoint(OTHER_COUNTER, counter::OUTPUT);
+    let draft = canvas.draft_connection(start.clone(), end.clone()).unwrap();
+    assert!(canvas.check_connection(&other_start, &end).is_err());
+    canvas.discard_connection(draft).unwrap();
+    assert_eq!(canvas.connection_state(draft), None);
+    assert!(counter.submissions.borrow().is_empty());
+
+    let second = canvas.draft_connection(other_start, end.clone()).unwrap();
+    canvas.submit_connection(second).unwrap();
+    assert!(canvas.check_connection(&start, &end).is_err());
+    let submission = counter.submissions.borrow()[0].0;
+    canvas.finish_connection(submission, Ok(())).unwrap();
+    assert!(canvas.check_connection(&start, &end).is_err());
+
+    let unlimited = endpoint(READOUT, readout::MULTIPLE_INPUT);
+    let draft = canvas
+        .draft_connection(start.clone(), unlimited.clone())
+        .unwrap();
+    assert!(canvas.check_connection(&start, &unlimited).is_err());
+    assert!(canvas.check_connection(&unlimited, &start).is_err());
+    canvas.discard_connection(draft).unwrap();
+    assert!(canvas.check_connection(&start, &unlimited).is_ok());
+}
+
+#[test]
+fn the_first_provider_refusal_is_preserved_and_absence_refuses_either_end() {
+    let (canvas, counter, readout) = fixture();
+    let (start, end) = points();
+    let first = Refusal {
+        reason: "Output is paused.".into(),
+        requirement: Some("Resume output.".into()),
+    };
+    let second = Refusal::new("Input is locked.");
+    counter
+        .rule_override
+        .replace(Some(Some(Err(first.clone()))));
+    readout
+        .rule_override
+        .replace(Some(Some(Err(second.clone()))));
+    assert_eq!(canvas.check_connection(&start, &end), Err(first));
+
+    counter.rule_override.replace(Some(None));
+    assert!(canvas.check_connection(&start, &end).is_err());
+    counter.rule_override.replace(None);
+    assert_eq!(canvas.check_connection(&start, &end), Err(second));
+    readout.rule_override.replace(Some(None));
+    assert!(canvas.check_connection(&start, &end).is_err());
+    readout.rule_override.replace(None);
+    assert!(canvas.check_connection(&start, &end).is_ok());
+}
+
+#[test]
+fn every_action_has_its_own_answer_and_missing_answers_disable_it() {
+    let (canvas, counter, _) = fixture();
+    let actions = [
+        Action::Look,
+        Action::Move,
+        Action::Open,
+        Action::Change,
+        Action::ConnectFrom,
+        Action::ConnectTo,
+        Action::Remove,
+    ];
+    let refusal = Refusal {
+        reason: "Permission required.".into(),
+        requirement: Some("Ask for access.".into()),
+    };
+    for denied in actions {
+        counter
+            .action_override
+            .replace(Some((denied, Some(Err(refusal.clone())))));
+        for action in actions {
+            assert_eq!(
+                canvas.action(COUNTER, action),
+                if action == denied {
+                    Err(refusal.clone())
+                } else {
+                    Ok(())
+                }
+            );
+        }
+        counter.action_override.replace(Some((denied, None)));
+        assert!(canvas.action(COUNTER, denied).is_err());
+    }
+}
+
+#[test]
+fn changed_answers_take_effect_during_a_gesture_and_before_submission() {
+    let (mut canvas, counter, readout) = fixture();
+    let (start, end) = points();
+    assert!(canvas.check_connection(&start, &end).is_ok());
+
+    counter
+        .action_override
+        .replace(Some((Action::ConnectFrom, None)));
+    assert!(canvas.draft_connection(start.clone(), end.clone()).is_err());
+    counter.action_override.replace(None);
+    let id = canvas.draft_connection(start.clone(), end.clone()).unwrap();
+
+    let refusal = Refusal::new("The input is now read only.");
+    readout
+        .action_override
+        .replace(Some((Action::ConnectTo, Some(Err(refusal.clone())))));
+    assert_eq!(canvas.submit_connection(id), Err(refusal.clone()));
+    assert_eq!(
+        canvas.connection_state(id),
+        Some(&ConnectionState::Failed(refusal))
+    );
+    assert!(counter.submissions.borrow().is_empty());
+    assert_eq!(canvas.visible_connections().count(), 0);
+
+    readout.action_override.replace(None);
+    let id = canvas.draft_connection(start, end).unwrap();
+    readout.action_override.replace(Some((Action::Look, None)));
+    assert_eq!(canvas.visible_connections().count(), 0);
+    assert_eq!(canvas.view(READOUT, Zoom::Normal), None);
+    assert!(canvas.ports(READOUT).is_err());
+    assert!(canvas.submit_connection(id).is_err());
+}
+
+struct PanickingVisual;
+
+impl Provider for PanickingVisual {
+    fn visual(&self, _: BlockId, _: Zoom) -> BlockVisual {
+        panic!("the provider failed");
+    }
+
+    fn action(&self, _: BlockId, _: Action) -> Option<Result<(), Refusal>> {
+        Some(Ok(()))
+    }
+}
+
+#[test]
+fn missing_and_failing_providers_do_not_break_other_blocks() {
+    let mut registry = Registry::default();
+    let _counter = counter::register(&mut registry);
+    registry
+        .register(
+            BlockKind {
+                name: "broken",
+                ports: &[],
+            },
+            PanickingVisual,
+        )
+        .unwrap();
+    registry
+        .register(
+            BlockKind {
+                name: "unanswered",
+                ports: &[],
+            },
+            Unanswered,
+        )
+        .unwrap();
+    let mut canvas = Canvas::new(registry);
+    canvas.observe_block(COUNTER, counter::KIND).unwrap();
+    canvas.observe_block(BlockId(2), "broken").unwrap();
+    canvas.observe_block(BlockId(3), "unavailable").unwrap();
+    canvas.observe_block(BlockId(4), "unanswered").unwrap();
+    assert!(matches!(
+        canvas.view(BlockId(2), Zoom::Normal),
+        Some(BlockView::Failed { .. })
+    ));
+    assert!(canvas.action(BlockId(2), Action::Remove).is_err());
+    assert_eq!(
+        canvas.view(BlockId(3), Zoom::Normal),
+        Some(BlockView::Unknown {
+            kind: "unavailable".into()
+        })
+    );
+    assert!(canvas.action(BlockId(3), Action::Remove).is_err());
+    assert_eq!(canvas.view(BlockId(4), Zoom::Normal), None);
+    assert!(matches!(
+        canvas.view(COUNTER, Zoom::Normal),
+        Some(BlockView::Known(_))
+    ));
+}
+
+#[test]
+fn engine_sources_do_not_name_application_features() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/canvas");
+    let banned = [
+        "api",
+        "canaveral",
+        "canaveral_sdk",
+        "cluster",
+        "compute",
+        "storage",
+        "networking",
+        "service",
+        "database",
+        "simulator",
+        "vm",
+        "counter",
+        "readout",
+    ];
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|extension| extension != "rs") {
+            continue;
+        }
+        let source = fs::read_to_string(&path).unwrap().to_ascii_lowercase();
+        for word in
+            source.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        {
+            assert!(!banned.contains(&word), "{} names {word}", path.display());
+        }
+    }
+}

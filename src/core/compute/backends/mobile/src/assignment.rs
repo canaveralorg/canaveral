@@ -96,14 +96,16 @@ impl Device for IosDevice {
     const KIND: &'static str = "ios";
     const ISOLATION: IsolationClass = IsolationClass::SharedHost;
     fn validate(&self, _: Arch) -> Result<()> {
+        let kind =
+            identifier(&self.device_type)?.strip_prefix("com.apple.CoreSimulator.SimDeviceType.");
         if identifier(&self.runtime)?.starts_with("com.apple.CoreSimulator.SimRuntime.iOS-")
-            && identifier(&self.device_type)?.starts_with("com.apple.CoreSimulator.SimDeviceType.")
+            && kind.is_some_and(|kind| kind.starts_with("iPhone-") || kind.starts_with("iPad-"))
         {
             return Ok(());
         }
         refuse(
             Code::InvalidSpec,
-            "Use full iOS runtime and device type identifiers.",
+            "Use full iOS runtime and iPhone or iPad device type identifiers.",
         )
     }
 }

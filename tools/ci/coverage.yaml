@@ -1381,6 +1381,15 @@ coverage:
           - "lab::storage service requires idle consumers and both exports gone before cleanup on any guest"
           - "lab::storage service embeds the exact guest guards, limits formatting to the first mount and refuses other guests"
   - capabilities:
+      - feature:lab_os_slot_artifact_publication
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::OS lab publishes both slot artifacts even beside a stale memory image"
+      - job: core/lab-macos
+        tests:
+          - "lab::OS lab publishes both slot artifacts even beside a stale memory image"
+  - capabilities:
       - feature:lab_replicated_volume_export
     checks:
       - job: core/lab-linux
@@ -3572,7 +3581,7 @@ coverage:
           - canaveral_store::replication::tests::peer_cannot_propose_node_authority_for_another_node
           - canaveral_store::replication::tests::forwarded_control_authority_needs_a_committed_voter
           - canaveral_store::replication::tests::learner_refuses_what_needs_a_voter_before_forwarding
-          - canaveral_store::replication::tests::local_entries_keep_the_bare_command_encoding
+          - canaveral_store::replication::tests::an_entry_carries_the_project_rule_it_was_proposed_under
   - capabilities:
       - feature:learner-authority
       - feature:learner-heartbeat-pacing
@@ -7524,6 +7533,15 @@ coverage:
           - android::startup_upgrades_a_readable_root_to_private
           - android::the_port_scan_refuses_endpoints_outside_private_storage
   - capabilities:
+      - feature:ios-simulator-lease-admission
+    checks:
+      - job: core/mobile-native
+        tests:
+          - ios::a_lease_needs_a_mac_and_the_operators_opt_in
+          - ios::unavailable_selection_lists_usable_pairs_before_provisioning
+          - ios::memory_admission_waits_before_provisioning_but_never_blocks_cleanup
+          - ios::a_foreign_simulator_in_the_set_is_never_deleted
+  - capabilities:
       - feature:swift-package-build
       - feature:swift-package-hosted-suites
     checks:
@@ -7776,12 +7794,16 @@ coverage:
     checks:
       - job: core/console
         tests:
-          - live::a_read_loads_once
+          - live::visited_screens_share_a_read_and_refresh_remote_changes
           - live::signing_out_clears_and_signing_in_reads_again
           - live::a_failed_read_says_why_and_try_again_reads_again
+          - live::a_refresh_failure_clears_old_data_and_automatically_recovers
+          - live::a_session_check_clears_old_data_and_reconnects
+          - live::a_saved_session_recovers_when_the_installation_is_down_at_startup
           - live::an_expired_answer_ends_the_session
           - live::a_profile_switch_drops_the_old_result
           - live::a_newer_read_replaces_an_older_one
+          - canaveral_console::api::live::tests::refresh_backoff_caps_resets_and_stops_for_permanent_failures
           - canaveral_console::model::live::tests::an_answer_is_loaded_or_empty_by_the_screens_rule
           - canaveral_console::model::live::tests::a_failed_read_keeps_its_wording
           - canaveral_console::model::live::tests::only_an_answer_has_answered
@@ -7871,6 +7893,7 @@ coverage:
           - control::the_control_set_shows_voters_and_members_awaiting_confirmation
           - control::a_prepare_is_sent_against_the_committed_control_set
           - control::each_step_of_a_waiting_change_sends_its_own_body
+          - control::an_open_confirmation_keeps_the_operation_it_showed
           - control::a_refused_step_is_worded
   - capabilities:
       - feature:console-join-tokens
@@ -8969,6 +8992,18 @@ coverage:
           - canaveral_store::tests::ephemeral_cleanup_sweep_resumes_after_sqlite_restart
           - canaveral_store::tests::ephemeral_queue_cancel_and_generation_survive_sqlite_restart
           - canaveral_store::tests::ephemeral_lease_capacity_returns_once_across_sqlite_restart
+
+  - capabilities:
+      - feature:ephemeral-daemon-admission-step
+      - feature:ephemeral-daemon-expiry-step
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::ephemeral_scheduler::tests::one_admission_per_step_follows_the_committed_fair_order
+          - canaverald::ephemeral_scheduler::tests::changed_candidate_is_replanned_on_the_next_step
+          - canaverald::ephemeral_scheduler::tests::expiry_is_bounded_and_capacity_waits_for_confirmed_cleanup
+          - canaverald::ephemeral_scheduler::tests::expires_a_waiting_generation_beyond_clock_maintenance_batch
+          - canaverald::ephemeral_scheduler::tests::unavailable_clock_or_stale_control_refuses_scheduler_writes
 
   - capabilities:
       - command:AdvanceClock
@@ -12921,6 +12956,14 @@ coverage:
           - canaveral_image_cache::tests::checkpoint_limit_is_inclusive_and_staging_nonce_is_bound_to_its_name
 
   - capabilities:
+      - feature:publisher-image-catalog
+    checks:
+      - job: core/storage-image
+        tests:
+          - canaveral_image_cache::catalog::tests::selects_pinned_ubuntu_versions_and_architectures
+          - canaveral_image_cache::catalog::tests::publisher_response_must_match_the_selected_pin_before_publication
+
+  - capabilities:
       - network-command:Ensure
       - network-command:Attach
       - network-command:Ready
@@ -13107,6 +13150,12 @@ coverage:
     checks:
       - job: core/project-network
         tests: [canaveral_network::policy::tests::missing_uplink_placeholders_are_reserved_under_both_prefixes]
+  - capabilities:
+      - network-error:RoutedEgressUnavailable
+      - feature:project-network-routed-egress-configuration-refusal
+    checks:
+      - job: core/project-network
+        tests: [canaveral_network::policy::tests::routed_egress_configuration_requires_an_isolated_uplink_and_dns_path]
   - capabilities:
       - feature:project-network-recovery-after-kernel-loss
     checks:
@@ -15676,7 +15725,7 @@ coverage:
           - canaveral_domain::apply::network::ingress::tests::fence_requires_the_exact_claim_and_its_grant_deadline
           - canaveral_domain::apply::network::ingress::tests::ingress_allocations_for_multiple_hosts_compose_in_one_transaction
           - canaveral_domain::apply::network::tests::forget_project_keeps_the_prune_order
-          - canaveral_domain::apply::network::ports::tests::may_publish_follows_the_permission_and_lets_owners_withdraw
+          - canaveral_domain::apply::network::ports::tests::may_publish_admits_owners_only_and_follows_the_permission
           - canaveral_domain::apply::network::ports::tests::ingress_host_is_live_and_eligible_by_explicit_rule
           - canaveral_domain::apply::network::ports::tests::ingress_host_at_refuses_another_incarnation
           - canaveral_domain::apply::network::ports::tests::bump_node_ledger_writes_the_node_then_the_ledger
@@ -15956,6 +16005,17 @@ coverage:
       - job: core/foundation
         tests:
           - canaveral-bin::cli::ingress_client::tests::hostname_client_uses_only_public_http_resources
+  - capabilities:
+      - feature:linux-microvm-lease-adapter
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::compute::microvm::tests::validates_project_image_resources_and_kvm_before_provisioning
+          - canaverald::compute::microvm::tests::restart_adopts_one_run_and_watchdog_enforces_the_committed_deadline
+          - canaverald::compute::microvm::tests::renewal_changes_the_watchdog_deadline_and_a_stale_lease_cannot_release_it
+          - canaverald::compute::microvm::tests::restart_recovers_paused_start_and_lost_resume_reply_without_repeating_either
+          - canaverald::compute::microvm::tests::release_never_claims_an_unrelated_instance_or_cleans_an_unknown_stop
+          - canaverald::compute::microvm::tests::watchdog_expires_a_paused_launch_with_a_lost_reply
 
   - capabilities:
       - feature:model-local-verified-import
@@ -15965,6 +16025,42 @@ coverage:
         tests:
           - canaveral_image_cache::models::tests::local_import_rejects_unpinned_unsupported_and_changed_files
           - canaveral_image_cache::models::tests::model_bytes_are_shared_and_collection_respects_recovered_pins
+  - capabilities:
+      - feature:project-owners-build
+      - query:ServiceOutput
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain_identity::policy::tests::project_owners_build_and_members_use
+          - canaveral_domain::apply::cluster_tests::project_role_tests::a_role_builds_in_its_own_project_only
+          - canaveral_domain::apply::cluster_tests::project_role_tests::members_use_apps_and_borrow_environments_without_reading_output
+          - canaveral_domain::apply::cluster_tests::project_role_tests::a_role_change_counts_from_the_next_command_and_keeps_what_was_built
+          - canaveral_domain::apply::cluster_tests::project_role_tests::an_entry_logged_under_the_earlier_rule_keeps_its_result
+          - canaveral_store::tests::project_roles::an_upgrade_keeps_a_members_work_and_ends_their_right_to_build
+          - canaveral_store::tests::project_roles::an_acknowledged_build_survives_an_upgrade_that_lost_its_rows
+          - canaveral_store::replication::tests::an_entry_carries_the_project_rule_it_was_proposed_under
+          - canaveral_store::replication::tests::project_rules::upgraded_voters_agree_on_earlier_entries_and_never_adopt_an_uncommitted_one
+      - job: core/foundation
+        tests:
+          - http::openapi_conformance
+          - http::tenant_matrix
+          - http::members_use_a_project_and_only_its_owners_build
+          - http::service_output_queries_share_project_scope_and_use_named_missing_state
+          - http::ingress_cases::publication_rechecks_permission_before_replay
+
+  - capabilities:
+      - feature:console-canvas-engine
+    checks:
+      - job: core/console
+        tests:
+          - canaveral_console::canvas::tests::registrations_refuse_duplicate_kinds_and_ambiguous_ports
+          - canaveral_console::canvas::tests::independent_providers_submit_only_from_the_starting_point
+          - canaveral_console::canvas::tests::invalid_endpoints_and_port_capacity_are_checked_before_drafting
+          - canaveral_console::canvas::tests::the_first_provider_refusal_is_preserved_and_absence_refuses_either_end
+          - canaveral_console::canvas::tests::every_action_has_its_own_answer_and_missing_answers_disable_it
+          - canaveral_console::canvas::tests::changed_answers_take_effect_during_a_gesture_and_before_submission
+          - canaveral_console::canvas::tests::missing_and_failing_providers_do_not_break_other_blocks
+          - canaveral_console::canvas::tests::engine_sources_do_not_name_application_features
 
   - capabilities:
       - feature:service-local-volume-writer-lifecycle
@@ -16078,6 +16174,8 @@ unhosted:
     reason: Requires the per-organisation Linux execution VM and authorized Linux and physical Mac trials
 
 uncovered:
+  - capability: feature:project-network-routed-internet-egress
+    reason: Requires an isolated uplink and DNS path compatible with the mesh route gate, followed by authorized native tests of reachability and isolation.
   # These packages remain gated in the lease acceptance table.
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.

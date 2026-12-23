@@ -34,6 +34,8 @@ pub enum Action {
     ReadMe,
     ReadEphemeral,
     ReadPermanent,
+    /// Captured container output, which can carry application data.
+    ReadServiceOutput,
     ReadVolume,
     WriteVolume,
     ReadDatabase,
@@ -110,7 +112,27 @@ pub fn operator_decision(operator: bool, action: Action) -> Result<(), ErrorCode
     )
 }
 
+/// Who may build in a project. A rule belongs to the command it decided, so a
+/// command logged under the earlier rule keeps its result when it is replayed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProjectRules {
+    /// Members build too. Only for log entries from before store schema 58.
+    MembersBuild,
+    /// Only owners build (CVRL-308).
+    OwnersBuild,
+}
+
 pub fn authorise(
+    principal: Principal,
+    action: Action,
+    visibility: Visibility,
+) -> Result<(), ErrorCode> {
+    authorise_under(ProjectRules::OwnersBuild, principal, action, visibility)
+}
+
+/// [`authorise`] for a command that was logged under `rules`.
+pub fn authorise_under(
+    rules: ProjectRules,
     principal: Principal,
     action: Action,
     visibility: Visibility,
@@ -205,15 +227,26 @@ pub fn authorise(
                 project: Some(ProjectRole::Owner | ProjectRole::Member),
                 ..
             },
-            UseProject | UseEphemeral | WritePermanent | WriteVolume | WriteDatabase
-            | PublishIngress,
+            UseProject | UseEphemeral,
         ) => true,
+        (
+            Session {
+                project: Some(ProjectRole::Member),
+                ..
+            },
+            WritePermanent | WriteVolume | WriteDatabase | PublishIngress,
+        ) => rules == ProjectRules::MembersBuild,
         (
             Session {
                 project: Some(ProjectRole::Owner),
                 ..
             },
-            ReadProjectMembers
+            WritePermanent
+            | WriteVolume
+            | WriteDatabase
+            | PublishIngress
+            | ReadServiceOutput
+            | ReadProjectMembers
             | ManageProjectMembers
             | ReadProjectKeys
             | ManageProjectKeys
@@ -226,7 +259,7 @@ pub fn authorise(
                 project_read: true,
                 ..
             },
-            ReadProject | WatchProject | ReadPermanent | ReadVolume,
+            ReadProject | WatchProject | ReadPermanent | ReadServiceOutput | ReadVolume,
         ) => true,
         (
             ProjectKey {
@@ -265,6 +298,7 @@ impl KeyAction {
                 Action::ReadProject
                     | Action::WatchProject
                     | Action::ReadPermanent
+                    | Action::ReadServiceOutput
                     | Action::ReadVolume
             ) | (
                 Self::EphemeralUse,
@@ -298,6 +332,81 @@ mod tests {
                     ),
                     "operator {operator}, {action:?}"
                 );
+            }
+        }
+    }
+
+    /// The table of CVRL-308, written out so that a slip made in both the
+    /// contract and the policy still fails.
+    #[test]
+    fn project_owners_build_and_members_use() {
+        let session = |project| Principal::Session {
+            operator: false,
+            organisation: Some(OrganisationRole::Member),
+            project,
+        };
+        let use_actions = [
+            Action::ReadProject,
+            Action::UseProject,
+            Action::WatchProject,
+            Action::ReadPermanent,
+            Action::ReadEphemeral,
+            Action::UseEphemeral,
+        ];
+        let build_actions = [
+            Action::WritePermanent,
+            Action::WriteVolume,
+            Action::WriteDatabase,
+            Action::PublishIngress,
+            Action::ManagePermanent,
+            Action::ReadServiceOutput,
+            Action::ReadProjectMembers,
+            Action::ManageProjectMembers,
+            Action::ReadProjectKeys,
+            Action::ManageProjectKeys,
+            Action::ManageProjectEphemeral,
+        ];
+        let decide = |project, action| authorise(session(project), action, Visibility::Visible);
+        for action in use_actions {
+            for role in [ProjectRole::Owner, ProjectRole::Member] {
+                assert_eq!(decide(Some(role), action), Ok(()), "{role:?} {action:?}");
+            }
+        }
+        for action in build_actions {
+            assert_eq!(decide(Some(ProjectRole::Owner), action), Ok(()));
+            for role in [Some(ProjectRole::Member), Some(ProjectRole::Viewer), None] {
+                assert_eq!(
+                    decide(role, action),
+                    Err(ErrorCode::Forbidden),
+                    "{role:?} {action:?}"
+                );
+            }
+        }
+        // The earlier rule differs in exactly the four build actions of a
+        // member, and gives nobody else anything.
+        for action in use_actions.into_iter().chain(build_actions) {
+            for role in [
+                Some(ProjectRole::Owner),
+                Some(ProjectRole::Member),
+                Some(ProjectRole::Viewer),
+                None,
+            ] {
+                let earlier = authorise_under(
+                    ProjectRules::MembersBuild,
+                    session(role),
+                    action,
+                    Visibility::Visible,
+                );
+                let built = role == Some(ProjectRole::Member)
+                    && matches!(
+                        action,
+                        Action::WritePermanent
+                            | Action::WriteVolume
+                            | Action::WriteDatabase
+                            | Action::PublishIngress
+                    );
+                let expected = if built { Ok(()) } else { decide(role, action) };
+                assert_eq!(earlier, expected, "{role:?} {action:?}");
             }
         }
     }

@@ -152,7 +152,7 @@ impl Connection {
     }
 
     /// A client and a lone session file of your own, such as a fake API's in
-    /// tests. Nothing is polled.
+    /// tests. There are no profile changes to poll.
     pub fn new(client: CanaveralClient, store: SessionStore) -> Self {
         Self::with_source(Source::Given {
             client,
@@ -347,7 +347,7 @@ fn open_client(
 /// The options of every client of the Console.
 fn client_options(origin: ApiOrigin, credentials: Credentials) -> ClientOptions {
     let mut options = ClientOptions::new(origin, credentials);
-    // The Console waits for a person, who decides whether to try again.
+    // The live read lifecycle schedules retries and displays failures.
     options.read_retries = 0;
     options
 }
@@ -369,13 +369,13 @@ pub struct Session {
     profile: Option<ProfileName>,
     /// The number of changes to the profiles at the latest reading.
     generation: Option<u64>,
-    /// The client with the session's credentials, while signed in.
+    /// The authenticated client, retained during a recoverable connection loss.
     client: Option<CanaveralClient>,
-    /// Counts the sign-ins of this run, so data read for an earlier one is
-    /// not shown for the next.
+    /// Separates reads across sign-ins and recovered connections.
     epoch: u64,
-    /// Reads who is signed in again, after a change to the account.
+    /// Reads who is signed in again, or waits before the next check.
     refreshing: Option<Task<()>>,
+    refresh: live::Refresh,
     /// The session's credentials, while signed in.
     credentials: Option<Credentials>,
     /// The client without credentials and the session file, once the address
@@ -415,6 +415,7 @@ pub fn init(connection: Connection, cx: &mut App) {
             client: None,
             epoch: 0,
             refreshing: None,
+            refresh: live::Refresh::default(),
             credentials: None,
             signing: None,
             profiles: None,
@@ -480,6 +481,7 @@ impl Session {
         self.client = None;
         self.credentials = None;
         self.refreshing = None;
+        self.refresh = live::Refresh::default();
         self.set(model::Session::Connecting, cx);
         let connection = self.connection.clone();
         let opened = bridge::run_blocking(cx, move || {
@@ -540,22 +542,13 @@ impl Session {
                     }
                 }
             });
-            let Ok(Some((client, credentials))) = loaded else {
-                return;
-            };
-            let call = client.get_me();
-            let answer = cx
-                .update(|cx| bridge::run(cx, async move { call.await?.value() }))
-                .await;
-            let _ = this.update(cx, |this, cx| match answer {
-                Ok(me) => {
+            if let Ok(Some((client, credentials))) = loaded {
+                let _ = this.update(cx, |this, cx| {
                     this.client = Some(client);
-                    this.epoch += 1;
                     this.credentials = Some(credentials);
-                    this.set(model::Session::SignedIn(me.value), cx);
-                }
-                Err(error) => this.failed(&error, cx),
-            });
+                    this.read_me(cx);
+                });
+            }
         }));
     }
 
@@ -567,16 +560,36 @@ impl Session {
         }
     }
 
-    /// The sign-in that data belongs to: it changes with every sign-in, and is
-    /// `None` while nobody is signed in.
+    /// The active session generation, available while the account is confirmed.
     pub fn epoch(&self) -> Option<u64> {
-        self.client.as_ref().map(|_| self.epoch)
+        self.state.me().map(|_| self.epoch)
     }
 
-    /// Asks the API again who is signed in, after a change to the account or
-    /// its memberships. The screens follow the new answer. A failure leaves
-    /// the account as it was, unless the session has ended.
+    /// Retry the retained session, or reread saved credentials if it ended.
+    pub fn retry_connection(&mut self, cx: &mut Context<Self>) {
+        if self.client.is_some() {
+            self.refresh_me(cx);
+        } else {
+            self.connect(cx);
+        }
+    }
+
+    /// Asks the API again who is signed in, including after a local change
+    /// to the account or its memberships.
     pub fn refresh_me(&mut self, cx: &mut Context<Self>) {
+        if self.refresh.can_reload() {
+            self.read_me(cx);
+        }
+    }
+
+    fn schedule_me(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        self.refreshing = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |this, cx| this.read_me(cx));
+        }));
+    }
+
+    fn read_me(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -589,12 +602,30 @@ impl Session {
         self.refreshing = Some(cx.spawn(async move |this, cx| {
             let answer = answer.await;
             let _ = this.update(cx, |this, cx| {
-                if this.epoch() != Some(epoch) {
+                if this.client.is_none() || this.epoch != epoch {
                     return;
                 }
+                let delay = this.refresh.next(&answer);
                 match answer {
-                    Ok(me) => this.set(model::Session::SignedIn(me), cx),
-                    Err(error) => this.report(&error, cx),
+                    Ok(me) => {
+                        let state = model::Session::SignedIn(me);
+                        if this.state.me().is_none() {
+                            this.epoch += 1;
+                        }
+                        if this.state != state {
+                            this.set(state, cx);
+                        }
+                    }
+                    Err(error) if delay.is_some() => {
+                        let state = model::Session::ConnectionLost(errors::describe(&error));
+                        if this.state != state {
+                            this.set(state, cx);
+                        }
+                    }
+                    Err(error) => this.failed(&error, cx),
+                }
+                if let Some(delay) = delay {
+                    this.schedule_me(delay, cx);
                 }
             });
         }));

@@ -1097,7 +1097,13 @@ impl Replication {
 
     async fn write_with_index(&self, prepared: Prepared) -> io::Result<(u64, Outcome)> {
         self.require_voter().await?;
-        let Prepared::Command { command, .. } = &prepared else {
+        // A new command never takes the rule of an earlier entry.
+        let Prepared::Command {
+            command,
+            rules: canaveral_domain::ProjectRules::OwnersBuild,
+            ..
+        } = &prepared
+        else {
             return Err(refused());
         };
         if self.requires_leader_proof(command) {
@@ -1681,13 +1687,7 @@ impl Replication {
                 {
                     return Err(refused());
                 }
-                match self
-                    .write(Prepared::Command {
-                        command: Box::new(command),
-                        forwarded_by: Some(from),
-                    })
-                    .await
-                {
+                match self.write(Prepared::proposed(command, Some(from))).await {
                     Ok(outcome) => Ok(Response::Outcome(outcome)),
                     Err(error)
                         if loss_retention::write_error(&error) == StoreError::LossRetentionFull =>

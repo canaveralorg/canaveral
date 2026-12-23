@@ -160,12 +160,12 @@ async fn a_rename_on_an_old_version_says_so_and_reads_again(cx: &mut TestAppCont
     click(cx, window, "submit");
     assert_eq!(
         cx.update(|cx| dialog.read(cx).stage().clone()),
-        Stage::Editing(Some(errors::CHANGED_MEANWHILE))
+        Stage::Stale
     );
     let tree = spoken(cx, window);
     assert!(tree.contains("Example Fleet"), "{tree}");
     assert!(
-        tree.contains(errors::CHANGED_MEANWHILE.what.as_ref()),
+        tree.contains(errors::REOPEN_CHANGED.then.as_ref()),
         "{tree}"
     );
     assert!(tree.contains(text::account::SAVE));

@@ -320,6 +320,8 @@ pub enum Error {
     Journal,
     Io(std::io::Error),
     Engine,
+    /// Routed workloads have no dedicated egress path compatible with the mesh gate.
+    RoutedEgressUnavailable,
     /// The journal holds networks of the other mode, local bridges for a
     /// routed engine or routed slices for a local one. Their kernel state
     /// lives where this engine does not look, so the host must be drained
@@ -339,7 +341,12 @@ impl From<rusqlite::Error> for Error {
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(out, "{self:?}")
+        match self {
+            Self::RoutedEgressUnavailable => out.write_str(
+                "routed workload egress is unavailable until an isolated uplink and DNS path are supported",
+            ),
+            _ => write!(out, "{self:?}"),
+        }
     }
 }
 impl std::error::Error for Error {}

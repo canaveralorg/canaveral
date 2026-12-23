@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use super::secret_dialog;
 use crate::{
-    api::{MutationId, MutationState, Mutations},
+    api::{MutationId, MutationState, Mutations, Session},
     kit::{self, Field},
     model::{
         errors::{self, Wording},
@@ -174,11 +174,20 @@ pub fn open_then(
 /// The send closure captures a single revision. After a conflict only
 /// reopening the form can supply a fresh revision and confirmation.
 pub fn open_versioned(
-    change: Change,
+    mut change: Change,
     form: Form,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ChangeDialog> {
+    let session = Session::global(cx);
+    let epoch = session.read(cx).epoch();
+    let send = change.send;
+    change.send = Box::new(move |values, cx| {
+        if session.read(cx).epoch() != epoch {
+            return Err(errors::REOPEN_CHANGED);
+        }
+        send(values, cx)
+    });
     let dialog = open_form(change, form, None, window, cx);
     dialog.update(cx, |dialog, _| dialog.fixed_version = true);
     dialog
@@ -326,6 +335,9 @@ impl ChangeDialog {
                 self.mutation = Some(id);
                 self.stage = Stage::Sending;
             }
+            Err(wording) if self.fixed_version && wording == errors::REOPEN_CHANGED => {
+                self.stage = Stage::Stale;
+            }
             Err(wording) => {
                 self.stage = Stage::Editing(Some(wording));
                 self.refused(window, cx);
@@ -361,7 +373,8 @@ impl ChangeDialog {
                 let wording = (self.describe)(&error);
                 match &error {
                     _ if self.fixed_version
-                        && error.code() == Some(&ErrorCode::VersionConflict) =>
+                        && (error.code() == Some(&ErrorCode::VersionConflict)
+                            || wording == errors::REOPEN_CHANGED) =>
                     {
                         self.stage = Stage::Stale;
                     }

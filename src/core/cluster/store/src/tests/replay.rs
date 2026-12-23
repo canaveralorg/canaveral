@@ -37,11 +37,40 @@ fn options() -> OpenOptions {
     }
 }
 
+/// Logs commands as the first release did, without the project rule that
+/// entries name from schema 58 on. The log and snapshot goldens depend on it:
+/// a snapshot holds the digest of its last entry.
+struct FirstRelease<'a>(&'a SqliteStore);
+
+impl Store for FirstRelease<'_> {
+    async fn ephemeral_clock_available(&self) -> StorageResult<bool> {
+        self.0.ephemeral_clock_available().await
+    }
+
+    async fn propose(&self, command: Command) -> StorageResult<Outcome> {
+        self.0
+            .raft
+            .client_write(project_roles::earlier_entry(command))
+            .await
+            .map_err(|_| StoreError::Unavailable)?
+            .data
+            .ok_or(StoreError::Corrupt)
+    }
+
+    async fn read(&self, query: Query) -> ReadResult<Versioned<View>> {
+        self.0.read(query).await
+    }
+
+    async fn changes(&self, scope: Scope, cursor: Cursor) -> ReadResult<Batch> {
+        self.0.changes(scope, cursor).await
+    }
+}
+
 /// A store created with the journal's identity and the whole journal
 /// applied, with the transcript it recorded.
 async fn first_release_store(path: &Path) -> (SqliteStore, Transcript) {
     let store = SqliteStore::create(path, options()).await.unwrap();
-    let transcript = record_transcript(&store, &first_release_journal()).await;
+    let transcript = record_transcript(&FirstRelease(&store), &first_release_journal()).await;
     (store, transcript)
 }
 
@@ -55,11 +84,11 @@ async fn change_bounds(store: &SqliteStore) -> (Cursor, Cursor) {
 
 #[test]
 fn golden_formats_are_the_first_release_formats() {
-    assert_eq!(crate::format::SCHEMA_VERSION, SCHEMA + 7);
+    assert_eq!(crate::format::SCHEMA_VERSION, SCHEMA + 8);
     assert_eq!(crate::format::RAFT_FORMAT, RAFT);
-    assert_eq!(crate::format::SNAPSHOT_FORMAT, "CNVSNP45");
+    assert_eq!(crate::format::SNAPSHOT_FORMAT, "CNVSNP46");
     assert_eq!(crate::format::FRAME_MAGIC, b"CNVV");
-    assert_eq!(crate::format::ALPN, b"canaveral-store/33");
+    assert_eq!(crate::format::ALPN, b"canaveral-store/34");
 }
 
 /// The SQLite store reaches the memory store's transcript, keeps its state
@@ -194,7 +223,8 @@ fn crc64(bytes: &[u8]) -> u64 {
 
 /// Opening reseals a stored snapshot under the current marker, in the same
 /// transaction as the schema: the 0.10.0-rc.1 image at schema 52 and the
-/// same body under `CNVSNP43` at schema 55 and `CNVSNP44` at schema 56.
+/// same body under `CNVSNP43` at schema 55, `CNVSNP44` at schema 56 and
+/// `CNVSNP45` at schema 57.
 #[tokio::test]
 async fn schema_upgrade_reseals_the_first_release_snapshot() {
     let legacy = fs::read(golden("first-release.snapshot")).unwrap();
@@ -206,12 +236,13 @@ async fn schema_upgrade_reseals_the_first_release_snapshot() {
         .read_to_end(&mut sealed_before_gate)
         .unwrap();
     let prior = fs::read(golden("recovery-format.snapshot")).unwrap();
-    let mut schema_55 = prior[..prior.len() - 16].to_vec();
-    schema_55[..8].copy_from_slice(b"CNVSNP43");
-    let mut sealed_schema_55 = Vec::new();
-    sealed(&schema_55)
-        .read_to_end(&mut sealed_schema_55)
-        .unwrap();
+    let [sealed_schema_55, sealed_schema_56] = [b"CNVSNP43", b"CNVSNP44"].map(|magic| {
+        let mut body = prior[..prior.len() - 16].to_vec();
+        body[..8].copy_from_slice(magic);
+        let mut image = Vec::new();
+        sealed(&body).read_to_end(&mut image).unwrap();
+        image
+    });
     for (schema, dropped, image) in [
         (
             52,
@@ -221,6 +252,7 @@ async fn schema_upgrade_reseals_the_first_release_snapshot() {
             &legacy,
         ),
         (55, "", &sealed_schema_55),
+        (56, "", &sealed_schema_56),
         (
             crate::format::before_gate::SCHEMA_VERSION,
             "",
@@ -328,6 +360,7 @@ async fn first_release_snapshot_is_byte_stable() {
     for older in [
         b"CNVSNP43",
         b"CNVSNP44",
+        b"CNVSNP45",
         b"CNVSNP42",
         b"CNVSNP41",
         b"CNVSNP40",
