@@ -16104,6 +16104,14 @@ coverage:
           - http::ingress_cases::publication_rechecks_permission_before_replay
 
   - capabilities:
+      - feature:console-canvas-offscreen-png
+    checks:
+      - job: core/console
+        # The same suite runs the harnessless snapshot binary for pixel and PNG checks.
+        tests:
+          - window::canvas_snapshot_fixture_projects_two_providers_and_an_applied_line
+
+  - capabilities:
       - feature:console-canvas-engine
     checks:
       - job: core/console
