@@ -281,7 +281,7 @@ fn run_with(
     floors: &AuthorityFloors,
 ) -> Outcome {
     let target = match command {
-        Command::Attach(_) => Some(index),
+        Command::Attach(_) | Command::AttachRouted(..) => Some(index),
         _ => None,
     };
     driver
@@ -1585,13 +1585,21 @@ fn dns_answers_from_the_published_view_while_a_renewal_holds_the_controller() {
     let client_address = server_address;
     let snapshot = driver.dns();
     let query = dns_query(&["web", "cvl"]);
+    let committed = |view: &DnsView, network, name: &EndpointName, now| {
+        let answer = ProjectAnswer::Records(vec![server], Vec::new());
+        match view.committed_answer(network, name, now, answer) {
+            resolver::Lookup::Groups(groups) => Some(groups.local),
+            resolver::Lookup::Unavailable => None,
+            resolver::Lookup::Absent => panic!("a committed name is never absent"),
+        }
+    };
     let answer = |at: u64| match snapshot.view().serve(
         network,
         client_address,
         &query,
         now(at),
         false,
-        |view, network, name, now| view.committed(network, name, now, &[server]),
+        committed,
     ) {
         DnsServe::Reply(reply, until) => {
             assert!(
@@ -1646,19 +1654,14 @@ fn dns_answers_from_the_published_view_while_a_renewal_holds_the_controller() {
         );
         // The renewed deadline is not committed yet: past the installed one
         // the service is unavailable, not answered.
-        assert!(snapshot
-            .view()
-            .committed(network, &name, now(8_500), &[server])
-            .is_none());
+        assert!(committed(&snapshot.view(), network, &name, now(8_500)).is_none());
         lookups += 1;
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(lookups >= 5, "{lookups} lookups during the renewal");
     assert_eq!(renewal.join().unwrap(), Outcome::Updated);
     assert_eq!(
-        snapshot
-            .view()
-            .committed(network, &name, now(8_500), &[server]),
+        committed(&snapshot.view(), network, &name, now(8_500)),
         Some(vec![server_address])
     );
 
@@ -2388,9 +2391,10 @@ fn project_dns_answers_by_querier_zone_and_name() {
 
 /// The enrolled resolver's three outcomes, on the path
 /// `poll_project_answers` composes, over UDP and over TCP. Records answer
-/// with local replicas first. A name whose evidence is missing, expired or
-/// untrusted, or whose records are no longer live, is SERVFAIL, including a
-/// name current evidence does not list, such as another project's service.
+/// with local replicas first, then only addresses on the same project's
+/// remote slices. A name whose evidence is missing, expired or untrusted,
+/// or whose records are no longer live and in scope, is SERVFAIL, including
+/// a name current evidence does not list, such as another project's service.
 /// Only a name the caller proves can never exist is NXDOMAIN, in both zones
 /// and any case, and it takes no rotation turn. A source that is not a live
 /// member of the network generation gets no reply whatever it asks. The
@@ -2401,44 +2405,76 @@ fn project_answers_keep_possible_names_unavailable_and_impossible_ones_absent() 
     use std::cell::RefCell;
     let dir = directory();
     let engine = Fake::default();
-    let mut driver = ProjectNetworks::open(
-        &dir.path().canonicalize().unwrap(),
-        Range {
-            project_prefix: 28,
-            ..RANGE
-        },
-        &AuthorityFloors::empty(),
-        engine.clone(),
-    )
-    .unwrap();
+    engine.0.lock().unwrap().routed = true;
+    let mut driver = opened(&dir, &engine, &AuthorityFloors::empty());
+    let other_project = network(2);
     let network = network(1);
-    let Outcome::Ensured(subnet) = run(&mut driver, 1, Command::Ensure(network)) else {
-        panic!("ensure");
+    let subnet = Subnet {
+        base: Ipv4Addr::new(10, 128, 0, 0),
+        prefix: 26,
     };
+    let other_subnet = Subnet {
+        base: Ipv4Addr::new(10, 128, 16, 0),
+        prefix: 26,
+    };
+    assert_eq!(
+        run(&mut driver, 1, Command::EnsureRouted(network, subnet)),
+        Outcome::Ensured(subnet)
+    );
+    assert_eq!(
+        run(
+            &mut driver,
+            2,
+            Command::EnsureRouted(other_project, other_subnet)
+        ),
+        Outcome::Ensured(other_subnet)
+    );
     let member = |number, service: &str, replica: &str| AttachmentSpec {
         service: service.to_owned().try_into().unwrap(),
         replica: replica.to_owned().try_into().unwrap(),
         deadline: Some(now(8_000)),
         ..spec(network, number)
     };
-    let (_, client_address) = attach(&mut driver, 2, member(11, "svc-q", "svc-q-0"));
-    let (server, server_address) = attach(&mut driver, 3, member(12, "svc-a", "svc-a-0"));
+    let client_address = Ipv4Addr::new(10, 128, 0, 2);
+    let server_address = Ipv4Addr::new(10, 128, 0, 3);
+    assert!(matches!(
+        run(
+            &mut driver,
+            3,
+            Command::AttachRouted(member(11, "svc-q", "svc-q-0"), client_address),
+        ),
+        Outcome::Attached(_, _)
+    ));
+    let Outcome::Attached(server, _) = run(
+        &mut driver,
+        4,
+        Command::AttachRouted(member(12, "svc-a", "svc-a-0"), server_address),
+    ) else {
+        panic!("attach server");
+    };
     assert_eq!(
-        run(&mut driver, 4, Command::Ready(server, true)),
+        run(&mut driver, 5, Command::Ready(server, true)),
         Outcome::Updated
     );
     let remote = [
         Ipv4Addr::new(10, 128, 0, 66),
         Ipv4Addr::new(10, 128, 0, 130),
     ];
+    let foreign = Ipv4Addr::new(10, 128, 16, 2);
     // What the enrolled host executor knows about each name.
     let published = |name: &EndpointName| match name.as_str() {
-        "svc-a" => ProjectAnswer::Records(vec![server], remote.to_vec()),
+        "svc-a" => ProjectAnswer::Records(
+            vec![server],
+            vec![foreign, remote[0], server_address, remote[1]],
+        ),
         "svc-a-0" => ProjectAnswer::Records(vec![server], Vec::new()),
         // Committed, but no listed attachment is live under this name.
         "svc-b" => ProjectAnswer::Records(vec![server], Vec::new()),
         // Current evidence that lists no row, as for a foreign ID.
         "svc-c" => ProjectAnswer::Records(Vec::new(), Vec::new()),
+        "svc-outside" => ProjectAnswer::Records(Vec::new(), vec![foreign]),
+        "svc-local" => ProjectAnswer::Records(Vec::new(), vec![server_address]),
+        "svc-remote" => ProjectAnswer::Records(Vec::new(), vec![remote[0]]),
         "svc-lapsed" => ProjectAnswer::Unavailable,
         _ => ProjectAnswer::Absent,
     };
@@ -2451,10 +2487,7 @@ fn project_answers_keep_possible_names_unavailable_and_impossible_ones_absent() 
                 remote: Vec::new(),
             })
         } else {
-            published(name).lookup(|handles| {
-                view.committed(network, name, now, handles)
-                    .unwrap_or_default()
-            })
+            view.committed_answer(network, name, now, published(name))
         }
     };
     // The response code and A records, or `None` for no reply at all.
@@ -2507,7 +2540,19 @@ fn project_answers_keep_possible_names_unavailable_and_impossible_ones_absent() 
                 Some((0, vec![server_address])),
                 "{zone}"
             );
-            for label in ["svc-b", "SVC-B", "svc-c", "svc-lapsed"] {
+            assert_eq!(
+                ask(client_address, &name("svc-remote"), tcp, false),
+                Some((0, vec![remote[0]])),
+                "{zone}"
+            );
+            for label in [
+                "svc-b",
+                "SVC-B",
+                "svc-c",
+                "svc-outside",
+                "svc-local",
+                "svc-lapsed",
+            ] {
                 assert_eq!(
                     ask(client_address, &name(label), tcp, false),
                     servfail,

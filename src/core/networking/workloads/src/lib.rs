@@ -2156,17 +2156,25 @@ impl DnsView {
             .map_or_else(Vec::new, |project| ready_addresses(project, name, now))
     }
 
-    /// Current endpoints the caller's committed evidence selects. None means
-    /// unavailable evidence, which answers SERVFAIL.
-    pub(crate) fn committed(
+    /// Resolve committed evidence against the listener's current project.
+    pub(crate) fn committed_answer(
         &self,
         network: Network,
         name: &EndpointName,
         now: Deadline,
-        handles: &[AttachmentHandle],
-    ) -> Option<Vec<Ipv4Addr>> {
-        let project = self.project(network, now)?;
-        let addresses: Vec<_> = handles
+        answer: ProjectAnswer,
+    ) -> resolver::Lookup {
+        use resolver::{AddressGroups, Lookup};
+
+        let (handles, mut remote) = match answer {
+            ProjectAnswer::Records(handles, remote) => (handles, remote),
+            ProjectAnswer::Unavailable => return Lookup::Unavailable,
+            ProjectAnswer::Absent => return Lookup::Absent,
+        };
+        let Some(project) = self.project(network, now) else {
+            return Lookup::Unavailable;
+        };
+        let local: Vec<_> = handles
             .iter()
             .filter_map(|handle| {
                 project
@@ -2184,9 +2192,20 @@ impl DnsView {
             })
             .map(|endpoint| endpoint.address)
             .collect();
-        // Committed evidence named these endpoints, so the service exists.
-        // A fenced or expired attachment is unavailable, not absent.
-        (!addresses.is_empty()).then_some(addresses)
+
+        // The publisher checks mesh reachability. The listener also keeps
+        // addresses inside its own routed project and requires a live
+        // attachment handle for any address on the local slice.
+        let slice = project.subnet;
+        let prefix = policy::project_prefix(slice);
+        remote.retain(|address| {
+            slice.routed() && prefix.contains(*address) && !slice.contains(*address)
+        });
+        if local.is_empty() && remote.is_empty() {
+            Lookup::Unavailable
+        } else {
+            Lookup::Groups(AddressGroups { local, remote })
+        }
     }
 
     /// Answer one query that arrived on `network`'s listener from `source`.

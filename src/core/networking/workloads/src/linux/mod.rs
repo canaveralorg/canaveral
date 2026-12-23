@@ -1440,6 +1440,7 @@ impl DnsServer {
 
     /// The caller supplies committed addresses in replica order. A local
     /// address requires its exact live attachment in the network view.
+    /// Remote addresses must belong to another slice in the routed project.
     /// `None`, like an answer with nothing live, is SERVFAIL.
     pub fn poll_project(
         &self,
@@ -1462,10 +1463,7 @@ impl DnsServer {
         mut published: impl FnMut(Network, &EndpointName, Deadline) -> ProjectAnswer,
     ) -> Result<usize, Error> {
         self.poll_using(|view, network, name, now| {
-            published(network, name, now).lookup(|handles| {
-                view.committed(network, name, now, handles)
-                    .unwrap_or_default()
-            })
+            view.committed_answer(network, name, now, published(network, name, now))
         })
     }
 
