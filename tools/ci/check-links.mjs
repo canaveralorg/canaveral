@@ -58,15 +58,27 @@ export function anchors(text) {
   return found;
 }
 
+// An inline link or image whose text, destination and title are on one line.
+const inline = /!?\[(?:[^\][]|\[[^\]]*\])*\]\(\s*(<[^>]*>|(?:[^\s()]|\([^\s()]*\))*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)/g;
+
+// The destinations of the inline links, and `rest`, the text without them and
+// without code, so a caller can refuse links written in any other way.
+export function inlineLinks(text) {
+  const targets = [];
+  const rest = stripCode(text).split('\n').map(line => line.replace(inline, (link, target) => {
+    targets.push(target.replace(/^<|>$/g, ''));
+    return '';
+  })).join('\n');
+  return { targets: targets.filter(target => target !== ''), rest };
+}
+
 // Links as { line, target }: inline links and images, reference definitions
 // and HTML href attributes.
 export function links(text) {
   const found = [];
   stripCode(text).split('\n').forEach((line, index) => {
     const add = target => found.push({ line: index + 1, target });
-    for (const match of line.matchAll(/!?\[(?:[^\][]|\[[^\]]*\])*\]\(\s*(<[^>]*>|(?:[^\s()]|\([^\s()]*\))*)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g)) {
-      add(match[1].replace(/^<|>$/g, ''));
-    }
+    for (const match of line.matchAll(inline)) add(match[1].replace(/^<|>$/g, ''));
     const definition = /^ {0,3}\[[^\]]+\]:\s*(<[^>]*>|\S+)/.exec(line);
     if (definition) add(definition[1].replace(/^<|>$/g, ''));
     for (const match of line.matchAll(/\bhref\s*=\s*["']([^"']*)["']/gi)) add(match[1]);

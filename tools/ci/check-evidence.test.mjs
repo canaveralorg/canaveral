@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { blockerReport, blockersFail, cellTerms, checkEvidence, coverageCapabilities, evaluate, pinnedProblem } from './check-evidence.mjs';
+import { blockerReport, blockersFail, cellTerms, checkEvidence, coverageCapabilities, evaluate, pinnedProblem, recordLinks } from './check-evidence.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -131,7 +131,7 @@ test('(c) a pinned file must exist, with its heading, in the history of the chec
   assert.equal(pinnedProblem({ commit: 'a'.repeat(40), path: 'README.md' }), 'is pinned at a commit that is not in the history of this checkout');
   // Every pinned link of the page is checked, whatever its term.
   const url = `https://github.com/seventwo-studio/canaveral/blob/${'a'.repeat(40)}/docs/run.md`;
-  for (const link of [`[run](${url})`, `[run](${url} "A titled run")`, `[run](<${url}>)`]) {
+  for (const link of [`[run](${url})`, `[run](${url} "A titled run")`, `[run](${url} (A titled run))`, `[run](<${url}>)`]) {
     assert.deepEqual(checkEvidence(page({ daemon: `\`fixture only\` (${link})` }), map, { exists, pinned: pinnedProblem }), [
       `${url} is pinned at a commit that is not in the history of this checkout`,
     ], link);
@@ -271,4 +271,15 @@ test('the command reports blockers to the job summary and fails only a final rel
   assert.throws(() => run('--final'), /Usage/);
   if (/Release blockers/.test(report)) assert.throws(() => run('--release', '0.10.0'), error => /refuse final release 0\.10\.0/.test(error.stdout) && error.status === 1);
   else assert.match(run('--release', '0.10.0'), /No release blockers/);
+});
+
+test('a link in a form the check cannot follow is refused and is no record', () => {
+  const url = `https://github.com/seventwo-studio/canaveral/blob/${'a'.repeat(40)}/docs/gone.md`;
+  for (const link of [`<a href="${url}">run</a>`, 'href="../README.md"', url, `<${url}>`, '[run][record]', `[run](${url} "a" "b")`]) {
+    const issues = checkEvidence(page({ daemon: `\`fixture only\` (${link})` }), map, { exists, pinned: () => null });
+    assert.equal(issues.filter(issue => issue.startsWith('Write links as [text](address)')).length, 1, link);
+    assert.deepEqual(recordLinks(link), { files: [], linear: [] }, link);
+  }
+  assert.equal(checkEvidence(page() + `\n[record]: ${url}\n`, map, { exists, pinned: () => null }).length, 1);
+  assert.equal(checkEvidence(page() + `\n[run](${url}\n"title")\n`, map, { exists, pinned: () => null }).length, 1);
 });

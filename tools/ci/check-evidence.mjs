@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { anchors, links as markdownLinks } from './check-links.mjs';
+import { anchors, inlineLinks } from './check-links.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 export const evidencePath = 'docs/evidence.md';
@@ -25,8 +25,13 @@ export const trialTerm = 'trial record';
 const pinnedUrl = /^https:\/\/github\.com\/seventwo-studio\/canaveral\/blob\/([\da-f]{40})\/([^)\s#]+)(?:#([^)\s]+))?$/;
 const linearUrl = /^https:\/\/linear\.app\/seventwo\/document\/[\w-]+$/;
 
-// The link destinations of a text, each matched whole.
-const destinations = text => markdownLinks(text).map(link => link.target);
+// The inline link destinations of a text, each matched whole.
+const destinations = text => inlineLinks(text).targets;
+
+// The first line that holds a link of any other form: a reference, HTML, a bare
+// address or one split over lines. The page may not use those, because this
+// check would not follow them.
+const unreadLink = text => inlineLinks(text).rest.split('\n').find(line => /\]\(|\]\[|^ {0,3}\[[^\]]+\]:|:\/\/|\bwww\.|\bhref\b/i.test(line));
 
 // The records a trial record's detail links: `files` are tracked or pinned and
 // this check can find them, `linear` are documents it cannot read.
@@ -185,6 +190,8 @@ export function checkEvidence(markdown, map, { exists = () => true, pinned = () 
     if (!table) issues.push(`${evidencePath} has no ${name} table`);
   }
   if (issues.length) return issues;
+  const unread = unreadLink(markdown);
+  if (unread !== undefined) issues.push(`Write links as [text](address) on one line; this check cannot read: ${unread.trim()}`);
   for (const [url, commit, path, anchor] of destinations(markdown).map(link => pinnedUrl.exec(link)).filter(Boolean)) {
     const problem = pinned({ commit, path, anchor });
     if (problem) issues.push(`${url} ${problem}`);
