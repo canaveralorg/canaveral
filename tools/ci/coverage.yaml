@@ -8519,6 +8519,7 @@ coverage:
           - agent_conformance::terminal_close_cleans_platform_process_groups
           - canaveral_agent::processes::tests::cleanup_rejects_nonpositive_process_ids
           - canaveral_agent::processes::tests::cleanup_accepts_a_leader_it_collected
+          - canaveral_agent::processes::tests::command_inspection_reports_exit_status_before_collection
           - canaveral_agent::processes::tests::unexpected_wait_error_signals_nothing_and_is_unresolved
           - canaveral_agent::processes::tests::post_spawn_setup_failure_is_tracked_and_reported
           - canaveral_agent::processes::tests::shutdown_returns_unresolved_cleanup
