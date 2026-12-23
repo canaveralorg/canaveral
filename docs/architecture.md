@@ -857,7 +857,7 @@ for.
 
 An environment is isolated from its node and from every other workload by a
 virtual machine boundary, not by a shared kernel. One platform cannot do this:
-an iOS simulator is an ordinary process of the Mac's user, with that user's
+an Apple simulator is an ordinary process of the Mac's user, with that user's
 files and network, and cannot be fenced from the Mac. A simulator on a Mac
 node is therefore a **shared-host** workload: it is offered only when the
 node's operator opts in, only for code the organisation trusts, and never as
@@ -927,7 +927,7 @@ Three ways a target implements them:
    and implements every capability the platform allows. This is the full
    experience.
 2. **A host-side adapter**, for targets that cannot run an agent. Android
-   emulators, iOS simulators and browser sessions get an adapter in their
+   emulators, Apple simulators (every type in D136) and browser sessions get an adapter in their
    driver that presents the same contracts.
 3. **Standard protocols as a fallback.** An image without the agent still
    works with reduced capabilities, provided it runs the standard service and
@@ -1315,7 +1315,7 @@ overturn any of them, and a real-hardware trial can replace an engine.
 | A2 | O3 | Dashboard files | **Superseded by D50.** The daemon serves the dashboard's built files as static files only. No dashboard logic in the daemon. |
 | A3 | O6 | First engines | See the table below. One engine per kind; alternatives stay behind the interface. |
 | A4 | O8 | Containers on a shared node | Each organisation's containers run inside its own VM on a node shared by several organisations, and directly on a node dedicated to one. |
-| A5 | O9 | iOS simulators | One organisation per Mac, for trusted code only. macOS guests would isolate properly, but Apple allows two per Mac. |
+| A5 | O9 | Apple simulators (every type in D136) | One organisation per Mac, for trusted code only. macOS guests would isolate properly, but Apple allows two per Mac. |
 | A6 | O10 | API transport | HTTP and JSON described by OpenAPI, WebSocket for streams. Revisit only if generated clients prove inadequate. |
 | A7 | O11 | Sign-in for people | Local accounts first, then OpenID Connect so an organisation can use its own identity provider. |
 | A8 | O12 | Secrets | A secret resource per project, encrypted in the cluster state, injected at start. No external secret manager required. |
@@ -1475,7 +1475,7 @@ the offered options.
 | D20 | Models | Models as managed services. The two existing job paths are retired. |
 | D21 | CI/CD | "Integrate with GitHub but also be its own pipeline (visual blocks) so it's up to the user." Dropped by D134. |
 | D22 | Install | The install command and Canaveral OS are both first-class. |
-| D23 | Build order | Cluster first, then workload kinds one by one. |
+| D23 | Build order | Cluster first, then workload kinds one by one. "One by one" is superseded by D133: projects may overlap. |
 | D24 | State store | Raft inside the binary with SQLite state: the openraft library, each committed change applied to a SQLite database on every control node. |
 | D25 | Mesh | WireGuard, managed by Canaveral: the kernel's WireGuard on Linux, a userspace WireGuard in Rust inside the daemon on macOS. |
 | D26 | Reachability | Any reachable node relays. An installation needs at least one node the others can reach. No hosted relay service. |
