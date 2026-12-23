@@ -43,7 +43,7 @@ The web client and the TypeScript SDK were removed on 2026-12-15.
 | `src/apps/` | The [CLI](src/apps/cli/README.md), [Console](src/apps/console/README.md) and [daemon](src/apps/daemon/README.md) |
 | `src/core/` | Access, cluster, compute, networking and storage, with the assembled [OpenAPI contract](src/core/api/openapi.yaml) |
 | `src/sdk/rust/` | The [Rust SDK](src/sdk/rust/README.md) used by first-party clients |
-| `src/os/` | Canaveral OS and its mkosi configuration |
+| [canaveral-os](https://github.com/canaveralorg/canaveral-os) | Canaveral OS, its mkosi configuration and the boot lab |
 | `docs/` | Generated references and the tables that checks read |
 | `tools/` | Build, CI, lab and release tooling |
 

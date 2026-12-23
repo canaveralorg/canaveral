@@ -100,9 +100,7 @@
       "tools/build/verify-linux-boot-inputs.mjs",
       "tools/build/verify-linux-boot-inputs.test.mjs",
       "tools/build/",
-      "tools/lab/image-trial/",
-      "tools/lab/os/",
-      "src/os/"
+      "tools/lab/image-trial/"
     ],
     "release": [
       "src/core/api/fixtures/exchanges/first-release.json",

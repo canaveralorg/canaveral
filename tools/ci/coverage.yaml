@@ -1381,15 +1381,6 @@ coverage:
           - "lab::storage service requires idle consumers and both exports gone before cleanup on any guest"
           - "lab::storage service embeds the exact guest guards, limits formatting to the first mount and refuses other guests"
   - capabilities:
-      - feature:lab_os_slot_artifact_publication
-    checks:
-      - job: core/lab-linux
-        tests:
-          - "lab::OS lab publishes both slot artifacts even beside a stale memory image"
-      - job: core/lab-macos
-        tests:
-          - "lab::OS lab publishes both slot artifacts even beside a stale memory image"
-  - capabilities:
       - feature:lab_replicated_volume_export
     checks:
       - job: core/lab-linux
