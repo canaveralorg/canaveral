@@ -254,15 +254,21 @@ fn windows_media_help(choices: &[ChoiceSpec], cx: &App) -> Option<AnyElement> {
         return None;
     }
 
-    let url = match architecture
+    if architecture
         .selected
         .and_then(|index| specs::ARCHITECTURES.get(index))
+        != Some(&PermanentVmConfigArchitecture::X8664)
     {
-        Some(PermanentVmConfigArchitecture::Aarch64) => {
-            "https://www.microsoft.com/en-us/software-download/windows11arm64"
-        }
-        _ => "https://www.microsoft.com/en-us/software-download/windows11",
-    };
+        return Some(
+            kit::paragraphs(
+                "windows-architecture-required",
+                vec![words::WINDOWS_ARCHITECTURE_REQUIRED.into()],
+                cx,
+            )
+            .into_any_element(),
+        );
+    }
+
     Some(
         div()
             .flex()
@@ -276,8 +282,8 @@ fn windows_media_help(choices: &[ChoiceSpec], cx: &App) -> Option<AnyElement> {
             .child(kit::button(
                 "open-windows-iso",
                 words::OPEN_WINDOWS_ISO,
-                move |_, _, cx| {
-                    cx.open_url(url);
+                |_, _, cx| {
+                    cx.open_url("https://www.microsoft.com/en-us/software-download/windows11");
                 },
             ))
             .into_any_element(),

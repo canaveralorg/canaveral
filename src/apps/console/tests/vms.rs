@@ -207,7 +207,6 @@ async fn a_virtual_machine_is_created_from_the_form(cx: &mut TestAppContext) {
         retype(cx, window, &field, text);
     }
     click(cx, window, "platform-windows");
-    click(cx, window, "architecture-aarch64");
     fixture
         .api
         .reply("createVm", FakeResponse::new(201, common::builder()));
@@ -222,7 +221,7 @@ async fn a_virtual_machine_is_created_from_the_form(cx: &mut TestAppContext) {
     assert_eq!(spec["schemaVersion"], 1);
     assert_eq!(spec["workload"]["kind"], "vm");
     let config = &spec["workload"]["config"];
-    assert_eq!(config["architecture"], "aarch64");
+    assert_eq!(config["architecture"], "x86_64");
     assert_eq!(
         config["boot"],
         json!({ "platform": "windows", "installMedia": { "id": IMAGE },
@@ -256,18 +255,25 @@ async fn windows_install_media_guidance_follows_the_vm_form(cx: &mut TestAppCont
     assert_eq!(cx.opened_url().as_deref(), Some(x64));
 
     click(cx, window, "architecture-aarch64");
+    let tree = spoken(cx, window);
+    assert!(
+        tree.contains(words::WINDOWS_ARCHITECTURE_REQUIRED),
+        "{tree}"
+    );
+    assert!(!tree.contains(words::WINDOWS_MEDIA), "{tree}");
+    assert!(!tree.contains(words::OPEN_WINDOWS_ISO), "{tree}");
     assert_eq!(cx.opened_url().as_deref(), Some(x64));
-    click(cx, window, "open-windows-iso");
-    let arm64 = "https://www.microsoft.com/en-us/software-download/windows11arm64";
-    assert_eq!(cx.opened_url().as_deref(), Some(arm64));
     click(cx, window, "platform-macos");
     let tree = spoken(cx, window);
+    assert!(
+        !tree.contains(words::WINDOWS_ARCHITECTURE_REQUIRED),
+        "{tree}"
+    );
     assert!(!tree.contains(words::WINDOWS_MEDIA), "{tree}");
     assert!(!tree.contains(words::OPEN_WINDOWS_ISO), "{tree}");
     click(cx, window, "cancel");
 
     let mut vm = common::builder();
-    vm["spec"]["workload"]["config"]["architecture"] = json!("aarch64");
     vm["spec"]["workload"]["config"]["boot"] = json!({
         "platform": "windows", "installMedia": { "id": IMAGE }, "uefi": true, "vtpm": true
     });
@@ -277,7 +283,24 @@ async fn windows_install_media_guidance_follows_the_vm_form(cx: &mut TestAppCont
     let tree = spoken(cx, window);
     assert!(tree.contains(words::WINDOWS_MEDIA), "{tree}");
     assert!(tree.contains(words::OPEN_WINDOWS_ISO), "{tree}");
-    assert_eq!(cx.opened_url().as_deref(), Some(arm64));
+    click(cx, window, "architecture-aarch64");
+    let tree = spoken(cx, window);
+    assert!(
+        tree.contains(words::WINDOWS_ARCHITECTURE_REQUIRED),
+        "{tree}"
+    );
+    assert!(!tree.contains(words::WINDOWS_MEDIA), "{tree}");
+    assert!(!tree.contains(words::OPEN_WINDOWS_ISO), "{tree}");
+
+    click(cx, window, "architecture-x86_64");
+    let tree = spoken(cx, window);
+    assert!(
+        !tree.contains(words::WINDOWS_ARCHITECTURE_REQUIRED),
+        "{tree}"
+    );
+    assert!(tree.contains(words::WINDOWS_MEDIA), "{tree}");
+    assert!(tree.contains(words::OPEN_WINDOWS_ISO), "{tree}");
+    assert_eq!(cx.opened_url().as_deref(), Some(x64));
     assert_eq!(count(&fixture, "createVm"), 0);
     assert_eq!(count(&fixture, "editVm"), 0);
 }
