@@ -29,6 +29,12 @@ mod cursor;
 use access::remote as capability_channel;
 
 mod diagnostics;
+// This scheduler step has fixture ports until installed hosts can supply verified offers.
+#[cfg(feature = "testing")]
+pub mod ephemeral_scheduler;
+#[cfg(not(feature = "testing"))]
+#[allow(dead_code, unreachable_pub)]
+mod ephemeral_scheduler;
 mod host;
 pub mod ingress;
 mod limits;

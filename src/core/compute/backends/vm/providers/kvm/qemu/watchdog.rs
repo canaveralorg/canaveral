@@ -808,6 +808,10 @@ fn supervise(
 ) -> io::Result<()> {
     let timer = timerfd_create(TimerfdClockId::Boottime, TimerfdFlags::CLOEXEC)?;
     let mut deadline = Deadline::default();
+    if let Some(deadline_ns) = run.initial_deadline_ns {
+        set_timer(&timer, deadline_ns)?;
+        deadline.instant = Some(BootInstant::from_nanos(deadline_ns));
+    }
     let mut enforcing = false;
     let tpm = super::tpm_process(run).map_err(io::Error::other)?;
     loop {
@@ -942,21 +946,7 @@ fn accept_arm(
     }
     let mut accepted = valid;
     if accepted {
-        let value = Duration::from_nanos(deadline_ns);
-        timerfd_settime(
-            timer,
-            TimerfdTimerFlags::ABSTIME,
-            &Itimerspec {
-                it_interval: Timespec {
-                    tv_sec: 0,
-                    tv_nsec: 0,
-                },
-                it_value: Timespec {
-                    tv_sec: value.as_secs() as i64,
-                    tv_nsec: value.subsec_nanos().into(),
-                },
-            },
-        )?;
+        set_timer(timer, deadline_ns)?;
         // If the watchdog was descheduled in settime, the old deadline
         // still governs. The loop checks it before polling the new timer.
         accepted = !deadline.instant.is_some_and(BootInstant::expired);
@@ -970,6 +960,25 @@ fn accept_arm(
         if accepted { b"ok\n" } else { b"no\n" },
         limit,
     )
+}
+
+fn set_timer(timer: &OwnedFd, deadline_ns: u64) -> io::Result<()> {
+    let value = Duration::from_nanos(deadline_ns);
+    timerfd_settime(
+        timer,
+        TimerfdTimerFlags::ABSTIME,
+        &Itimerspec {
+            it_interval: Timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            },
+            it_value: Timespec {
+                tv_sec: value.as_secs() as i64,
+                tv_nsec: value.subsec_nanos().into(),
+            },
+        },
+    )?;
+    Ok(())
 }
 
 pub(super) fn arm(dir: &Path, generation: Uuid, deadline_ns: u64, epoch: u64) -> Result<()> {

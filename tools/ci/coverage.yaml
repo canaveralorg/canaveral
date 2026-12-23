@@ -7776,12 +7776,16 @@ coverage:
     checks:
       - job: core/console
         tests:
-          - live::a_read_loads_once
+          - live::visited_screens_share_a_read_and_refresh_remote_changes
           - live::signing_out_clears_and_signing_in_reads_again
           - live::a_failed_read_says_why_and_try_again_reads_again
+          - live::a_refresh_failure_clears_old_data_and_automatically_recovers
+          - live::a_session_check_clears_old_data_and_reconnects
+          - live::a_saved_session_recovers_when_the_installation_is_down_at_startup
           - live::an_expired_answer_ends_the_session
           - live::a_profile_switch_drops_the_old_result
           - live::a_newer_read_replaces_an_older_one
+          - canaveral_console::api::live::tests::refresh_backoff_caps_resets_and_stops_for_permanent_failures
           - canaveral_console::model::live::tests::an_answer_is_loaded_or_empty_by_the_screens_rule
           - canaveral_console::model::live::tests::a_failed_read_keeps_its_wording
           - canaveral_console::model::live::tests::only_an_answer_has_answered
@@ -7871,6 +7875,7 @@ coverage:
           - control::the_control_set_shows_voters_and_members_awaiting_confirmation
           - control::a_prepare_is_sent_against_the_committed_control_set
           - control::each_step_of_a_waiting_change_sends_its_own_body
+          - control::an_open_confirmation_keeps_the_operation_it_showed
           - control::a_refused_step_is_worded
   - capabilities:
       - feature:console-join-tokens
@@ -8969,6 +8974,18 @@ coverage:
           - canaveral_store::tests::ephemeral_cleanup_sweep_resumes_after_sqlite_restart
           - canaveral_store::tests::ephemeral_queue_cancel_and_generation_survive_sqlite_restart
           - canaveral_store::tests::ephemeral_lease_capacity_returns_once_across_sqlite_restart
+
+  - capabilities:
+      - feature:ephemeral-daemon-admission-step
+      - feature:ephemeral-daemon-expiry-step
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::ephemeral_scheduler::tests::one_admission_per_step_follows_the_committed_fair_order
+          - canaverald::ephemeral_scheduler::tests::changed_candidate_is_replanned_on_the_next_step
+          - canaverald::ephemeral_scheduler::tests::expiry_is_bounded_and_capacity_waits_for_confirmed_cleanup
+          - canaverald::ephemeral_scheduler::tests::expires_a_waiting_generation_beyond_clock_maintenance_batch
+          - canaverald::ephemeral_scheduler::tests::unavailable_clock_or_stale_control_refuses_scheduler_writes
 
   - capabilities:
       - command:AdvanceClock
@@ -13108,6 +13125,12 @@ coverage:
       - job: core/project-network
         tests: [canaveral_network::policy::tests::missing_uplink_placeholders_are_reserved_under_both_prefixes]
   - capabilities:
+      - network-error:RoutedEgressUnavailable
+      - feature:project-network-routed-egress-configuration-refusal
+    checks:
+      - job: core/project-network
+        tests: [canaveral_network::policy::tests::routed_egress_configuration_requires_an_isolated_uplink_and_dns_path]
+  - capabilities:
       - feature:project-network-recovery-after-kernel-loss
     checks:
       - job: core/project-network
@@ -15819,6 +15842,15 @@ coverage:
           - canaveral_domain::apply::network::hostname::order::tests::challenge_requires_current_acknowledgements_from_every_advertised_node
           - canaveral_store::tests::sealed_hostname_keys_survive_snapshot_without_plaintext
   - capabilities:
+      - feature:service-secret-value-custody
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::service_secrets::tests::sealed_values_round_trip_after_key_reload
+          - canaverald-bin::service_secrets::tests::exact_record_and_envelope_are_authenticated
+          - canaverald-bin::service_secrets::tests::missing_or_mismatched_key_fails_closed
+          - canaverald-bin::service_secrets::tests::key_file_requires_exact_purpose_length_and_permissions
+  - capabilities:
       - feature:ingress-http01-challenge-projection
     checks:
       - job: core/foundation
@@ -15948,6 +15980,26 @@ coverage:
         tests:
           - canaveral-bin::cli::ingress_client::tests::hostname_client_uses_only_public_http_resources
   - capabilities:
+      - feature:linux-microvm-lease-adapter
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::compute::microvm::tests::validates_project_image_resources_and_kvm_before_provisioning
+          - canaverald::compute::microvm::tests::restart_adopts_one_run_and_watchdog_enforces_the_committed_deadline
+          - canaverald::compute::microvm::tests::renewal_changes_the_watchdog_deadline_and_a_stale_lease_cannot_release_it
+          - canaverald::compute::microvm::tests::restart_recovers_paused_start_and_lost_resume_reply_without_repeating_either
+          - canaverald::compute::microvm::tests::release_never_claims_an_unrelated_instance_or_cleans_an_unknown_stop
+          - canaverald::compute::microvm::tests::watchdog_expires_a_paused_launch_with_a_lost_reply
+
+  - capabilities:
+      - feature:model-local-verified-import
+      - feature:model-shared-file-lifecycle
+    checks:
+      - job: core/storage-image
+        tests:
+          - canaveral_image_cache::models::tests::local_import_rejects_unpinned_unsupported_and_changed_files
+          - canaveral_image_cache::models::tests::model_bytes_are_shared_and_collection_respects_recovered_pins
+  - capabilities:
       - feature:project-owners-build
       - query:ServiceOutput
     checks:
@@ -16053,6 +16105,8 @@ unhosted:
     reason: Requires the per-organisation Linux execution VM and authorized Linux and physical Mac trials
 
 uncovered:
+  - capability: feature:project-network-routed-internet-egress
+    reason: Requires an isolated uplink and DNS path compatible with the mesh route gate, followed by authorized native tests of reachability and isolation.
   # These packages remain gated in the lease acceptance table.
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.

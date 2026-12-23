@@ -95,6 +95,38 @@ impl FirecrackerDriver {
         ))
     }
 
+    /// Prepare a protected microVM with a private raw disk of the given size.
+    pub fn prepare_sandbox(
+        &self,
+        id: Uuid,
+        owner: &SupervisorToken,
+        spec: &VmSpec,
+        disk_bytes: u64,
+    ) -> Result<Prepared> {
+        self.0.prepare_sandbox(id, owner, spec, disk_bytes)
+    }
+
+    /// Start paused with an initial watchdog deadline, including the interval
+    /// before the controller receives the run reference or sends an arm request.
+    pub fn start_sandbox_paused(
+        &self,
+        instance: &InstanceHandle,
+        owner: &SupervisorToken,
+        due: ContinuousInstant,
+    ) -> Result<RunRef> {
+        self.0.start_sandbox_paused(instance, owner, due)
+    }
+
+    /// Identify an owned, published instance for cleanup, or reclaim an owned
+    /// preparation or removal that was interrupted before completion.
+    pub fn recover_sandbox_for_cleanup(
+        &self,
+        id: Uuid,
+        owner: &SupervisorToken,
+    ) -> Result<Option<InstanceHandle>> {
+        self.0.recover_sandbox_for_cleanup(id, owner)
+    }
+
     /// Connect only to this owned instance's agent socket and jail identity.
     /// Ownership refusals carry the [DriverError] as the error's inner value.
     pub fn connect_agent(

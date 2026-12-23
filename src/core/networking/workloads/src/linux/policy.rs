@@ -1,6 +1,6 @@
-use crate::{Deadline, Egress, Endpoint, EndpointState, Subnet};
+use crate::{Deadline, Egress, Endpoint, EndpointState, Error, Subnet};
 use std::fmt::Write as _;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 
 const INTERNAL: &str = "0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3";
 
@@ -46,6 +46,19 @@ pub(crate) fn reserved_uplink(name: &str) -> bool {
 /// its uplink rules would admit egress through that link.
 pub(crate) fn uplink_placeholder_taken<'a>(links: impl IntoIterator<Item = &'a str>) -> bool {
     links.into_iter().any(reserved_uplink)
+}
+
+pub(crate) fn check_routed_egress(
+    uplink: Option<&str>,
+    upstream: Option<SocketAddrV4>,
+) -> Result<(), Error> {
+    // The mesh gate refuses routes through an independent WAN link, and the
+    // forwarder opens upstream sockets in the polling thread's namespace.
+    // Keep both options closed until routes and DNS can use the same isolated path.
+    if uplink.is_some() || upstream.is_some() {
+        return Err(Error::RoutedEgressUnavailable);
+    }
+    Ok(())
 }
 
 /// The project's /20 in the routing pool. It holds the project's slice on
@@ -284,6 +297,26 @@ mod tests {
     use crate::{AttachmentHandle, AttachmentSpec, Network};
     use std::num::NonZeroU64;
     use uuid::Uuid;
+
+    #[test]
+    fn routed_egress_configuration_requires_an_isolated_uplink_and_dns_path() {
+        let dns = Some(SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 53), 53));
+        assert!(check_routed_egress(None, None).is_ok());
+        for (uplink, upstream) in [
+            (None, dns),
+            (Some("wan0"), None),
+            (Some("wan0"), dns),
+            (Some("mesh0"), dns),
+            (Some("fixturewan"), dns),
+        ] {
+            let error = check_routed_egress(uplink, upstream).unwrap_err();
+            assert!(matches!(error, Error::RoutedEgressUnavailable));
+            assert_eq!(
+                error.to_string(),
+                "routed workload egress is unavailable until an isolated uplink and DNS path are supported"
+            );
+        }
+    }
 
     fn port(number: u8, egress: Egress, deadline: Option<Deadline>) -> Port {
         let n = u128::from(number);

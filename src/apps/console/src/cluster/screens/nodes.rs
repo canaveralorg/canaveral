@@ -6,7 +6,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use canaveral_sdk::{
     types::{ControlSetReport, Id, JoinMaterial, JoinToken, JoinTokenState, Node, NodeDefaults},
-    Secret,
+    ErrorCode, Secret,
 };
 use gpui_kit::{
     div, prelude::FluentBuilder as _, AnyElement, Context, ElementId, Entity, IntoElement,
@@ -17,6 +17,7 @@ use crate::{
     api::{self, live, Live, Membership, Session},
     kit::{self, ListRow},
     model::{
+        errors,
         forms::{self, BudgetForm},
         route::Route,
         text::{self, cluster, nodes as words},
@@ -140,7 +141,8 @@ impl NodesScreen {
     }
 
     fn open(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
-        self.dialog = Some(change_dialog::open(change, window, cx).downgrade());
+        self.dialog =
+            Some(change_dialog::open_versioned(change, Default::default(), window, cx).downgrade());
     }
 
     /// Opens the dialog that changes the defaults for joining nodes.
@@ -148,9 +150,10 @@ impl NodesScreen {
         let Some(defaults) = self.defaults().cloned() else {
             return;
         };
-        let current = defaults.read(cx).state().loaded().cloned();
-        let entry =
-            |pick: fn(&NodeDefaults) -> String| current.as_ref().map(pick).unwrap_or_default();
+        let Some(current) = defaults.read(cx).state().loaded().cloned() else {
+            return;
+        };
+        let entry = |pick: fn(&NodeDefaults) -> String| pick(&current);
         let change = Change {
             title: words::DEFAULTS_TITLE,
             intro: words::DEFAULTS_DIALOG_INTRO,
@@ -183,7 +186,7 @@ impl NodesScreen {
                     ephemeral: &values[2],
                     headroom: &values[3],
                 };
-                api::set_node_defaults(&defaults, &values[0], &budgets, cx)
+                api::set_node_defaults(&defaults, &current, &values[0], &budgets, cx)
             }),
             describe: change_dialog::describe,
             clear_on_refusal: false,
@@ -254,6 +257,9 @@ impl NodesScreen {
         let Some(control) = self.control().cloned() else {
             return;
         };
+        let Some(report) = control.read(cx).state().loaded().cloned() else {
+            return;
+        };
         let (title, intro, submit) = match step {
             Membership::Prepare(_) => (
                 cluster::PREPARE_TITLE,
@@ -291,9 +297,15 @@ impl NodesScreen {
                     Membership::Prepare(_) => Membership::Prepare(values[0].clone()),
                     step => step.clone(),
                 };
-                api::manage_control(&control, step, cx)
+                api::manage_control(&control, &report, step, cx)
             }),
-            describe: change_dialog::describe,
+            describe: |error| {
+                if error.code() == Some(&ErrorCode::OperationConflict) {
+                    errors::REOPEN_CHANGED
+                } else {
+                    change_dialog::describe(error)
+                }
+            },
             clear_on_refusal: false,
         };
         self.open(change, window, cx);
