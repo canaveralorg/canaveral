@@ -1,6 +1,9 @@
-//! The Installation screen, against a fake API with made-up data.
+//! The Installation screen, with a fake API and an opt-in local daemon.
 
 mod common;
+#[cfg(feature = "daemon-integration")]
+#[path = "installation/installed.rs"]
+mod installed;
 
 use canaveral_console::{
     model::{errors, route::Route, session as model, text, text::installation as words},
