@@ -85,7 +85,12 @@ subcommands, and that the daemon serves no static assets.
   `ci:full` explicitly requests full validation. Read a failed job's log
   before pushing a fix or rerunning it. Report flaky tests. Do not use
   `[skip ci]` because the required check would never report.
-- A push to `main` verifies the full queue result for the landed SHA.
+- A push to `main` verifies the full queue result for the landed SHA. A
+  missing or unverified result triggers full validation. A verified push
+  stops after verification, even when a Cargo manifest or lockfile changed.
+  If a cold cache slows builds, manually dispatch **Verify main validation**
+  on `main` to rebuild the shared caches. This runs the jobs that write
+  those caches, including their tests.
 - **Description.** The required `pr-description` check enforces the template
   sections when a pull request is opened, edited, reopened, updated or marked
   ready.
