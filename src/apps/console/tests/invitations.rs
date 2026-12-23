@@ -1,7 +1,10 @@
-//! Accepting an invitation on the Account screen, against a fake API. An
-//! invitation is a setup credential issued to an existing account.
+//! Accepting an invitation on the Account screen. The tests use a fake API
+//! by default and can also run against a disposable local daemon.
 
 mod common;
+#[cfg(feature = "daemon-integration")]
+#[path = "invitations/installed.rs"]
+mod installed;
 
 use canaveral_console::{
     model::{errors, route::Route, session as model, text},
@@ -31,6 +34,16 @@ async fn accepting(
     let (window, shell) = open(cx, fixture.connection()).await;
     settle(cx);
     visit(cx, window, &shell, Route::Account);
+    let dialog = open_invitation_dialog(cx, window, &shell, credential);
+    (fixture, window, shell, dialog)
+}
+
+fn open_invitation_dialog(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    shell: &Entity<Shell>,
+    credential: &str,
+) -> Entity<ChangeDialog> {
     click(cx, window, "accept-invitation");
     let dialog = cx.update(|cx| {
         let account = shell.read(cx).account().unwrap().read(cx);
@@ -38,7 +51,7 @@ async fn accepting(
     });
     let field = cx.update(|cx| dialog.read(cx).fields()[0].clone());
     retype(cx, window, &field, credential);
-    (fixture, window, shell, dialog)
+    dialog
 }
 
 fn stage(cx: &mut TestAppContext, dialog: &Entity<ChangeDialog>) -> Stage {
