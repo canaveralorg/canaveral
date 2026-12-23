@@ -12,7 +12,7 @@ Rules for an edit:
 
 - Keep one family per row, terms in code spans and each detail in parentheses.
 - A `trial record` cell links its record and gives the revision that ran. New
-  records are Linear documents. Older ones are files in this repository's
+  records are on a Linear issue. Older ones are files in this repository's
   history, linked at a full commit SHA that the check reads. No check can read
   Linear, so a mandatory proof also links the trial's result as a tracked data
   file, such as JSON.

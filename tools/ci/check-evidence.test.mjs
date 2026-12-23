@@ -108,13 +108,14 @@ test('(c) a trial record needs a tracked record file and a revision', () => {
   }
 });
 
-test('(c) a record outside the tree is a pinned file of this repository or a Linear document', () => {
+test('(c) a record outside the tree is a pinned file of this repository or a Linear issue', () => {
   const cell = url => page({ daemon: `\`trial record\` ([record](${url}), \`0123abcd\`)` });
   const file = 'https://github.com/seventwo-studio/canaveral/blob/';
-  for (const url of [file + 'a'.repeat(40) + '/docs/run.md#result', 'https://linear.app/seventwo/document/run-0123456789ab']) {
+  for (const url of [file + 'a'.repeat(40) + '/docs/run.md#result', 'https://linear.app/seventwo/issue/CVRL-1',
+    'https://linear.app/seventwo/issue/CVRL-12/try-the-installer#comment-0123abcd']) {
     assert.deepEqual(checkEvidence(cell(url), map, { exists }), [], url);
   }
-  for (const url of [file + 'main/docs/run.md', file + 'abcdef1/docs/run.md', 'https://example.org/run.md', 'https://linear.app/seventwo/issue/CVRL-1',
+  for (const url of [file + 'main/docs/run.md', file + 'abcdef1/docs/run.md', 'https://example.org/run.md', 'https://linear.app/seventwo/document/run-0123456789ab',
     `https://example.org/?from=${file}${'a'.repeat(40)}/docs/run.md`, `//example.org/${'a'.repeat(40)}/run.md`]) {
     assert.deepEqual(checkEvidence(cell(url), map, { exists }), ['Trial record daemon on linux-arm64 links no record file'], url);
   }
@@ -140,7 +141,7 @@ test('(c) a pinned file must exist, with its heading, in the history of the chec
 
 test('(e) a Linear record alone never meets a mandatory proof', () => {
   const mandatory = '| `daemon` | `linux-arm64` | The same |\n';
-  const linear = '[record](https://linear.app/seventwo/document/run-0123456789ab)';
+  const linear = '[record](https://linear.app/seventwo/issue/CVRL-1)';
   const blockers = daemon => evaluate(page({ daemon, mandatory }), map, { exists }, '0.10.0').blockers;
   assert.deepEqual(blockers(`\`trial record\` (${linear}, \`0123abcd\`)`), [
     "Mandatory proof for daemon on linux-arm64 has only a Linear record, which no check can read: also link the trial's result file",

@@ -20,10 +20,10 @@ export const coveragePath = 'tools/ci/coverage.yaml';
 export const platforms = ['linux-x86_64', 'linux-arm64', 'macos-arm64'];
 export const trialTerm = 'trial record';
 // A record outside the tree is a file in this repository's history, pinned to a
-// full commit, or a Linear document. No check here can read Linear, so a Linear
-// document alone never meets a mandatory proof.
+// full commit, or a Linear issue or one of its comments. No check here can read
+// Linear, so an issue alone never meets a mandatory proof.
 const pinnedUrl = /^https:\/\/github\.com\/seventwo-studio\/canaveral\/blob\/([\da-f]{40})\/([^)\s#]+)(?:#([^)\s]+))?$/;
-const linearUrl = /^https:\/\/linear\.app\/seventwo\/document\/[\w-]+$/;
+const linearUrl = /^https:\/\/linear\.app\/seventwo\/issue\/CVRL-[1-9]\d*(?:\/[\w-]+)?(?:#comment-[\da-f]+)?$/;
 
 // The inline link destinations of a text, each matched whole.
 const destinations = text => inlineLinks(text).targets;
@@ -39,7 +39,7 @@ const unreadLink = text => text.split('\n').find(line => line.includes('\\`'))
   ?? inlineLinks(text).rest.split('\n').find(line => otherLink.test(line));
 
 // The records a trial record's detail links: `files` are tracked or pinned and
-// this check can find them, `linear` are documents it cannot read. A detail with
+// this check can find them, `linear` are issues it cannot read. A detail with
 // a link this check cannot follow has none.
 export function recordLinks(detail) {
   const links = unreadLink(detail) === undefined ? destinations(detail) : [];
