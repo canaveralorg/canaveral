@@ -339,6 +339,33 @@ fn denied_or_invalid_moves_preserve_position_and_undo_history() {
 }
 
 #[test]
+fn revoking_look_blocks_move_and_undo_until_access_returns() {
+    let (mut canvas, counter, _) = fixture();
+    let destination = BlockPosition { x: 8.0, y: 4.0 };
+    canvas.move_block(COUNTER, destination).unwrap();
+
+    let refusal = Refusal::new("This block is no longer visible.");
+    counter
+        .action_override
+        .replace(Some((Action::Look, Some(Err(refusal.clone())))));
+    assert_eq!(canvas.action(COUNTER, Action::Move), Ok(()));
+    assert_eq!(
+        canvas.move_block(COUNTER, BlockPosition::default()),
+        Err(refusal.clone())
+    );
+    assert_eq!(canvas.undo_move(), Err(refusal));
+    assert_eq!(canvas.block_position(COUNTER), Some(destination));
+
+    counter.action_override.replace(None);
+    assert_eq!(canvas.undo_move(), Ok(Some(COUNTER)));
+    assert_eq!(
+        canvas.block_position(COUNTER),
+        Some(BlockPosition::default())
+    );
+    assert_eq!(canvas.undo_move(), Ok(None));
+}
+
+#[test]
 fn changed_answers_take_effect_during_a_gesture_and_before_submission() {
     let (mut canvas, counter, readout) = fixture();
     let (start, end) = points();

@@ -16060,6 +16060,7 @@ coverage:
           - canaveral_console::canvas::tests::every_action_has_its_own_answer_and_missing_answers_disable_it
           - canaveral_console::canvas::tests::committed_moves_undo_in_order_without_changing_connections
           - canaveral_console::canvas::tests::denied_or_invalid_moves_preserve_position_and_undo_history
+          - canaveral_console::canvas::tests::revoking_look_blocks_move_and_undo_until_access_returns
           - canaveral_console::canvas::tests::changed_answers_take_effect_during_a_gesture_and_before_submission
           - canaveral_console::canvas::tests::missing_and_failing_providers_do_not_break_other_blocks
           - canaveral_console::canvas::tests::engine_sources_do_not_name_application_features
