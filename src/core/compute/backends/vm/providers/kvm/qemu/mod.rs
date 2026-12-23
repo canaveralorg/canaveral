@@ -87,6 +87,9 @@ const STOP_BOUND: Duration = Duration::from_secs(2);
 const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
 
 const KVM: &str = "/dev/kvm";
+// Linux UAPI: _IO(KVMIO, 0x00) returns the stable KVM ABI version.
+const KVM_GET_API_VERSION: rustix::ioctl::Opcode = rustix::ioctl::opcode::none(0xAE, 0x00);
+const KVM_API_VERSION: libc::c_int = 12;
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
 #[derive(Clone)]
@@ -315,7 +318,47 @@ fn current_boot() -> io::Result<Uuid> {
 }
 
 fn kvm_available() -> bool {
-    OpenOptions::new().read(true).write(true).open(KVM).is_ok()
+    probe_kvm(Path::new(KVM), kvm_api_version)
+}
+
+fn probe_kvm(path: &Path, api_version: impl FnOnce(&File) -> libc::c_int) -> bool {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .is_ok_and(|device| api_version(&device) == KVM_API_VERSION)
+}
+
+fn kvm_api_version(device: &File) -> libc::c_int {
+    let arg: libc::c_ulong = 0;
+    // SAFETY: the File keeps the descriptor open. This query has no pointer
+    // arguments and returns the version as the ioctl result.
+    unsafe { libc::ioctl(device.as_raw_fd(), KVM_GET_API_VERSION as _, arg) }
+}
+
+#[cfg(test)]
+mod kvm_probe_tests {
+    use super::*;
+
+    #[test]
+    fn kvm_probe_refuses_an_openable_non_kvm_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        assert!(!probe_kvm(file.path(), kvm_api_version));
+    }
+
+    #[test]
+    fn kvm_probe_requires_exact_api_version_after_open() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        assert!(probe_kvm(file.path(), |_| 12));
+        for result in [-1, 0, 11, 13] {
+            assert!(!probe_kvm(file.path(), |_| result));
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        assert!(!probe_kvm(&directory.path().join("missing"), |_| {
+            panic!("must not query a descriptor when open fails")
+        }));
+    }
 }
 
 fn retryable_lock(root: &Path, id: Uuid) -> Result<disk::Lock> {
