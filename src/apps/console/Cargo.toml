@@ -8,7 +8,7 @@ description = "Canaveral Console, the native desktop application"
 edition = "2021"
 license = "MIT"
 publish = false
-repository = "https://github.com/seventwo-studio/canaveral"
+repository = "https://github.com/canaveralorg/canaveral"
 # Matches src/apps/console/rust-toolchain.toml.
 rust-version = "1.100"
 

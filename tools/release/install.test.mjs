@@ -15,7 +15,8 @@ const SCRIPT = join(ROOT, EXTRA_ASSETS['install.sh']);
 const run = promisify(execFile);
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-const IDENTITY = version => `https://github.com/seventwo-studio/canaveral/.github/workflows/release.yaml@refs/tags/v${version}`;
+const tagIdentity = (owner, version) => `https://github.com/${owner}/canaveral/.github/workflows/release.yaml@refs/tags/v${version}`;
+const IDENTITY = version => tagIdentity(version === '0.10.0-rc.1' ? 'seventwo-studio' : 'canaveralorg', version);
 const ISSUER = 'https://token.actions.githubusercontent.com';
 
 /**
@@ -124,11 +125,13 @@ async function fixture(t, { versions = ['0.10.0-rc.1', '0.10.0'], latest = '0.10
 }
 
 test('the install script installs the version asked for after checking it', async t => {
-  const { install, installed, requests } = await fixture(t);
+  const { install, installed, requests, cosignCalls } = await fixture(t);
   const { stdout } = await install('--version', '0.10.0-rc.1');
   assert.equal(installed(), '0.10.0-rc.1 install\n');
   assert.match(stdout, /Downloading Canaveral 0\.10\.0-rc\.1 for linux-x86_64/);
   assert.deepEqual(requests, ['GET /download/v0.10.0-rc.1/SHA256SUMS', 'GET /download/v0.10.0-rc.1/SHA256SUMS.sigstore.json', `GET /download/v0.10.0-rc.1/${archiveName('0.10.0-rc.1', 'linux-x86_64')}`]);
+  assert.equal(cosignCalls().length, 1);
+  assert.ok(cosignCalls()[0].includes(`--certificate-identity ${tagIdentity('seventwo-studio', '0.10.0-rc.1')} `));
 });
 
 test('the install script resolves the latest release without --version', async t => {
@@ -181,10 +184,11 @@ test('the install script refuses other systems, processors and versions', async 
   assert.equal(installed(), null);
 });
 
-test('the install script embeds no version and keeps to POSIX sh', () => {
+test('the install script defaults to the current release URL and keeps to POSIX sh', () => {
   const text = readFileSync(SCRIPT, 'utf8');
   assert.ok(text.startsWith('#!/bin/sh\n'));
-  assert.doesNotMatch(text, /\d+\.\d+\.\d+-rc\.\d|0\.10\.0/);
+  assert.ok(text.includes('releases=${CANAVERAL_RELEASES_URL:-https://github.com/canaveralorg/canaveral/releases}\n'));
+  assert.match(text, /^version=$/m);
   // POSIX sh: no bash arrays, [[ tests, local or declare (the default prefix /usr/local is a path).
   assert.doesNotMatch(text, /\[\[|^\s*(local|declare)\b|[;&|]\s*(local|declare)\b|=\(/m);
 });
@@ -215,12 +219,20 @@ test('the install script refuses a bad signature and another signing identity', 
   const bad = await fixture(t, { signer: () => 'bad' });
   await assert.rejects(bad.install('--version', '0.10.0'), /signature over SHA256SUMS of release 0\.10\.0 does not verify/);
   assert.equal(bad.installed(), null);
-  // A bundle signed by the workflow on main, as a dispatch of release.yaml makes, or at another tag.
-  for (const signer of [() => 'https://github.com/seventwo-studio/canaveral/.github/workflows/release.yaml@refs/heads/main', () => IDENTITY('0.10.0-rc.1'), () => 'https://github.com/someone/canaveral/.github/workflows/release.yaml@refs/tags/v0.10.0']) {
-    const other = await fixture(t, { signer });
-    await assert.rejects(other.install('--version', '0.10.0'), /none of the expected identities matched[\s\S]*does not verify as the release workflow of seventwo-studio\/canaveral at tag v0\.10\.0/);
+  for (const [version, signer] of [
+    ['0.10.0', 'https://github.com/canaveralorg/canaveral/.github/workflows/release.yaml@refs/heads/main'],
+    ['0.10.0', tagIdentity('canaveralorg', '0.10.0-rc.2')],
+    ['0.10.0', tagIdentity('someone', '0.10.0')],
+    ['0.10.0', tagIdentity('seventwo-studio', '0.10.0')],
+    ['0.10.0-rc.2', tagIdentity('seventwo-studio', '0.10.0-rc.2')],
+    ['0.10.0-rc.1', tagIdentity('canaveralorg', '0.10.0-rc.1')],
+    ['0.10.0-rc.1', tagIdentity('seventwo-studio', '0.10.0-rc.2')],
+  ]) {
+    const other = await fixture(t, { versions: [version], signer: () => signer });
+    await assert.rejects(other.install('--version', version), /none of the expected identities matched[\s\S]*does not verify as the release workflow/);
     assert.equal(other.installed(), null);
     assert.equal(other.cosignCalls().length, 1);
+    assert.ok(other.cosignCalls()[0].includes(`--certificate-identity ${IDENTITY(version)} `));
   }
 });
 

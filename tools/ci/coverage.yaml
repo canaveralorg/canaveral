@@ -7196,6 +7196,8 @@ coverage:
           - coverage-checker::the repository holds only allowed documents and every relative link resolves
           - coverage-checker::a document outside the allowed list is refused, whatever its folder or format
           - coverage-checker::every allowed document exists
+          - coverage-checker::(c) a record outside the tree is a pinned file of this repository or a Linear issue
+          - coverage-checker::(c) a pinned file must exist, with its heading, in the history of the checkout
   # Native helpers and tools without a derived capability surface. Each job must
   # run these commands unconditionally.
   # The Rust SDK, the one client of the API.
@@ -8048,6 +8050,8 @@ coverage:
       - job: core/tools
         tests:
           - release::verify accepts a complete directory and checks the expected identity
+          - release::the verify section names the release tag
+          - release::the release notes keep the commit sections and add support and verification
           - release::hosted smoke results do not establish Linux arm64 support
           - release::a recorded installer trial establishes Linux arm64 support
           - release::verify fails on a missing, extra or altered asset
@@ -8141,6 +8145,9 @@ coverage:
           - release::the install script sets its modes under a strict umask in every POSIX shell here
           - release::the release workflow publishes a resolved candidate on its tag and dispatches only a pinned dry run
           - release::the install script checks the signature as the release workflow at the tag before installing
+          - release::the install script installs the version asked for after checking it
+          - release::the install script defaults to the current release URL and keeps to POSIX sh
+          - release::the install script refuses a bad signature and another signing identity
       - job: core/lab-macos
         tests:
           - release::the install script keeps access control lists off its macOS staging directory

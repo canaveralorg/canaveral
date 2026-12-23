@@ -21,8 +21,8 @@ export const SUMS = 'SHA256SUMS';
 
 /**
  * Files copied into the release byte for byte and covered by SHA256SUMS, as
- * asset name to path in the repository. The install script embeds no version,
- * so the same bytes serve every release.
+ * asset name to path in the repository. The install script chooses the
+ * release at runtime, so the same bytes can serve multiple releases.
  */
 export const EXTRA_ASSETS = { 'install.sh': 'tools/release/install.sh' };
 /**
@@ -32,11 +32,16 @@ export const EXTRA_ASSETS = { 'install.sh': 'tools/release/install.sh' };
  */
 export const SIGNATURE = 'SHA256SUMS.sigstore.json';
 export const DETACHED_ASSETS = [SIGNATURE];
-/** The repository whose release workflow signs every release. */
-export const REPOSITORY = 'seventwo-studio/canaveral';
+/** The current release repository. */
+export const REPOSITORY = 'canaveralorg/canaveral';
 export const SIGNING_ISSUER = 'https://token.actions.githubusercontent.com';
 /** The certificate identity of a release's signature: the release workflow at the release tag. */
-export const signingIdentity = version => `https://github.com/${REPOSITORY}/.github/workflows/release.yaml@refs/tags/v${parseVersion(version).version}`;
+export function signingIdentity(version) {
+  const tag = `v${parseVersion(version).version}`;
+  // RC1 is the only core release signed before the repository transfer.
+  const repository = tag === 'v0.10.0-rc.1' ? 'seventwo-studio/canaveral' : REPOSITORY;
+  return `https://github.com/${repository}/.github/workflows/release.yaml@refs/tags/${tag}`;
+}
 
 export function archiveRoot(version, target) {
   parseVersion(version);

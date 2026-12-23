@@ -201,7 +201,7 @@ test('a record that only Linear holds does not establish support in the notes', 
 
 test('the verify section names the release tag', () => {
   const text = renderVerify('0.10.0-rc.2');
-  assert.ok(text.includes('--certificate-identity https://github.com/seventwo-studio/canaveral/.github/workflows/release.yaml@refs/tags/v0.10.0-rc.2 \\\n'));
+  assert.ok(text.includes('--certificate-identity https://github.com/canaveralorg/canaveral/.github/workflows/release.yaml@refs/tags/v0.10.0-rc.2 \\\n'));
   assert.ok(text.includes('--certificate-oidc-issuer https://token.actions.githubusercontent.com'));
   assert.match(text, /^sha256sum --check --ignore-missing SHA256SUMS/m);
   assert.match(text, /^shasum -a 256 --check --ignore-missing SHA256SUMS/m);
@@ -233,7 +233,7 @@ These statuses apply to a single-node install of Canaveral 0.10.0-rc.1.
 - Linux arm64 (\`linux-arm64\`): builds, not trialled
 - macOS on Apple silicon (\`macos-arm64\`): supported
 
-Clustering, joining machines, Canaveral OS, virtual machines, containers, the mesh and capabilities are preview: fixture evidence only. [Evidence](https://github.com/seventwo-studio/canaveral/blob/v0.10.0-rc.1/docs/evidence.md) lists what each has been shown to do.
+Clustering, joining machines, Canaveral OS, virtual machines, containers, the mesh and capabilities are preview: fixture evidence only. [Evidence](https://github.com/canaveralorg/canaveral/blob/v0.10.0-rc.1/docs/evidence.md) lists what each has been shown to do.
 
 ## Verify this release
 

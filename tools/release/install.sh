@@ -2,15 +2,14 @@
 # Install canaverald and the canaveral CLI from a published Canaveral release.
 #
 #   version=X.Y.Z  # Use the exact version, including any -rc.N suffix.
-#   curl -fsSLo install.sh "https://github.com/seventwo-studio/canaveral/releases/download/v$version/install.sh" &&
+#   curl -fsSLo install.sh "https://github.com/canaveralorg/canaveral/releases/download/v$version/install.sh" &&
 #     sh install.sh --version "$version"
 #   sh install.sh --uninstall-cli
 #
 # The script picks the archive for this machine, checks the keyless Sigstore
 # signature over the release's SHA256SUMS with cosign, checks the archive
 # against SHA256SUMS and runs the archive's own installer, `canaverald
-# install`, as root. It embeds no version: without --version it installs the
-# latest release.
+# install`, as root. Without --version, it installs the latest release.
 #
 # It then installs the archive's `canaveral` CLI, unchanged, as
 # PREFIX/lib/canaveral-cli/canaveral and links PREFIX/bin/canaveral and the
@@ -24,8 +23,8 @@
 # anyone but its owner. --uninstall-cli removes only what it installed and
 # leaves the service, which `canaverald uninstall` removes.
 #
-# The signature must come from the release workflow of
-# seventwo-studio/canaveral at the release tag. --checksum-only skips it when
+# The signature must come from the release workflow at the release tag, under
+# the repository owner that signed that release. --checksum-only skips it when
 # cosign is not available: the checksums then prove the download is intact,
 # not who made it.
 #
@@ -34,12 +33,11 @@
 # already root or to run the installer without one.
 set -eu
 
-releases=${CANAVERAL_RELEASES_URL:-https://github.com/seventwo-studio/canaveral/releases}
+releases=${CANAVERAL_RELEASES_URL:-https://github.com/canaveralorg/canaveral/releases}
 prefix=${CANAVERAL_PREFIX:-/usr/local}
 version=
 checksum_only=
 uninstall_cli=
-repository=seventwo-studio/canaveral
 issuer=https://token.actions.githubusercontent.com
 umask 022
 
@@ -447,7 +445,11 @@ fetch --output "$work/SHA256SUMS" "$download/SHA256SUMS" || fail "Could not down
 if [ -z "$checksum_only" ]; then
   fetch --output "$work/SHA256SUMS.sigstore.json" "$download/SHA256SUMS.sigstore.json" ||
     fail "Could not download SHA256SUMS.sigstore.json of release $version."
-  # Only the release workflow at the release tag signs a release.
+  # RC1 is the only core release signed before the repository transfer.
+  case $version in
+    0.10.0-rc.1) repository=seventwo-studio/canaveral ;;
+    *) repository=canaveralorg/canaveral ;;
+  esac
   cosign verify-blob --bundle "$work/SHA256SUMS.sigstore.json" \
     --certificate-identity "https://github.com/$repository/.github/workflows/release.yaml@refs/tags/v$version" \
     --certificate-oidc-issuer "$issuer" "$work/SHA256SUMS" > /dev/null ||

@@ -110,12 +110,14 @@ test('(c) a trial record needs a tracked record file and a revision', () => {
 
 test('(c) a record outside the tree is a pinned file of this repository or a Linear issue', () => {
   const cell = url => page({ daemon: `\`trial record\` ([record](${url}), \`0123abcd\`)` });
-  const file = 'https://github.com/seventwo-studio/canaveral/blob/';
-  for (const url of [file + 'a'.repeat(40) + '/docs/run.md#result', 'https://linear.app/seventwo/issue/CVRL-1',
+  const file = 'https://github.com/canaveralorg/canaveral/blob/';
+  const pinned = 'a'.repeat(40) + '/docs/run.md#result';
+  for (const url of [file + pinned, 'https://github.com/seventwo-studio/canaveral/blob/' + pinned, 'https://linear.app/seventwo/issue/CVRL-1',
     'https://linear.app/seventwo/issue/CVRL-12/try-the-installer#comment-0123abcd']) {
     assert.deepEqual(checkEvidence(cell(url), map, { exists }), [], url);
   }
-  for (const url of [file + 'main/docs/run.md', file + 'abcdef1/docs/run.md', 'https://example.org/run.md', 'https://linear.app/seventwo/document/run-0123456789ab',
+  for (const url of [file + 'main/docs/run.md', file + 'abcdef1/docs/run.md', 'https://github.com/someone/canaveral/blob/' + pinned,
+    'https://github.com/canaveralorg/canaveral-os/blob/' + pinned, 'https://example.org/run.md', 'https://linear.app/seventwo/document/run-0123456789ab',
     'https://linear.app/seventwo/issue/CVRL-1#comment-a', 'https://linear.app/seventwo/issue/CVRL-1#comment-0123abcddead',
     `https://example.org/?from=${file}${'a'.repeat(40)}/docs/run.md`, `//example.org/${'a'.repeat(40)}/run.md`]) {
     assert.deepEqual(checkEvidence(cell(url), map, { exists }), ['Trial record daemon on linux-arm64 links no record file'], url);
@@ -132,11 +134,13 @@ test('(c) a pinned file must exist, with its heading, in the history of the chec
   assert.equal(pinnedProblem({ commit, path: 'docs' }), 'is not a file at that commit');
   assert.equal(pinnedProblem({ commit: 'a'.repeat(40), path: 'README.md' }), 'is pinned at a commit that is not in the history of this checkout');
   // Every pinned link of the page is checked, whatever its term.
-  const url = `https://github.com/seventwo-studio/canaveral/blob/${'a'.repeat(40)}/docs/run.md`;
-  for (const link of [`[run](${url})`, `[run](${url} "A titled run")`, `[run](${url} (A titled run))`, `[run](<${url}>)`]) {
-    assert.deepEqual(checkEvidence(page({ daemon: `\`fixture only\` (${link})` }), map, { exists, pinned: pinnedProblem }), [
-      `${url} is pinned at a commit that is not in the history of this checkout`,
-    ], link);
+  for (const owner of ['canaveralorg', 'seventwo-studio']) {
+    const url = `https://github.com/${owner}/canaveral/blob/${'a'.repeat(40)}/docs/run.md`;
+    for (const link of [`[run](${url})`, `[run](${url} "A titled run")`, `[run](${url} (A titled run))`, `[run](<${url}>)`]) {
+      assert.deepEqual(checkEvidence(page({ daemon: `\`fixture only\` (${link})` }), map, { exists, pinned: pinnedProblem }), [
+        `${url} is pinned at a commit that is not in the history of this checkout`,
+      ], link);
+    }
   }
 });
 
@@ -276,7 +280,7 @@ test('the command reports blockers to the job summary and fails only a final rel
 });
 
 test('a link in a form the check cannot follow is refused and is no record', () => {
-  const url = `https://github.com/seventwo-studio/canaveral/blob/${'a'.repeat(40)}/docs/gone.md`;
+  const url = `https://github.com/canaveralorg/canaveral/blob/${'a'.repeat(40)}/docs/gone.md`;
   for (const link of [`<a href="${url}">run</a>`, 'href="../README.md"', url, `<${url}>`, '[run][record]', '\\[run](../README.md (A run))', '\\\\\\[run](../README.md)', '[run\\](../README.md)', '<!-- [run](../README.md) -->',
     '[run](../README.md `noise`)', '[run](`noise`../README.md)', '[run](../README.md "a `noise`")', '[run](<../README.md)', '![run](../README.md)', '\\``[a](``[run](../README.md)) "t"', '[<!--](../README.md)-->', '`` `[run](../README.md)`', '[a [b](x.md) c](../README.md)',
     `[run](${url} "a" "b")`]) {
