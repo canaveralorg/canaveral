@@ -2,7 +2,6 @@ mod disk;
 use disk::Disk;
 pub use disk::ImageDiskBudget;
 mod cgroup;
-#[cfg(feature = "native-fixture")]
 use crate::attached_volumes::DirectoryBindings;
 use crate::attached_volumes::DirectoryMount;
 use crate::oci;
@@ -58,6 +57,12 @@ impl VerifiedTool {
         Ok(tool)
     }
 
+    /// Build a command after rechecking the installation receipt.
+    pub fn command(&self) -> Result<std::process::Command, Error> {
+        self.verify()?;
+        Ok(std::process::Command::new(&self.path))
+    }
+
     fn verify(&self) -> Result<(), Error> {
         if !spec::valid_hash(&self.sha256) || self.path.canonicalize()? != self.path {
             return Err(Error::PrivateDirectory);
@@ -108,7 +113,6 @@ pub type Containerd = Runtime;
 
 struct Native {
     shared: Arc<Shared>,
-    #[cfg(feature = "native-fixture")]
     directories: DirectoryBindings,
     executor: tokio::runtime::Runtime,
     exit_watches: Mutex<BTreeMap<String, rpc::ExitWatch>>,
@@ -165,7 +169,6 @@ impl Runtime {
         let config_key = config.supervisor_key;
         let output = Arc::new(OnceLock::new());
         let native = Native {
-            #[cfg(feature = "native-fixture")]
             directories: DirectoryBindings::new(),
             shared: Arc::new(Shared {
                 config,
@@ -223,7 +226,6 @@ fn verify_socket(path: &Path, uid: u32) -> Result<(), Error> {
 }
 
 impl Engine for Native {
-    #[cfg(feature = "native-fixture")]
     fn directory_bindings(&mut self) -> Option<&mut DirectoryBindings> {
         Some(&mut self.directories)
     }
@@ -791,7 +793,6 @@ impl Native {
         cgroup::empty(&group)
     }
 
-    #[cfg(feature = "native-fixture")]
     fn directory_mounts<'a>(
         &'a self,
         target: &Target<'_>,
@@ -800,24 +801,8 @@ impl Native {
         self.directories.mounts(target.execution, member)
     }
 
-    #[cfg(not(feature = "native-fixture"))]
-    fn directory_mounts(
-        &self,
-        _: &Target<'_>,
-        _: &ContainerSpec,
-    ) -> Result<Vec<DirectoryMount<'_>>, Error> {
-        Ok(Vec::new())
-    }
-
     fn verify_directories(&self, target: &Target<'_>) -> Result<(), Error> {
-        #[cfg(feature = "native-fixture")]
-        return self.directories.verify(target.execution, target.spec);
-        #[cfg(not(feature = "native-fixture"))]
-        if target.spec.needs_delivery() {
-            Err(Error::PrivateDirectory)
-        } else {
-            Ok(())
-        }
+        self.directories.verify(target.execution, target.spec)
     }
 
     fn owns_container(
@@ -890,12 +875,7 @@ impl Native {
 
     async fn inspect(&self, target: &Target<'_>) -> Result<Probe, Error> {
         use EngineMember::*;
-        let directory_fixture = cfg!(feature = "native-fixture") && target.spec.needs_delivery();
-        let directory_authority_lost = match self.verify_directories(target) {
-            Ok(()) => false,
-            Err(_) if directory_fixture => true,
-            Err(error) => return Err(error),
-        };
+        let directory_authority_lost = self.verify_directories(target).is_err();
         let org = target.execution.namespace();
         let namespace = self.namespace(&org).await?;
         if namespace
@@ -1089,7 +1069,7 @@ impl Native {
         target.hold_alternates(&mut states, &mut other, &committed, |member| {
             self.other_group_present(target, member)
         })?;
-        if directory_fixture && !directory_authority_lost {
+        if target.spec.needs_delivery() && !directory_authority_lost {
             self.verify_directories(target)?;
         }
         Ok(Probe {
@@ -1432,7 +1412,6 @@ impl Native {
                 return Err(Error::NoEffect);
             }
         }
-        #[cfg(feature = "native-fixture")]
         if self
             .verify_task_directories(target, &org, &containers)
             .await
@@ -1453,7 +1432,6 @@ impl Native {
         Ok(())
     }
 
-    #[cfg(feature = "native-fixture")]
     async fn verify_task_directories(
         &self,
         target: &Target<'_>,
@@ -1570,15 +1548,15 @@ impl Native {
         {
             return Err(Error::EngineUnavailable);
         }
-        let directory_fixture = cfg!(feature = "native-fixture") && target.spec.needs_delivery();
-        if !directory_fixture {
+        let has_directory_mounts = target.spec.needs_delivery();
+        if !has_directory_mounts {
             self.verify_directories(target)?;
         }
         let stamps = [preceding.to_string(), target.stamp.to_string()];
         let mut objects = Vec::new();
         for member in &target.spec.containers {
             let id = target.object(&member.name);
-            if directory_fixture {
+            if has_directory_mounts {
                 let alternate = target.other_object(&member.name);
                 if self.other_group_present(target, member)?
                     || self.container(&org, &alternate).await?.is_some()
