@@ -16063,6 +16063,7 @@ coverage:
           - canaveral_console::canvas::tests::engine_sources_do_not_name_application_features
           - canaveral_console::canvas::tests::collapsing_groups_projects_lines_and_preserves_original_endpoints
           - canaveral_console::canvas::tests::group_projection_respects_live_member_visibility
+          - canaveral_console::canvas::tests::collapsed_group_preserves_crossing_line_without_calling_member_visual
 
 unhosted:
   - capability: local-volume-native-writer-handoff

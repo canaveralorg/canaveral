@@ -493,3 +493,49 @@ fn group_projection_respects_live_member_visibility() {
         matches!(canvas.display_connections().next().unwrap().end, DisplayEndpoint::Port(end) if end.block == READOUT)
     );
 }
+
+#[test]
+fn collapsed_group_preserves_crossing_line_without_calling_member_visual() {
+    let (mut canvas, _, readout) = fixture();
+    let group = GroupId(1);
+    canvas.create_group(group, "Targets").unwrap();
+    canvas.set_block_group(READOUT, Some(group)).unwrap();
+    let (start, end) = points();
+    let line = canvas.draft_connection(start.clone(), end.clone()).unwrap();
+
+    readout.panic_in_overview.set(true);
+    canvas.set_group_collapsed(group, true).unwrap();
+    assert!(canvas.display_nodes(Zoom::Overview).any(|node| node
+        == DisplayNode::Group {
+            id: group,
+            label: "Targets"
+        }));
+    assert_eq!(
+        canvas.display_connections().collect::<Vec<_>>(),
+        [DisplayConnection {
+            id: line,
+            start: DisplayEndpoint::Port(&start),
+            end: DisplayEndpoint::Group(group),
+            state: &ConnectionState::Draft,
+        }]
+    );
+
+    canvas.set_group_collapsed(group, false).unwrap();
+    assert!(canvas.display_nodes(Zoom::Normal).any(|node| matches!(
+        node,
+        DisplayNode::Block {
+            id: READOUT,
+            view: BlockView::Known(_),
+            ..
+        }
+    )));
+    assert_eq!(
+        canvas.display_connections().collect::<Vec<_>>(),
+        [DisplayConnection {
+            id: line,
+            start: DisplayEndpoint::Port(&start),
+            end: DisplayEndpoint::Port(&end),
+            state: &ConnectionState::Draft,
+        }]
+    );
+}

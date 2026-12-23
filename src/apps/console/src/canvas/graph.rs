@@ -16,6 +16,11 @@ pub enum BlockView {
     Failed { kind: String, refusal: Refusal },
 }
 
+enum BlockDisplay<'a> {
+    Visual(&'a dyn Provider),
+    Placeholder(BlockView),
+}
+
 struct Block {
     kind: String,
     failed: Cell<bool>,
@@ -149,23 +154,33 @@ impl Canvas {
 
     pub fn view(&self, id: BlockId, zoom: Zoom) -> Option<BlockView> {
         let block = self.blocks.get(&id)?;
-        let kind = || block.kind.clone();
-        let Ok(provider) = self.provider(block) else {
-            return Some(BlockView::Unknown { kind: kind() });
-        };
-        if let Err(refusal) = self.action(id, Action::Look) {
-            return block.failed.get().then(|| BlockView::Failed {
-                kind: kind(),
-                refusal,
-            });
-        }
-        Some(match block.call(|| provider.visual(id, zoom)) {
-            Ok(visual) => BlockView::Known(visual),
-            Err(refusal) => BlockView::Failed {
-                kind: kind(),
-                refusal,
+        Some(match self.block_display(id, block)? {
+            BlockDisplay::Placeholder(view) => view,
+            BlockDisplay::Visual(provider) => match block.call(|| provider.visual(id, zoom)) {
+                Ok(visual) => BlockView::Known(visual),
+                Err(refusal) => BlockView::Failed {
+                    kind: block.kind.clone(),
+                    refusal,
+                },
             },
         })
+    }
+
+    fn block_display<'a>(&'a self, id: BlockId, block: &'a Block) -> Option<BlockDisplay<'a>> {
+        let Ok(provider) = self.provider(block) else {
+            return Some(BlockDisplay::Placeholder(BlockView::Unknown {
+                kind: block.kind.clone(),
+            }));
+        };
+        match self.action(id, Action::Look) {
+            Ok(()) => Some(BlockDisplay::Visual(provider)),
+            Err(refusal) => block.failed.get().then(|| {
+                BlockDisplay::Placeholder(BlockView::Failed {
+                    kind: block.kind.clone(),
+                    refusal,
+                })
+            }),
+        }
     }
 
     pub fn ports(&self, id: BlockId) -> Result<&[Port], Refusal> {
@@ -313,12 +328,12 @@ impl Canvas {
     /// be displayed on their own under the current provider decisions.
     pub fn display_nodes(&self, zoom: Zoom) -> impl Iterator<Item = DisplayNode<'_>> {
         let mut shown_groups = BTreeSet::new();
-        self.blocks.keys().filter_map(move |&id| {
+        self.blocks.iter().filter_map(move |(&id, block)| {
             if let Some((group_id, group)) = self.collapsed_group(id) {
                 if shown_groups.contains(&group_id) {
                     return None;
                 }
-                self.view(id, zoom)?;
+                self.block_display(id, block)?;
                 shown_groups.insert(group_id);
                 Some(DisplayNode::Group {
                     id: group_id,
