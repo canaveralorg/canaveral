@@ -9246,7 +9246,6 @@ paths:
       - action: write_database
         actors:
         - project_owner
-        - member
         scope: project
       x-domain-binding: Mutation::BindDatabase
     put:
@@ -9308,7 +9307,6 @@ paths:
       - action: write_database
         actors:
         - project_owner
-        - member
         scope: project
       x-domain-binding: Mutation::CreateDatabase
   /organisations/{organisationId}/projects/{projectId}/ephemeral-policy:
@@ -11239,7 +11237,6 @@ paths:
       - action: write_permanent
         actors:
         - project_owner
-        - member
         - permanent_key
         scope: project
       x-domain-binding: Mutation::DeletePermanent
@@ -11374,7 +11371,6 @@ paths:
       - action: write_permanent
         actors:
         - project_owner
-        - member
         - permanent_key
         scope: project
       x-domain-binding: Mutation::EditPermanent
@@ -11438,7 +11434,6 @@ paths:
       - action: write_permanent
         actors:
         - project_owner
-        - member
         - permanent_key
         scope: project
       x-domain-binding: Mutation::CreatePermanent
@@ -11487,7 +11482,6 @@ paths:
       - action: publish_ingress
         actors:
         - project_owner
-        - member
         scope: project
       x-domain-binding: Mutation::WithdrawHostname
     get:
@@ -11610,7 +11604,6 @@ paths:
       - action: publish_ingress
         actors:
         - project_owner
-        - member
         scope: project
       x-domain-binding: Mutation::ClaimHostname
   /organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/hostname/verification:
@@ -11685,7 +11678,6 @@ paths:
       - action: publish_ingress
         actors:
         - project_owner
-        - member
         scope: project
       x-domain-binding: Mutation::VerifyHostname
   /organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/management:
@@ -11766,7 +11758,7 @@ paths:
       x-domain-binding: Mutation::ManagePermanent
   /organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/publication:
     delete:
-      description: Requires an explicit project member publication grant. A project owner can also withdraw a claim.
+      description: Requires the project owner role. An owner can withdraw a claim without a publication grant.
       operationId: withdrawIngress
       parameters:
       - $ref: '#/components/parameters/OperationId'
@@ -11810,7 +11802,6 @@ paths:
       - action: publish_ingress
         actors:
         - project_owner
-        - member
         scope: project
       x-domain-binding: Mutation::WithdrawIngress
     get:
@@ -11876,7 +11867,7 @@ paths:
       schema:
         $ref: '#/components/schemas/Id'
     put:
-      description: Requires an explicit project member publication grant.
+      description: Requires the project owner role and an explicit publication grant.
       operationId: publishIngress
       parameters:
       - $ref: '#/components/parameters/OperationId'
@@ -11931,7 +11922,6 @@ paths:
       - action: publish_ingress
         actors:
         - project_owner
-        - member
         scope: project
       x-domain-binding: Mutation::PublishIngress
   /organisations/{organisationId}/projects/{projectId}/services:
@@ -12053,14 +12043,13 @@ paths:
       - action: write_permanent
         actors:
         - project_owner
-        - member
         - permanent_key
         scope: project
       x-domain-binding: Mutation::DeletePermanent
     get:
       operationId: getService
       parameters:
-      - description: Request bounded host-local output and select which tail to prefer for each replica. Omit this parameter to skip the host read.
+      - description: Request bounded host-local output and select which tail to prefer for each replica. Omit this parameter to skip the host read. Setting it also requires read_service_output, which members and viewers do not have.
         in: query
         name: output
         schema:
@@ -12117,6 +12106,11 @@ paths:
         - project_owner
         - member
         - viewer
+        - project_key
+        scope: project
+      - action: read_service_output
+        actors:
+        - project_owner
         - project_key
         scope: project
       x-domain-binding: QueryKind::Get(Permanent)
@@ -12197,7 +12191,6 @@ paths:
       - action: write_permanent
         actors:
         - project_owner
-        - member
         - permanent_key
         scope: project
       x-domain-binding: Mutation::EditPermanent
@@ -12261,7 +12254,6 @@ paths:
       - action: write_permanent
         actors:
         - project_owner
-        - member
         - permanent_key
         scope: project
       x-domain-binding: Mutation::CreatePermanent
@@ -12460,7 +12452,6 @@ paths:
       - action: write_permanent
         actors:
         - project_owner
-        - member
         - permanent_key
         scope: project
       x-domain-binding: Mutation::DeletePermanent
@@ -12595,7 +12586,6 @@ paths:
       - action: write_permanent
         actors:
         - project_owner
-        - member
         - permanent_key
         scope: project
       x-domain-binding: Mutation::EditPermanent
@@ -12659,7 +12649,6 @@ paths:
       - action: write_permanent
         actors:
         - project_owner
-        - member
         - permanent_key
         scope: project
       x-domain-binding: Mutation::CreatePermanent
@@ -12860,7 +12849,6 @@ paths:
       - action: write_volume
         actors:
         - project_owner
-        - member
         - permanent_key
         scope: project
       x-domain-binding: Mutation::DeleteVolume
@@ -12997,7 +12985,6 @@ paths:
       - action: write_volume
         actors:
         - project_owner
-        - member
         - permanent_key
         scope: project
       x-domain-binding: Mutation::GrowVolume
@@ -13060,7 +13047,6 @@ paths:
       - action: write_volume
         actors:
         - project_owner
-        - member
         - permanent_key
         scope: project
       x-domain-binding: Mutation::CreateVolume

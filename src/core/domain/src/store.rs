@@ -125,6 +125,8 @@ pub enum QueryKind {
         limit: u16,
     },
     Get(Subject),
+    /// The service, for a caller about to be shown its container output.
+    ServiceOutput(Object),
     List {
         collection: Collection,
         after: Option<Uuid>,

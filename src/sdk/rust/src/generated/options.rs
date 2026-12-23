@@ -30,7 +30,7 @@ crate::operations::options! {
     /// The query parameters of [`CanaveralClient::get_service`](crate::CanaveralClient::get_service).
     #[derive(Default)]
     GetServiceOptions {
-        /// Request bounded host-local output and select which tail to prefer for each replica. Omit this parameter to skip the host read.
+        /// Request bounded host-local output and select which tail to prefer for each replica. Omit this parameter to skip the host read. Setting it also requires read_service_output, which members and viewers do not have.
         output: Option<GetServiceOutput> => "output",
     }
     /// The query parameters of [`CanaveralClient::explain_placement`](crate::CanaveralClient::explain_placement).

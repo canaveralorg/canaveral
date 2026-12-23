@@ -8,6 +8,7 @@ mod maintenance;
 mod membership_seals;
 pub(super) mod mesh_fencing;
 mod planned_shutdown;
+mod project_rules;
 mod promises;
 mod recovery_key;
 mod tls_processes;
@@ -3660,10 +3661,7 @@ async fn forwarded_control_authority_needs_a_committed_voter() {
     // Every replica checks the rule again at apply, against the membership
     // committed before the entry. An entry that passed admission and lost
     // its authority on the way applies nothing.
-    let forwarded = |command, forwarded_by| Prepared::Command {
-        command: Box::new(command),
-        forwarded_by: Some(forwarded_by),
-    };
+    let forwarded = |command, forwarded_by| Prepared::proposed(command, Some(forwarded_by));
     assert_eq!(
         lane.write(forwarded(sign_in_command(42), learner))
             .await
@@ -4335,29 +4333,67 @@ async fn replicated_start_checks_provisioning() {
 }
 
 #[test]
-fn local_entries_keep_the_bare_command_encoding() {
+fn an_entry_carries_the_project_rule_it_was_proposed_under() {
+    use canaveral_domain::ProjectRules;
     let command = edit(1);
-    let local = serde_json::to_value(Prepared::local(command.clone())).unwrap();
-    assert_eq!(local, serde_json::to_value(&command).unwrap());
-    let decoded: Prepared = serde_json::from_value(local).unwrap();
-    assert!(
-        matches!(decoded, Prepared::Command { command: decoded, forwarded_by } if *decoded == command && forwarded_by.is_none())
-    );
+    let bare = serde_json::to_value(&command).unwrap();
     let peer = PeerIdentity {
         installation_id: Uuid::from_u128(1),
         node_id: Uuid::from_u128(2),
         incarnation: 3,
         epoch: 1,
     };
-    let forwarded = serde_json::to_vec(&Prepared::Command {
-        command: Box::new(command.clone()),
-        forwarded_by: Some(peer),
-    })
-    .unwrap();
-    let decoded: Prepared = serde_json::from_slice(&forwarded).unwrap();
-    assert!(
-        matches!(decoded, Prepared::Command { command: decoded, forwarded_by } if *decoded == command && forwarded_by == Some(peer))
-    );
+    let peer_value = serde_json::to_value(peer).unwrap();
+    for (encoded, origin, expected) in [
+        // The encodings from before schema 58 keep the earlier rule.
+        (bare.clone(), None, ProjectRules::MembersBuild),
+        (
+            serde_json::json!({"forwarded_by": peer_value, "command": bare}),
+            Some(peer),
+            ProjectRules::MembersBuild,
+        ),
+        (
+            serde_json::json!({"owners_build": {"command": bare}}),
+            None,
+            ProjectRules::OwnersBuild,
+        ),
+        (
+            serde_json::json!({"owners_build": {"forwarded_by": peer_value, "command": bare}}),
+            Some(peer),
+            ProjectRules::OwnersBuild,
+        ),
+    ] {
+        let decoded: Prepared = serde_json::from_value(encoded.clone()).unwrap();
+        // Copying an entry to another voter never changes its rule.
+        assert_eq!(serde_json::to_value(decoded.clone()).unwrap(), encoded);
+        let Prepared::Command {
+            command: decoded,
+            forwarded_by,
+            rules,
+        } = decoded
+        else {
+            panic!("not a command: {encoded}");
+        };
+        assert_eq!(
+            (*decoded, forwarded_by, rules),
+            (command.clone(), origin, expected)
+        );
+    }
+    for (new, origin) in [
+        (Prepared::local(command.clone()), None),
+        (Prepared::proposed(command.clone(), Some(peer)), Some(peer)),
+    ] {
+        assert!(
+            matches!(new, Prepared::Command { forwarded_by, rules: ProjectRules::OwnersBuild, .. } if forwarded_by == origin)
+        );
+    }
+    // A rule this version does not know is refused, not read as an earlier one.
+    for unknown in [
+        serde_json::json!({"later_rule": {"command": bare}}),
+        serde_json::json!({"owners_build": {"command": bare, "later": true}}),
+    ] {
+        assert!(serde_json::from_value::<Prepared>(unknown).is_err());
+    }
 }
 
 #[tokio::test(start_paused = true)]

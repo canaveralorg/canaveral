@@ -58,6 +58,8 @@ pub(super) enum Identity {
     Person {
         account: Uuid,
         operator: bool,
+        /// The project rule this person's command was logged under.
+        rules: ProjectRules,
     },
     Key {
         object: Object,
@@ -137,6 +139,16 @@ pub(super) fn identify(
     actor: Actor,
     at: Timestamp,
 ) -> StorageResult<Identity> {
+    identify_under(reader, actor, at, ProjectRules::OwnersBuild)
+}
+
+/// [`identify`] for a command logged under `rules`.
+pub(super) fn identify_under(
+    reader: &impl Reader,
+    actor: Actor,
+    at: Timestamp,
+    rules: ProjectRules,
+) -> StorageResult<Identity> {
     Ok(match actor {
         Actor::Anonymous => Identity::Anonymous,
         Actor::Node(node) => Identity::Node(node),
@@ -158,6 +170,7 @@ pub(super) fn identify(
                     Some(Resource::Account(account)) => Identity::Person {
                         account: account.id,
                         operator: account.operator,
+                        rules,
                     },
                     _ => return Err(StoreError::Corrupt),
                 }

@@ -939,7 +939,11 @@ pub(in crate::apply::network) fn prepare(
         }
         Mutation::SetIngressPermission { member, allowed } => {
             let role = ports::member_role(reader, *member)?;
-            if *allowed && role == ProjectRole::Viewer {
+            let may_hold = match identity.rules() {
+                ProjectRules::OwnersBuild => role == ProjectRole::Owner,
+                ProjectRules::MembersBuild => role != ProjectRole::Viewer,
+            };
+            if *allowed && !may_hold {
                 return Err(ErrorCode::IngressInvalid.into());
             }
             plan.put(
@@ -1222,6 +1226,7 @@ mod tests {
         let person = |id: u128| Identity::Person {
             account: Uuid::from_u128(id),
             operator: false,
+            rules: ProjectRules::OwnersBuild,
         };
         let fake = FakeGrants::new(Box::new(|actor, action, _| match (actor, action) {
             (GrantActor::Account { id, .. }, Action::PublishIngress)
@@ -1244,6 +1249,7 @@ mod tests {
                     project,
                     member: object,
                     role: value.role,
+                    rules: identity.rules(),
                 },
                 permitted,
                 withdrawing,
@@ -1270,11 +1276,18 @@ mod tests {
                 Some(ErrorCode::Forbidden),
             ),
             (
-                "member publishes with permission",
-                person(12),
+                "owner publishes with permission",
+                person(11),
                 true,
                 false,
                 None,
+            ),
+            (
+                "member publishes with an earlier permission",
+                person(12),
+                true,
+                false,
+                Some(ErrorCode::Forbidden),
             ),
             (
                 "member withdraws without permission",

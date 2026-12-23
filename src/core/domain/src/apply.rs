@@ -779,9 +779,18 @@ fn hand_lease_generations(plan: &mut Plan, identity: Identity) {
     }
 }
 
-pub fn apply(
+pub fn apply(tx: &mut impl Transaction, command: Command) -> StorageResult<Outcome> {
+    apply_under(tx, command, ProjectRules::OwnersBuild)
+}
+
+/// Applies a logged command under the project rule it was logged with, so an
+/// entry gives the result it was acknowledged with whenever it is replayed.
+/// `rules` must come from the log entry alone: every voter has to choose the
+/// same one. New commands always take [`ProjectRules::OwnersBuild`].
+pub fn apply_under(
     tx: &mut impl Transaction,
     Command::V2(mut command): Command,
+    rules: ProjectRules,
 ) -> StorageResult<Outcome> {
     let at = maintenance::clock(tx)?.at;
     if let Mutation::AdvanceClock {
@@ -817,7 +826,7 @@ pub fn apply(
     if !initialising {
         command.at = at;
     }
-    let decision = apply_command(tx, &command);
+    let decision = apply_command(tx, &command, rules);
     match decision {
         Ok(outcome) => Ok(outcome),
         Err(Failure::Rejected(code)) => Ok(Applied::Rejected(code).into()),
@@ -840,8 +849,8 @@ enum Settled {
 /// Authenticates and authorises a command, then resolves its operation
 /// receipt. Apply runs this first; a read runs it alone to replay a committed
 /// operation while new work is refused, so both resolve a replay the same way.
-fn settle(tx: &impl Reader, command: &CommandV2) -> Decision<Settled> {
-    let identity = identify(tx, command.actor, command.at)?;
+fn settle(tx: &impl Reader, command: &CommandV2, rules: ProjectRules) -> Decision<Settled> {
+    let identity = identity::identify_under(tx, command.actor, command.at, rules)?;
     let access = mutation_access(&command.mutation)?;
     identity::guard(tx, identity, command)?;
     network::guard(tx, identity, &command.mutation)?;
@@ -984,14 +993,18 @@ fn settle(tx: &impl Reader, command: &CommandV2) -> Decision<Settled> {
 /// asks before refusing new work, so a retry of a committed operation still
 /// gets its outcome while the work itself would be refused.
 fn replay(reader: &impl Reader, command: &CommandV2) -> Decision<Option<Outcome>> {
-    Ok(match settle(reader, command)? {
+    Ok(match settle(reader, command, ProjectRules::OwnersBuild)? {
         Settled::Replay(outcome) => Some(outcome),
         Settled::New { .. } => None,
     })
 }
 
-fn apply_command(tx: &mut impl Transaction, command: &CommandV2) -> Decision<Outcome> {
-    let (identity, receipt_key, binding_replay) = match settle(tx, command)? {
+fn apply_command(
+    tx: &mut impl Transaction,
+    command: &CommandV2,
+    rules: ProjectRules,
+) -> Decision<Outcome> {
+    let (identity, receipt_key, binding_replay) = match settle(tx, command, rules)? {
         Settled::Replay(outcome) => return Ok(outcome),
         Settled::New {
             identity,
@@ -1209,13 +1222,13 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             )?;
             View::Resource(resource(reader, Subject::Installation)?.ok_or(ErrorCode::NotFound)?)
         }
-        QueryKind::Get(Subject::Object(object)) => {
-            check(
-                reader,
-                identity,
-                object.collection.read_action(),
-                Target::Object(object),
-            )?;
+        kind @ (QueryKind::Get(Subject::Object(object)) | QueryKind::ServiceOutput(object)) => {
+            let action = if matches!(kind, QueryKind::ServiceOutput(_)) {
+                Action::ReadServiceOutput
+            } else {
+                object.collection.read_action()
+            };
+            check(reader, identity, action, Target::Object(object))?;
             let mut value = required(reader, object)?;
             project_member_name(reader, &mut value).map_err(projection_failure)?;
             if let Resource::Permanent(permanent) = &mut value {

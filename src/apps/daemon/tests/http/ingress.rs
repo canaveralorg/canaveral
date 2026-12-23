@@ -170,19 +170,18 @@ async fn seed_routes(f: &Fixture, withdraw: bool, https: bool) {
     ] {
         proposal(&f.s, f.operator, mutation, None, time()).await;
     }
-    for id in [52, 53, 55] {
-        proposal(
-            &f.s,
-            owner,
-            Mutation::SetIngressPermission {
-                member: member(f.project, super::id(id)),
-                allowed: true,
-            },
-            None,
-            time(),
-        )
-        .await;
-    }
+    // Only an owner can hold the permission to publish.
+    proposal(
+        &f.s,
+        owner,
+        Mutation::SetIngressPermission {
+            member: member(f.project, super::id(52)),
+            allowed: true,
+        },
+        None,
+        time(),
+    )
+    .await;
     let service = object(f.project, PermanentKind::Service, id(991));
     proposal(
         &f.s,
@@ -253,15 +252,30 @@ async fn publication_rechecks_permission_before_replay() {
     let owner = f.auth("project_owner");
     let member = f.auth("member");
     let base = format!("/organisations/{}/projects/{}", f.org, f.project.project_id);
-    let permission = format!("{base}/members/{}/ingress-permission", id(53));
-    let route = format!("{base}/routes/{}/publication", actor_route("member"));
+    let permission = format!("{base}/members/{}/ingress-permission", id(52));
+    let route = format!("{base}/routes/{}/publication", actor_route("project_owner"));
     let request = publish_body(f.node);
+    // A member can neither publish nor be given the permission to.
+    server
+        .send(
+            Method::PUT,
+            &format!("{base}/members/{}/ingress-permission", id(53)),
+            owner,
+            Some(json!({"allowed":true})),
+            None,
+        )
+        .await
+        .code(ErrorCode::IngressInvalid);
+    server
+        .send(Method::PUT, &route, member, Some(request.clone()), None)
+        .await
+        .code(ErrorCode::Forbidden);
     let operation = Uuid::new_v4();
     let accepted = server
         .send_id(
             Method::PUT,
             &route,
-            member,
+            owner,
             Some(request.clone()),
             None,
             operation,
@@ -273,7 +287,7 @@ async fn publication_rechecks_permission_before_replay() {
         .send_id(
             Method::PUT,
             &route,
-            member,
+            owner,
             Some(request.clone()),
             None,
             operation,
@@ -293,7 +307,7 @@ async fn publication_rechecks_permission_before_replay() {
         .await
         .assert_status(204);
     server
-        .send_id(Method::PUT, &route, member, Some(request), None, operation)
+        .send_id(Method::PUT, &route, owner, Some(request), None, operation)
         .await
         .code(ErrorCode::Forbidden);
     let service = server
@@ -322,7 +336,7 @@ async fn publication_rechecks_permission_before_replay() {
 }
 
 /// D46: the ingress permission gates the publish and withdraw commands only.
-/// Revoking it leaves a publication the member already made in place, with
+/// Revoking it leaves a publication the owner already made in place, with
 /// its status unchanged, until an owner withdraws it.
 #[tokio::test]
 async fn revoking_publication_permission_keeps_a_live_publication() {
@@ -330,10 +344,9 @@ async fn revoking_publication_permission_keeps_a_live_publication() {
     seed(&f, false).await;
     let server = f.serve().await;
     let owner = f.auth("project_owner");
-    let member = f.auth("member");
     let base = format!("/organisations/{}/projects/{}", f.org, f.project.project_id);
-    let permission = format!("{base}/members/{}/ingress-permission", id(53));
-    let route = format!("{base}/routes/{}/publication", actor_route("member"));
+    let permission = format!("{base}/members/{}/ingress-permission", id(52));
+    let route = format!("{base}/routes/{}/publication", actor_route("project_owner"));
     let request = publish_body(f.node);
 
     // The publisher must be a person with a membership of the project.
@@ -364,7 +377,7 @@ async fn revoking_publication_permission_keeps_a_live_publication() {
         .send_id(
             Method::PUT,
             &route,
-            member,
+            owner,
             Some(request),
             None,
             Uuid::new_v4(),

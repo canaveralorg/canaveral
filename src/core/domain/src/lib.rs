@@ -20,8 +20,8 @@ mod store;
 mod wire;
 
 pub use apply::{
-    apply, ingress_limits, read_view, scan_changes, validate_setup_note, LeaseCredential,
-    Maintenance, ReceiptQueue, PRUNE_LIMIT, RECEIPT_QUOTA, RECEIPT_REPLAY_WINDOW,
+    apply, apply_under, ingress_limits, read_view, scan_changes, validate_setup_note,
+    LeaseCredential, Maintenance, ReceiptQueue, PRUNE_LIMIT, RECEIPT_QUOTA, RECEIPT_REPLAY_WINDOW,
 };
 // The record layout is public only as `canaveral_domain::persistence::*`.
 // Domain modules keep their crate-root paths.
@@ -59,11 +59,11 @@ pub use canaveral_domain_environment::{
     EphemeralSpec, EphemeralState, ImageSource, LeaseScope, LeaseTarget, NetworkAccess,
 };
 pub use canaveral_domain_identity::{
-    authorise, operator_decision, Account, Action, Actor, CredentialKind, KeyAction, Organisation,
-    OrganisationMember, OrganisationProjection, OrganisationRole, OrganisationState, OwnerSetup,
-    PasswordHash, Principal, Project, ProjectKey, ProjectMember, ProjectRole, Session, SetupAudit,
-    SetupGrant, Verifier, Visibility, MAX_PASSWORD_BYTES, MAX_SESSION_LIFETIME, MAX_SETUP_LIFETIME,
-    OPERATOR_ORGANISATION_FIELDS,
+    authorise, authorise_under, operator_decision, Account, Action, Actor, CredentialKind,
+    KeyAction, Organisation, OrganisationMember, OrganisationProjection, OrganisationRole,
+    OrganisationState, OwnerSetup, PasswordHash, Principal, Project, ProjectKey, ProjectMember,
+    ProjectRole, ProjectRules, Session, SetupAudit, SetupGrant, Verifier, Visibility,
+    MAX_PASSWORD_BYTES, MAX_SESSION_LIFETIME, MAX_SETUP_LIFETIME, OPERATOR_ORGANISATION_FIELDS,
 };
 pub use canaveral_domain_network::{
     canonical_hostname, projected_hostname, replay_canonical_hostname, AcmeEnvironment,

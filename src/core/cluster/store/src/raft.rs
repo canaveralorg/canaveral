@@ -3,7 +3,9 @@ use crate::{
     records::Rows,
     snapshot::{self, SNAPSHOT_META},
 };
-use canaveral_domain::{apply, Applied, Command, ErrorCode, Outcome, StorageResult, StoreError};
+use canaveral_domain::{
+    apply_under, Applied, Command, ErrorCode, Outcome, ProjectRules, StorageResult, StoreError,
+};
 use futures_util::{Stream, TryStreamExt};
 use openraft::{
     async_runtime::WatchReceiver,
@@ -956,13 +958,14 @@ fn apply_domain_command(
     tx: &Connection,
     mut rows: Rows<'_>,
     command: Command,
+    rules: ProjectRules,
     loss: Option<(
         &dyn crate::replication::ConsensusGate,
         &crate::replication::LossApplyEvidence,
     )>,
 ) -> StorageResult<Outcome> {
     if !database.is_replicated() {
-        return apply(&mut rows, command);
+        return apply_under(&mut rows, command, rules);
     }
     let effect = database.membership_domain_effect();
     let retirement = database
@@ -983,7 +986,7 @@ fn apply_domain_command(
     }
     let outcome = match custom {
         Some(outcome) => outcome,
-        None => apply(&mut rows, command)?,
+        None => apply_under(&mut rows, command, rules)?,
     };
     if let Some(code) =
         crate::replication::node_write_rejection(tx, database.marker(), &rows, effect)?
@@ -1115,7 +1118,7 @@ impl RaftStateMachine<Types> for Backend {
                             | Payload::Normal(Prepared::MembershipIntent(_) | Prepared::MembershipAbort { .. })
                     );
                     let outcome = match entry.payload {
-                        Payload::Normal(Prepared::Command { command, forwarded_by }) => {
+                        Payload::Normal(Prepared::Command { command, forwarded_by, rules }) => {
                             let admitted = match forwarded_by {
                                 // Replicated ticks require a confirmed leader command.
                                 None if is_tick(&command) && database.is_replicated() => false,
@@ -1142,7 +1145,7 @@ impl RaftStateMachine<Types> for Backend {
                                 // only through its confirmation entry.
                                 crate::replication::rejected_leader_command()
                             } else if admitted {
-                                let outcome = apply_domain_command(&database, &tx, Rows::new(&tx, #[cfg(test)] handle.fault.as_ref()), *command, None)?;
+                                let outcome = apply_domain_command(&database, &tx, Rows::new(&tx, #[cfg(test)] handle.fault.as_ref()), *command, rules, None)?;
                                 // Every test checks the whole ephemeral state
                                 // after each command, as the domain does.
                                 #[cfg(test)]
@@ -1225,7 +1228,7 @@ impl RaftStateMachine<Types> for Backend {
                                         let evidence = crate::replication::loss_history::apply_evidence(
                                             &tx, &database, entry.log_id, intent, &request, subject,
                                         )?;
-                                        apply_domain_command(&database, &tx, rows, request.command.clone(), Some((gate.as_ref(), &evidence)))?
+                                        apply_domain_command(&database, &tx, rows, request.command.clone(), ProjectRules::OwnersBuild, Some((gate.as_ref(), &evidence)))?
                                     }
                                 } else if let Some(code) = crate::replication::renewal::retention_refusal(&tx, renewal_key)? {
                                     Applied::Rejected(code).into()
@@ -1235,7 +1238,7 @@ impl RaftStateMachine<Types> for Backend {
                                         tx.execute_batch("SAVEPOINT keyed_renewal").map_err(sql_error)?;
                                     }
                                     let mut quota_refused = false;
-                                    let mut outcome = apply_domain_command(&database, &tx, rows, request.command.clone(), None)?;
+                                    let mut outcome = apply_domain_command(&database, &tx, rows, request.command.clone(), ProjectRules::OwnersBuild, None)?;
                                     if renewal && !matches!(outcome, Outcome::V1(Applied::Rejected(_))) {
                                         retained = crate::replication::renewal::applied(
                                             &tx, &database, &request,
@@ -1511,6 +1514,8 @@ pub(crate) enum Prepared {
     Command {
         command: Box<Command>,
         forwarded_by: Option<crate::replication::PeerIdentity>,
+        /// The project rule the entry was proposed under, from its encoding.
+        rules: ProjectRules,
     },
     LeaderIntent(Box<crate::replication::LeaderCommand>),
     LeaderConfirmation {
@@ -1531,18 +1536,45 @@ pub(crate) enum Prepared {
 }
 
 impl Prepared {
+    /// A new command of this node.
     pub(crate) fn local(command: Command) -> Self {
+        Self::proposed(command, None)
+    }
+
+    /// A new command, always under the current project rule.
+    pub(crate) fn proposed(
+        command: Command,
+        forwarded_by: Option<crate::replication::PeerIdentity>,
+    ) -> Self {
         Self::Command {
             command: Box::new(command),
-            forwarded_by: None,
+            forwarded_by,
+            rules: ProjectRules::OwnersBuild,
         }
     }
 }
 
-/// A local command keeps the bare command encoding.
+/// A command as schema 58 and later log it. The key names the project rule the
+/// command was proposed under, so every voter applies the entry the same way
+/// whenever it replays it. An unknown key fails to decode.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnersBuildCommand {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forwarded_by: Option<crate::replication::PeerIdentity>,
+    command: Command,
+}
+
+/// `Forwarded` and `Local` are the encodings from before schema 58. Such an
+/// entry may have been committed and acknowledged under the earlier project
+/// rule while its applied rows were lost with a power cut, so it keeps that
+/// rule. Nothing proposes one any more.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 enum EncodedCommand {
+    OwnersBuild {
+        owners_build: OwnersBuildCommand,
+    },
     Forwarded {
         forwarded_by: crate::replication::PeerIdentity,
         command: Command,
@@ -1586,14 +1618,26 @@ enum EncodedCommand {
 impl From<EncodedCommand> for Prepared {
     fn from(encoded: EncodedCommand) -> Self {
         match encoded {
+            EncodedCommand::OwnersBuild {
+                owners_build:
+                    OwnersBuildCommand {
+                        forwarded_by,
+                        command,
+                    },
+            } => Self::proposed(command, forwarded_by),
             EncodedCommand::Forwarded {
                 forwarded_by,
                 command,
             } => Self::Command {
                 command: Box::new(command),
                 forwarded_by: Some(forwarded_by),
+                rules: ProjectRules::MembersBuild,
             },
-            EncodedCommand::Local(command) => Self::local(command),
+            EncodedCommand::Local(command) => Self::Command {
+                command: Box::new(command),
+                forwarded_by: None,
+                rules: ProjectRules::MembersBuild,
+            },
             EncodedCommand::LeaderIntent { leader_intent } => Self::LeaderIntent(leader_intent),
             EncodedCommand::LeaderConfirmation {
                 leader_confirmation: (intent, request),
@@ -1630,7 +1674,18 @@ impl From<Prepared> for EncodedCommand {
         match prepared {
             Prepared::Command {
                 command,
+                forwarded_by,
+                rules: ProjectRules::OwnersBuild,
+            } => Self::OwnersBuild {
+                owners_build: OwnersBuildCommand {
+                    forwarded_by,
+                    command: *command,
+                },
+            },
+            Prepared::Command {
+                command,
                 forwarded_by: Some(forwarded_by),
+                rules: ProjectRules::MembersBuild,
             } => Self::Forwarded {
                 forwarded_by,
                 command: *command,
@@ -1638,6 +1693,7 @@ impl From<Prepared> for EncodedCommand {
             Prepared::Command {
                 command,
                 forwarded_by: None,
+                rules: ProjectRules::MembersBuild,
             } => Self::Local(*command),
             Prepared::LeaderIntent(leader_intent) => Self::LeaderIntent { leader_intent },
             Prepared::LeaderConfirmation { intent, request } => Self::LeaderConfirmation {

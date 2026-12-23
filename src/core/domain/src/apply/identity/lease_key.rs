@@ -22,6 +22,7 @@ impl Owner {
             Self::Account(account) => Identity::Person {
                 account,
                 operator: false,
+                rules: ProjectRules::OwnersBuild,
             },
             Self::ProjectKey(object) => match object_resource(reader, object)? {
                 Some(Resource::ProjectKey(key)) => Identity::Key {

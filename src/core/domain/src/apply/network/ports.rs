@@ -16,6 +16,7 @@ pub(in crate::apply::network) struct Publisher {
     pub(in crate::apply::network) project: ProjectScope,
     pub(in crate::apply::network) member: Object,
     pub(in crate::apply::network) role: ProjectRole,
+    pub(in crate::apply::network) rules: ProjectRules,
 }
 
 /// Identity's decision for a publish or withdraw: the policy check first,
@@ -37,17 +38,25 @@ pub(in crate::apply::network) fn publisher(
         project,
         member,
         role: value.role,
+        rules: identity.rules(),
     })
 }
 
-/// The publication rule (D46): a member needs the ingress permission to
-/// publish or withdraw, except that a project owner may always withdraw.
+/// The publication rule (D46). Policy admits project owners only (CVRL-308):
+/// an owner needs the ingress permission to publish and may always withdraw.
+/// Any other role is refused, even with a permission kept from before. Under
+/// the earlier rule the permission alone was enough.
 pub(in crate::apply::network) fn may_publish(
     publisher: &Publisher,
     permitted: bool,
     withdrawing: bool,
 ) -> Decision<()> {
-    if (withdrawing && publisher.role == ProjectRole::Owner) || permitted {
+    let owner = publisher.role == ProjectRole::Owner;
+    let allowed = match publisher.rules {
+        ProjectRules::OwnersBuild => owner && (withdrawing || permitted),
+        ProjectRules::MembersBuild => (owner && withdrawing) || permitted,
+    };
+    if allowed {
         Ok(())
     } else {
         Err(ErrorCode::Forbidden.into())
@@ -279,6 +288,7 @@ mod tests {
                 Uuid::from_u128(3),
             ),
             role,
+            rules: ProjectRules::OwnersBuild,
         }
     }
 
@@ -290,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn may_publish_follows_the_permission_and_lets_owners_withdraw() {
+    fn may_publish_admits_owners_only_and_follows_the_permission() {
         use ProjectRole::*;
         let cases = [
             (
@@ -308,18 +318,25 @@ mod tests {
                 Err(ErrorCode::Forbidden),
             ),
             (
-                "member with permission publishes",
-                Member,
+                "owner publishes with permission",
+                Owner,
                 true,
                 false,
                 Ok(()),
             ),
             (
-                "member with permission withdraws",
+                "member with an earlier permission publishes",
+                Member,
+                true,
+                false,
+                Err(ErrorCode::Forbidden),
+            ),
+            (
+                "member with an earlier permission withdraws",
                 Member,
                 true,
                 true,
-                Ok(()),
+                Err(ErrorCode::Forbidden),
             ),
             (
                 "member without permission publishes",
@@ -358,6 +375,23 @@ mod tests {
                 expected,
                 "{case}"
             );
+        }
+        // An entry from before schema 58: the permission alone was enough,
+        // and an owner could withdraw without it.
+        for role in [Owner, Member, Viewer] {
+            for permitted in [false, true] {
+                for withdrawing in [false, true] {
+                    let publisher = Publisher {
+                        rules: ProjectRules::MembersBuild,
+                        ..publisher_with(role)
+                    };
+                    assert_eq!(
+                        outcome(may_publish(&publisher, permitted, withdrawing)).is_ok(),
+                        permitted || (withdrawing && role == Owner),
+                        "{role:?} {permitted} {withdrawing}"
+                    );
+                }
+            }
         }
     }
 

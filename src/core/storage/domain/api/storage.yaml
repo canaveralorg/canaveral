@@ -81,7 +81,7 @@ paths:
       description: Records the desired database name and engine. The database starts without a service binding.
       x-authorization:
         - action: write_database
-          actors: [project_owner, member]
+          actors: [project_owner]
           scope: project
       security:
         - sessionCookie: []
@@ -125,7 +125,7 @@ paths:
       description: Records one desired connection to a service in the same project. Send serviceId as null to disconnect the service.
       x-authorization:
         - action: write_database
-          actors: [project_owner, member]
+          actors: [project_owner]
           scope: project
       security:
         - sessionCookie: []
@@ -248,7 +248,7 @@ paths:
       summary: Create volume
       x-authorization:
         - action: write_volume
-          actors: [project_owner, member, permanent_key]
+          actors: [project_owner, permanent_key]
           scope: project
       security:
         - sessionCookie: []
@@ -293,7 +293,7 @@ paths:
       description: Returns volume_writer_busy while the copy is attached or a dispatch is in flight.
       x-authorization:
         - action: write_volume
-          actors: [project_owner, member, permanent_key]
+          actors: [project_owner, permanent_key]
           scope: project
       security:
         - sessionCookie: []
@@ -341,7 +341,7 @@ paths:
       summary: Mark for deletion volume
       x-authorization:
         - action: write_volume
-          actors: [project_owner, member, permanent_key]
+          actors: [project_owner, permanent_key]
           scope: project
       security:
         - sessionCookie: []
