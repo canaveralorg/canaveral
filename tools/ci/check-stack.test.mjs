@@ -78,10 +78,13 @@ test('rejects dirty and empty stacks and requires an integrated base for verific
   const preview = runStack(cwd, ['--plan'], unexpected);
   assert.equal(preview.status, 0);
   assert.match(preview.output, new RegExp('Previewing from merge base ' + base));
+  git('merge', '-qm', 'chore: integrate main', advanced);
+  const integrated = planChecks(cwd, advanced, git('rev-parse', 'HEAD'));
+  assert.deepEqual(integrated.paths, ['scratch.txt']);
 });
 
 test('reports command failure and refuses stale validation when HEAD changes', t => {
-  const { cwd, base, commit } = repository(t);
+  const { cwd, base, commit, git } = repository(t);
   const head = commit({ 'README.md': 'changed' });
   const steps = [];
   const failing = runStack(cwd, [base], check => {
@@ -92,6 +95,12 @@ test('reports command failure and refuses stale validation when HEAD changes', t
   assert.match(failing.output, /failed \(exit 7\)/);
   assert.doesNotMatch(failing.output, /Passed/);
   assert.deepEqual(steps, [['tools/ci/githooks.mjs', 'check-diff', base, head]]);
+  const changedBase = runStack(cwd, [], () => {
+    git('update-ref', 'refs/remotes/origin/main', head);
+    return { status: 0 };
+  });
+  assert.equal(changedBase.status, 1);
+  assert.match(changedBase.output, /Base changed during stack validation/);
   const stale = runStack(cwd, [base], () => {
     commit();
     return { status: 0 };
@@ -114,12 +123,14 @@ test('selects portable crate, CLI, Node, generated and Console checks', t => {
     [console + '/tests/routes.rs']: '',
     [console + '/tests/snapshot.rs']: '',
     'src/apps/cli/Cargo.toml': manifest('canaveral-cli'),
+    'src/apps/daemon/Cargo.toml': manifest('canaverald'),
     'tools/lab/lab.test.mjs': '',
     'tools/build/linux-guest-builder/verified-mirror.test.mjs': '',
   });
   const head = commit({
     [vm + '/src/lib.rs']: '// change',
     'src/apps/cli/src/main.rs': '// change',
+    'src/apps/daemon/src/main.rs': '// change',
     'src/core/compute/new-owner/api/extra.yaml': 'openapi: extra',
     '.github/workflows/validate.yaml': 'name: fixture',
     'tools/build/linux-guest-builder/build-rust.sh': 'echo build',
@@ -133,6 +144,11 @@ test('selects portable crate, CLI, Node, generated and Console checks', t => {
   const vmTests = cargo.find(check => check.args[0] === 'test' && check.args.includes('canaveral-vm'));
   assert.deepEqual(vmTests.args.slice(4), ['--features', 'testing', '--lib', '--test', 'contract', '--test', 'apple_driver']);
   assert.equal(cargo.filter(check => check.args[0] === 'test' && check.args.includes('canaveral-cli')).length, 1);
+  const daemon = cargo.findIndex(check => check.args[0] === 'test' && check.args.includes('canaverald'));
+  assert.ok(daemon > 0);
+  for (const binary of ['canaveral-agent-unverified-test', 'canaveral-cli']) {
+    assert.ok(cargo.slice(0, daemon).some(check => check.args[0] === 'build' && check.args.includes(binary)));
+  }
   assert.ok(cargo.some(check => check.directory === console && check.args.includes('--test=routes')));
   assert.ok(cargo.every(check => !check.args.includes('--test=snapshot')));
   assert.ok(checks.some(check => check.args.includes('tools/build/generate.mjs') && check.args.includes('--check')));

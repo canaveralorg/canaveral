@@ -57,10 +57,10 @@ const featureFlags = new Map([
 export function planChecks(cwd, start, head) {
   const diff = diffPaths(cwd, start, head, true);
   if (!diff.length) throw new Error('The stack has no changes relative to its base');
-  // Keep the net diff and the union of paths from the commits entering HEAD,
-  // including merge resolutions and changes a later stack commit reverted.
+  // The net diff includes conflict resolutions. Include earlier edits even
+  // when reverted, but don't count unrelated files brought in by merging main.
   const paths = [...new Set([...diff, ...pathsFrom(git(cwd, 'log', '--format=', '--name-only',
-    '--no-renames', '--diff-merges=first-parent', '-z', start + '..' + head, '--'))])].sort();
+    '--no-renames', '--no-merges', '-z', start + '..' + head, '--'))])].sort();
   const files = treePaths(cwd, head);
   const crates = [...new Set(editedPackages(cwd, start, head, paths, files))];
   const has = predicate => paths.some(predicate);
@@ -101,10 +101,16 @@ export function planChecks(cwd, start, head) {
     node('tools/ci/check-evidence.mjs');
     node('tools/ci/check-coverage.mjs', '--sources');
   }
-  if (changedWorkspace || crates.length) node('tools/ci/check-boundaries.mjs');
+  if (ci || changedWorkspace || crates.length) node('tools/ci/check-boundaries.mjs');
   if (generated) node('tools/build/generate.mjs', '--check');
   if (changedWorkspace) cargo('fmt', '--all', '--check');
   else if (crates.length) cargo('fmt', ...crates.flatMap(name => ['-p', name]), '--check');
+  if (crates.includes('canaverald')) {
+    // The HTTP fixtures launch both binaries from the daemon target directory.
+    cargo('build', '-p', 'canaveral-agent', '--features', 'unverified-workspace',
+      '--bin', 'canaveral-agent-unverified-test', '--locked');
+    cargo('build', '-p', 'canaveral-cli', '--locked');
+  }
   for (const name of crates) {
     const features = featureFlags.get(name) ?? [];
     cargo('clippy', '-p', name, ...features, '--all-targets', '--locked', '--', '-D', 'warnings');
@@ -161,6 +167,7 @@ export function main(args, { cwd = process.cwd(), log = console.log, run = execu
       log('Passed');
     }
     assertCheckout(cwd, head);
+    if (commitAt(cwd, ref) !== base) throw new Error('Base changed during stack validation');
     log(planOnly ? 'Result: plan only, no checks ran' : 'Result: all ' + checks.length + ' local checks passed');
     return 0;
   } catch (error) {

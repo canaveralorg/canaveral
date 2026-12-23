@@ -7076,6 +7076,10 @@ coverage:
       - job: validate
         tests:
           - ci-scoping::Cargo selection follows transitive, target-specific and development dependencies
+          - ci-scoping::plans checks once for the full multi-commit stack
+          - ci-scoping::rejects dirty and empty stacks and requires an integrated base for verification
+          - ci-scoping::reports command failure and refuses stale validation when HEAD changes
+          - ci-scoping::selects portable crate, CLI, Node, generated and Console checks
           - ci-scoping::documents, one crate and shared inputs select their own checks
           - ci-scoping::a lockfile change selects the crates that use the changed package and the workspace checks
           - ci-scoping::every workspace member belongs to an area that a job covers

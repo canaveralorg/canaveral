@@ -43,7 +43,7 @@ export const rustRuns = [
 export const validationTests = [
   'node --test --test-concurrency=4',
   'tools/ci/check-no-python.test.mjs tools/ci/check-boundaries.test.mjs',
-  'tools/ci/ci-plan.test.mjs tools/ci/ci-gate.test.mjs tools/ci/ci-integration.test.mjs',
+  'tools/ci/ci-plan.test.mjs tools/ci/ci-gate.test.mjs tools/ci/ci-integration.test.mjs tools/ci/check-stack.test.mjs',
   'tools/ci/check-coverage.test.mjs tools/ci/workflow-startup.test.mjs tools/ci/renovate.test.mjs tools/ci/check-links.test.mjs',
   'tools/ci/check-evidence.test.mjs tools/ci/dependency-graph.test.mjs tools/ci/pr-description.test.mjs',
 ].join(' ');
@@ -69,7 +69,7 @@ const nodeRuns = [
   {
     job: 'validate',
     command: validationTests,
-    files: ['tools/ci/ci-plan.test.mjs', 'tools/ci/ci-gate.test.mjs', 'tools/ci/ci-integration.test.mjs'],
+    files: ['tools/ci/ci-plan.test.mjs', 'tools/ci/ci-gate.test.mjs', 'tools/ci/ci-integration.test.mjs', 'tools/ci/check-stack.test.mjs'],
     target: 'ci-scoping',
   },
   {
