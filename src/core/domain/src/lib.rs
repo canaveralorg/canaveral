@@ -132,6 +132,7 @@ pub use recovery_key::{
 pub use remote_service::{
     PlacementTime, RemoteDispatch, RemotePlacement, RemoteProgress, RemoteRefusal, RemoteResult,
 };
+pub use store::LocalVolumeCursor;
 pub use store::{
     Batch, Change, ChangeRecord, Cursor, EphemeralExpiryCursor, EphemeralExpiryPage,
     EphemeralExpiryTarget, GrantCandidate, Me, MemoryStore, Query, QueryKind, ReadResult, Scope,

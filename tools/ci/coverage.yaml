@@ -11857,12 +11857,14 @@ coverage:
           - command_roundtrip::command_roundtrip
   - capabilities:
       - command:AllocateVolume
+      - query:LocalVolumeCandidate
       - query:PlanVolume
       - error:volume_contribution
       - feature:volume-copy-occupancy
     checks:
       - job: core/foundation-store
         tests:
+          - canaveral_domain::apply::cluster_tests::storage_tests::local_volume_discovery_requires_current_control_and_skips_assigned_copies
           - canaveral_domain::apply::cluster_tests::storage_tests::volume_plans_reserve_against_revisions_and_keep_fenced_copy_bytes
           - canaveral_domain::apply::cluster_tests::storage_tests::a_stale_expected_ledger_changes_nothing
   - capabilities:
@@ -12018,6 +12020,8 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald::storage_host::tests::the_host_never_chooses_attachment_work_and_holds_final_refusals
+          - canaverald::storage_compose::substitution::fake::discover_local_intent_then_provision_after_restart
+          - canaverald::storage_compose::substitution::local::discover_local_intent_then_provision_after_restart
           - canaverald::storage_compose::substitution::fake::provision_grow_restart_and_delete
           - canaverald::storage_compose::substitution::local::provision_grow_restart_and_delete
           - canaverald::storage_compose::substitution::fake::restart_discovers_the_copy_and_replays_its_dispatch

@@ -1659,6 +1659,9 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
                 setup_active,
             }
         }
+        QueryKind::LocalVolumeCandidate { cursor } => {
+            storage::local_candidate(reader, identity, cursor)?
+        }
         QueryKind::PlanVolume { object } => storage::plan_volume(reader, identity, object)?,
         QueryKind::VolumeRecovery { object } => storage::recovery(reader, identity, object)?,
         QueryKind::VolumeCopy { object } => storage::copy_view(reader, identity, object)?,

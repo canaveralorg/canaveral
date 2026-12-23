@@ -484,6 +484,73 @@ fn candidate(cluster: &impl CapacityReservations, node: &Node, volume: &Volume) 
     cluster.volume_host(node, volume.project.organisation_id)
 }
 
+/// Read at most one index key. Descend into each project in turn without
+/// scanning a whole tenant in one transaction. This is a discovery hint:
+/// PlanVolume and AllocateVolume still decide admission at the current revision.
+pub(super) fn local_candidate(
+    reader: &impl Reader,
+    identity: Identity,
+    cursor: Option<LocalVolumeCursor>,
+) -> Decision<View> {
+    use LocalVolumeCursor::{Organisations, Projects, Volumes};
+    let Identity::Node(actor) = identity else {
+        return Err(ErrorCode::Unauthenticated.into());
+    };
+    scheduler_control(reader, identity)?;
+    let mut object = None;
+    let next = match cursor.unwrap_or(Organisations { after: None }) {
+        Organisations { after } => reader
+            .next_object_id(Collection::Organisations, after)?
+            .map(|organisation_id| Projects {
+                organisation_id,
+                after: None,
+            }),
+        Projects {
+            organisation_id,
+            after,
+        } => Some(
+            match reader.next_object_id(Collection::Projects { organisation_id }, after)? {
+                Some(project_id) => Volumes {
+                    project: ProjectScope {
+                        organisation_id,
+                        project_id,
+                    },
+                    after: None,
+                },
+                None => Organisations {
+                    after: Some(organisation_id),
+                },
+            },
+        ),
+        Volumes { project, after } => Some(
+            match reader.next_object_id(Collection::LiveVolumes { project }, after)? {
+                Some(id) => {
+                    let key = volume_object(project, id);
+                    let volume = row(reader, key)?;
+                    if volume.project != project || volume.id != id {
+                        return Err(StoreError::Corrupt.into());
+                    }
+                    if volume.state == VolumeState::Desired
+                        && matches!(volume.spec.placement, VolumePlacement::Local { node_id } if node_id == actor.node_id)
+                        && copy(reader, key)?.is_none()
+                    {
+                        object = Some(key);
+                    }
+                    Volumes {
+                        project,
+                        after: Some(id),
+                    }
+                }
+                None => Projects {
+                    organisation_id: project.organisation_id,
+                    after: Some(project.project_id),
+                },
+            },
+        ),
+    };
+    Ok(View::LocalVolumeCandidate { object, next })
+}
+
 pub(super) fn plan_volume(
     reader: &impl Reader,
     identity: Identity,

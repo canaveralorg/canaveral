@@ -479,6 +479,92 @@ impl Store for GrowFirst<'_> {
     }
 }
 
+async fn discover_local_intent_then_provision_after_restart(root: impl Root) {
+    let f = Fixture::new().await;
+    let project = f.volume().await.0.project;
+    let other = ProjectScope {
+        project_id: Uuid::from_u128(30),
+        ..project
+    };
+    commit(
+        &f.store,
+        f.owner,
+        Mutation::CreateProject {
+            project: other,
+            name: "second".into(),
+            first_owner_id: Uuid::from_u128(31),
+        },
+        None,
+    )
+    .await;
+    // The same public ID in a different project must not confuse discovery.
+    let object = volume_object(other, f.object.id);
+    commit(
+        &f.store,
+        f.owner,
+        Mutation::CreateVolume {
+            object,
+            spec: VolumeSpec {
+                size_bytes: BLOCK,
+                placement: VolumePlacement::Local {
+                    node_id: f.node.node_id,
+                },
+            },
+        },
+        None,
+    )
+    .await;
+    let (mut host, calls) = root.counted(f.node);
+    let unavailable = Losing {
+        store: &f.store,
+        lose: |mutation| matches!(mutation, Mutation::AllocateVolume { .. }),
+        lost: AtomicUsize::new(0),
+    };
+    // The first project's scheduled volume is not a local pin.
+    for _ in 0..5 {
+        assert_eq!(
+            host.allocate_next_local(&unavailable).await.unwrap(),
+            StorageScan::Skipped
+        );
+    }
+    assert!(matches!(
+        host.allocate_next_local(&unavailable).await,
+        Err(StorageHostError::Store(StoreError::Unavailable))
+    ));
+    assert!(matches!(
+        host.allocate_next_local(&f.store).await.unwrap(),
+        StorageScan::Visited { object: found, step: StorageStep::Allocated { .. } } if found == object
+    ));
+    assert!(calls.lock().unwrap().is_empty());
+    assert!(f.volume().await.1.is_none());
+    drop(host);
+
+    // Starting over neither reserves twice nor needs an ID from the caller.
+    let (mut host, calls) = root.counted(f.node);
+    for _ in 0..8 {
+        assert_eq!(
+            host.allocate_next_local(&f.store).await.unwrap(),
+            StorageScan::Skipped
+        );
+    }
+    assert_eq!(
+        host.allocate_next_local(&f.store).await.unwrap(),
+        StorageScan::End
+    );
+    assert_eq!(
+        host.step_next(&f.store).await.unwrap(),
+        StorageScan::Visited {
+            object,
+            step: StorageStep::Reported {
+                operation: VolumeOperation::Provision,
+                event: VolumeEvent::Provisioned { size_bytes: BLOCK },
+            },
+        }
+    );
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    assert!(f.volume().await.1.is_none());
+}
+
 async fn provision_grow_restart_and_delete(root: impl Root) {
     let f = Fixture::new().await;
     let mut host = root.host(f.node);
@@ -1008,6 +1094,7 @@ macro_rules! both {
 }
 
 both!(
+    discover_local_intent_then_provision_after_restart,
     provision_grow_restart_and_delete,
     restart_discovers_the_copy_and_replays_its_dispatch,
     a_rejected_first_provision_can_be_retired_without_repeated_deletes,

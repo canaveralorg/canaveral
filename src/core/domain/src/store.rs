@@ -86,6 +86,23 @@ pub struct Batch {
     pub more: bool,
 }
 
+/// Position in the existing organisation, project and live volume indexes.
+/// A controller may restart at the beginning without losing any intent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LocalVolumeCursor {
+    Organisations {
+        after: Option<Uuid>,
+    },
+    Projects {
+        organisation_id: Uuid,
+        after: Option<Uuid>,
+    },
+    Volumes {
+        project: ProjectScope,
+        after: Option<Uuid>,
+    },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Query {
     pub actor: Actor,
@@ -129,6 +146,9 @@ pub enum QueryKind {
         enrolment_key: String,
         controller: crate::NodeActor,
         time: crate::PlacementTime,
+    },
+    LocalVolumeCandidate {
+        cursor: Option<LocalVolumeCursor>,
     },
     PlanVolume {
         object: Object,
@@ -343,6 +363,10 @@ pub enum View {
     RemoteDispatch {
         dispatch: Option<Box<crate::RemoteDispatch>>,
         next_after: Option<Uuid>,
+    },
+    LocalVolumeCandidate {
+        object: Option<Object>,
+        next: Option<LocalVolumeCursor>,
     },
     VolumeAllocation(Option<crate::VolumeAllocation>),
     VolumeScan {

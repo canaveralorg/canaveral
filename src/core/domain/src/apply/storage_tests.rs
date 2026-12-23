@@ -224,6 +224,97 @@ impl Volumes {
 }
 
 #[test]
+fn local_volume_discovery_requires_current_control_and_skips_assigned_copies() {
+    let mut f = Volumes::new();
+    let scheduled = f.create(300, 4096).0;
+    let [retired, assigned, remote, pending] = [301, 302, 303, 304].map(|n| {
+        let object = volume_object(f.project, id(n));
+        let result = f.send(
+            f.owner,
+            None,
+            Mutation::CreateVolume {
+                object,
+                spec: VolumeSpec {
+                    size_bytes: 4096,
+                    placement: VolumePlacement::Local {
+                        node_id: if n == 303 {
+                            SECOND.node_id
+                        } else {
+                            HOST.node_id
+                        },
+                    },
+                },
+            },
+        );
+        assert!(matches!(result, Applied::Resource(Resource::Volume(_))));
+        object
+    });
+    assert_eq!(
+        f.send(
+            f.owner,
+            Some(f.volume(retired).version),
+            Mutation::DeleteVolume { object: retired }
+        ),
+        Applied::Empty
+    );
+    assert!(matches!(
+        f.allocate(assigned, id(401), HOST),
+        Applied::Resource(_)
+    ));
+    let cursor = Some(LocalVolumeCursor::Volumes {
+        project: f.project,
+        after: Some(scheduled.id),
+    });
+    let scan = |tx: &MemoryTransaction, actor, cursor| {
+        read_as(tx, actor, QueryKind::LocalVolumeCandidate { cursor })
+    };
+    assert_eq!(
+        scan(&f.tx, f.owner, cursor),
+        Err(ErrorCode::Unauthenticated)
+    );
+    let previous = NodeActor {
+        incarnation: HOST.incarnation + 1,
+        ..HOST
+    };
+    assert!(scan(&f.tx, Actor::Node(previous), cursor).is_err());
+    // One row per read, even when the first two live volumes are not eligible.
+    let at = |object: Object| {
+        Some(LocalVolumeCursor::Volumes {
+            project: f.project,
+            after: Some(object.id),
+        })
+    };
+    for (after, current, object) in [
+        (scheduled, assigned, None),
+        (assigned, remote, None),
+        (remote, pending, Some(pending)),
+    ] {
+        assert_eq!(
+            scan(&f.tx, Actor::Node(HOST), at(after)),
+            Ok(View::LocalVolumeCandidate {
+                object,
+                next: at(current)
+            })
+        );
+    }
+    assert_eq!(
+        scan(&f.tx, Actor::Node(SECOND), at(assigned)),
+        Ok(View::LocalVolumeCandidate {
+            object: Some(remote),
+            next: at(remote)
+        })
+    );
+    // A previous discovery does not authorize an allocation after a role change.
+    let mut node = fixture_node(&f.tx, HOST);
+    node.cluster.roles.control = false;
+    put_node(&mut f.tx, node);
+    assert_eq!(
+        scan(&f.tx, Actor::Node(HOST), at(remote)),
+        Err(ErrorCode::Forbidden)
+    );
+}
+
+#[test]
 fn volume_plans_reserve_against_revisions_and_keep_fenced_copy_bytes() {
     let mut f = Volumes::new();
     let (volume, created) = f.create(300, MAX_VOLUME_BYTES);
