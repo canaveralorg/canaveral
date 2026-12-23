@@ -84,10 +84,11 @@ pub use canaveral_domain_network::{
     MAX_INGRESS_BINDS, MAX_INGRESS_LISTENERS_PER_NODE,
 };
 pub use canaveral_domain_storage::{
-    database_object, volume_engine_id, volume_object, Database, DatabaseEngine, DatabaseSpec,
-    Volume, VolumeAccess, VolumeCondition, VolumeDispatch, VolumeEngineFloor, VolumeEngineState,
-    VolumeEvent, VolumeExposure, VolumeObservation, VolumeOperation, VolumePlacement,
-    VolumeRecoveryAction, VolumeRefusal, VolumeReport, VolumeRequirements, VolumeSpec, VolumeState,
+    database_object, volume_consumer_id, volume_engine_id, volume_object, Database, DatabaseEngine,
+    DatabaseSpec, Volume, VolumeAccess, VolumeCondition, VolumeCopy, VolumeDispatch,
+    VolumeEngineFloor, VolumeEngineState, VolumeEvent, VolumeExposure, VolumeObservation,
+    VolumeOperation, VolumePlacement, VolumeRecoveryAction, VolumeRefusal, VolumeReport,
+    VolumeRequirements, VolumeSpec, VolumeState,
 };
 pub use cluster_records::{
     check_lease_renewal, control_relay_allows, loss_detector_operation, may_retire_vm,
@@ -131,10 +132,12 @@ pub use recovery_key::{
 pub use remote_service::{
     PlacementTime, RemoteDispatch, RemotePlacement, RemoteProgress, RemoteRefusal, RemoteResult,
 };
+pub use store::LocalVolumeCursor;
 pub use store::{
-    Batch, Change, ChangeRecord, Cursor, GrantCandidate, Me, MemoryStore, Query, QueryKind,
-    ReadResult, Scope, StorageResult, Store, StoreError, Subject, Versioned, View, WatchGrant,
-    WatchScope, DEFAULT_PAGE_SIZE, PHASE_ZERO_CHANGE_RETENTION,
+    Batch, Change, ChangeRecord, Cursor, EphemeralExpiryCursor, EphemeralExpiryPage,
+    EphemeralExpiryTarget, GrantCandidate, Me, MemoryStore, Query, QueryKind, ReadResult, Scope,
+    StorageResult, Store, StoreError, Subject, Versioned, View, WatchGrant, WatchScope,
+    DEFAULT_PAGE_SIZE, PHASE_ZERO_CHANGE_RETENTION,
 };
 
 #[cfg(any(test, feature = "testing"))]

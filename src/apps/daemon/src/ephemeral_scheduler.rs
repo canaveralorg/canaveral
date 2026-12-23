@@ -1,23 +1,16 @@
 //! One control-side iteration over committed ephemeral requests.
 
 use canaveral_domain::{
-    Actor, Applied, Command, CommandV2, EphemeralAdmission, EphemeralState, ErrorCode, Fingerprint,
-    Mutation, NodeActor, Operation, Outcome, ProjectScope, Query, QueryKind, ReadResult, Resource,
-    StorageResult, StoreError, Timestamp, View,
+    Actor, Applied, Command, CommandV2, EphemeralAdmission, EphemeralExpiryCursor,
+    EphemeralExpiryTarget, EphemeralState, ErrorCode, Fingerprint, Mutation, NodeActor, Operation,
+    Outcome, Query, QueryKind, ReadResult, Resource, StorageResult, StoreError, View,
 };
 use std::future::Future;
 use uuid::Uuid;
 
-pub const EXPIRY_BATCH: usize = 16;
-
-/// A waiting or running generation observed by the caller's committed
-/// request scan. Apply checks the current state, generation and deadline.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ExpiryTarget {
-    pub project: ProjectScope,
-    pub request_id: Uuid,
-    pub generation: u64,
-    pub deadline: Timestamp,
+#[derive(Default)]
+pub struct Scheduler {
+    expiry: EphemeralExpiryCursor,
 }
 
 pub trait Control: Sync {
@@ -64,38 +57,35 @@ impl From<StoreError> for Failure {
     }
 }
 
-/// Process at most one batch of expiry targets and one fair admission.
-/// A later iteration always reads fresh committed state after a failed or
-/// uncertain submission. Apply rechecks the candidate and lease generation.
-pub async fn step(control: &impl Control, targets: &[ExpiryTarget]) -> Result<Iteration, Failure> {
-    control.check().await?.map_err(Failure::Rejected)?;
-    let actor = Actor::Node(control.actor());
-    let targets = &targets[..targets.len().min(EXPIRY_BATCH)];
-    let expired = expire(control, actor, targets).await?;
-    let admission = admit(control, actor).await?;
-    Ok(Iteration {
-        examined: targets.len(),
-        expired,
-        admission,
-    })
+impl Scheduler {
+    /// Read one committed page of expiry work and consider one fair admission.
+    /// On uncertain expiry submission, rescan the page on the next step.
+    pub async fn step(&mut self, control: &impl Control) -> Result<Iteration, Failure> {
+        control.check().await?.map_err(Failure::Rejected)?;
+        let actor = Actor::Node(control.actor());
+        let View::EphemeralExpiry(page) =
+            read(control, actor, QueryKind::ScanEphemeralExpiry(self.expiry)).await?
+        else {
+            return Err(StoreError::Corrupt.into());
+        };
+        let expired = expire(control, actor, &page.due).await?;
+        self.expiry = page.next;
+        let admission = admit(control, actor).await?;
+        Ok(Iteration {
+            examined: page.examined,
+            expired,
+            admission,
+        })
+    }
 }
 
 async fn expire(
     control: &impl Control,
     actor: Actor,
-    targets: &[ExpiryTarget],
+    targets: &[EphemeralExpiryTarget],
 ) -> Result<usize, Failure> {
-    if targets.is_empty() {
-        return Ok(0);
-    }
-    let View::Clock(at) = read(control, Actor::Internal, QueryKind::Clock).await? else {
-        return Err(StoreError::Corrupt.into());
-    };
     let mut expired = 0;
     for &target in targets {
-        if at < target.deadline {
-            continue;
-        }
         match commit(
             control,
             actor,

@@ -14,8 +14,9 @@ use crate::host::{
 use crate::lease::{self, GrantSource, Launch, Lease, SupervisorRecord};
 use crate::removal::Removal;
 use crate::store::{
-    private_child, read_at, recheck_private, remove_empty_child, remove_file_at, save_at, Binding,
-    Directory, Layout, Stored,
+    entries, optional_private_child, private_child, private_dir, read_at, recheck_private,
+    remove_empty_child, remove_file_at, root_directory, save_at, Binding, Directory, FileLock,
+    Layout, Stored,
 };
 use crate::{
     Arch, Assignment, Code, IosDevice, IsolationClass, MobileError, NativeHost, ProcessRunner,
@@ -40,6 +41,7 @@ const BOOT_STATUS: Duration = Duration::from_secs(20);
 const MEMORY_STATUS: Duration = Duration::from_secs(5);
 
 const DEVICE_SET: &str = "device-set";
+const START_LOCK: &str = "ios-start.lock";
 const CREATE_STARTED: &str = "create-started.json";
 const CREATED: &str = "simulator.json";
 const READY: &str = "lease-ready.json";
@@ -60,7 +62,8 @@ pub struct IosImage {
 pub struct IosConfig {
     /// Device storage. Keep it short: each device's control socket lives in it.
     pub storage: PathBuf,
-    /// Removal journals. They outlive the storage they describe.
+    /// Removal journals. They outlive the storage they describe. Workers on the same
+    /// host share both roots to serialize simulator starts.
     pub journals: PathBuf,
     /// Absolute, because the supervisor runs it with a cleared environment.
     pub xcrun: PathBuf,
@@ -464,6 +467,60 @@ impl IosDriver {
         }
     }
 
+    /// Hold this across the memory sample and launch intent. A kernel lock alone
+    /// would let another worker sample before the detached boot takes its memory.
+    /// After handoff or a worker crash, existing launch records keep the next
+    /// start waiting until readiness or a proven stop.
+    fn lock_start(&self) -> Result<FileLock> {
+        let journals = private_dir(&self.layout.journals)?;
+        let guard = FileLock::now_at(&journals, START_LOCK, "Another simulator is starting.")?;
+        let Some(root) = root_directory(&self.layout.storage, false)? else {
+            return Ok(guard);
+        };
+        let unavailable = || {
+            MobileError::new(
+                Code::ObservationUnavailable,
+                "Cannot inspect pending simulator starts.",
+            )
+        };
+        for entry in entries(&root).map_err(|_| unavailable())? {
+            let entry = entry.map_err(|_| unavailable())?;
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            let Ok(id) = Uuid::try_parse(name) else {
+                continue;
+            };
+            let Some(file) = optional_private_child(&root, name)? else {
+                // Removal can take the name away independently, after proving the stop.
+                continue;
+            };
+            let storage = Directory {
+                file,
+                path: self.layout.storage.join(name),
+            };
+            let pending = match lease::launch(&storage)? {
+                Some(launch) if launch.machine_id != id => {
+                    return refuse(Code::Ownership, "The launch belongs to another device.");
+                }
+                Some(launch) => {
+                    !launch.refused && !launch.stop_proven && !Self::was_ready(&storage, &launch)?
+                }
+                None => storage.exists(lease::SUPERVISOR)?,
+            };
+            if pending {
+                return refuse(Code::Busy, "A previous simulator start is still settling.");
+            }
+        }
+        Ok(guard)
+    }
+
+    fn was_ready(storage: &Directory, launch: &Launch) -> Result<bool> {
+        Ok(storage
+            .read::<ReadyReceipt>(READY)?
+            .is_some_and(|receipt| receipt.boot_id == launch.boot_id))
+    }
+
     /// The operator's opt-in, judged again here and not only by the host that calls.
     fn require_offered(&self, machine: &Machine) -> Result<()> {
         if self.host.platform() != Platform::MacOs {
@@ -524,14 +581,16 @@ impl IosDriver {
             return removed::<IosDevice>(desired);
         }
         closed?;
-        let admit = || {
+        let admit = || -> Result<FileLock> {
             lease.require_current(&grant())?;
             self.select(&machine.device, machine.arch)?;
+            let guard = self.lock_start()?;
             self.require_memory(machine.resources.memory_mib)?;
-            lease.require_current(&grant())
+            lease.require_current(&grant())?;
+            Ok(guard)
         };
-        let (storage, admitted) = match (self.layout.find(&binding)?, desired) {
-            (Stored::Present(storage), _) => (storage, false),
+        let (storage, start_guard) = match (self.layout.find(&binding)?, desired) {
+            (Stored::Present(storage), _) => (storage, None),
             (Stored::Never(_), Desired::Stopped) => {
                 return Ok(fenced(Phase::Stopped, "The simulator was never started."))
             }
@@ -542,8 +601,8 @@ impl IosDriver {
                 ))
             }
             (Stored::Never(_), Desired::Running) => {
-                admit()?;
-                (self.layout.open(&binding)?, true)
+                let guard = admit()?;
+                (self.layout.open(&binding)?, Some(guard))
             }
         };
         let stopping = desired == Desired::Stopped;
@@ -564,9 +623,13 @@ impl IosDriver {
                     ),
                 });
             }
-            if !admitted && (!storage.exists(CREATE_STARTED)? || storage.exists(CREATED)?) {
-                admit()?;
-            }
+            let _guard = match start_guard {
+                None if !storage.exists(CREATE_STARTED)? || storage.exists(CREATED)? => {
+                    Some(admit()?)
+                }
+                // A creation with no receipt never starts again.
+                other => other,
+            };
             return self.launch(machine, &binding, &storage, grant);
         };
         let ended = if stopping {
@@ -1083,10 +1146,7 @@ impl IosDriver {
         }
         let receipt = READY;
         let ready = || Ok(report(Phase::Ready, "The simulator is ready."));
-        if storage
-            .read::<ReadyReceipt>(receipt)?
-            .is_some_and(|found| found.boot_id == launch.boot_id)
-        {
+        if Self::was_ready(storage, launch)? {
             return ready();
         }
         let set = Self::device_set(storage)?;

@@ -1650,6 +1650,14 @@ impl Reader for Counting<'_> {
         });
         self.base.get(key)
     }
+    fn ephemeral_assignment_ids(
+        &self,
+        after: Option<Uuid>,
+        limit: usize,
+    ) -> StorageResult<Vec<Uuid>> {
+        self.base.ephemeral_assignment_ids(after, limit)
+    }
+
     fn objects(
         &self,
         collection: Collection,

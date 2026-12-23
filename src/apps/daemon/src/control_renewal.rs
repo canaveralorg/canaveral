@@ -721,6 +721,10 @@ mod tests {
             unreachable!()
         }
 
+        fn ephemeral_assignment_ids(&self, _: Option<Uuid>, _: usize) -> StorageResult<Vec<Uuid>> {
+            unreachable!()
+        }
+
         fn objects(
             &self,
             _: Collection,

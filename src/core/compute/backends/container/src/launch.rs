@@ -3,15 +3,15 @@
 //! launches, refusing what a host does not run.
 
 use crate::registry::{ImageProcessRefusal, PulledImage};
-use crate::{ContainerSpec, Limits, Port, Protocol, ReplicaSpec};
+use crate::{ContainerSpec, Limits, Port, Protocol, ReplicaSpec, VolumeMount};
 use canaveral_domain::ServiceSpec;
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 use uuid::Uuid;
 
 /// Why a service replica cannot be launched as specified.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LaunchRefusal {
-    /// A member declares volumes, secrets or GPU memory.
+    /// Attached volume delivery is incomplete, or a member requests secrets or GPU memory.
     AttachedInputs,
     /// The image a member names is not among the pulled images.
     ImageMissing(Uuid),
@@ -31,20 +31,43 @@ pub fn replica_spec(
     images: &BTreeMap<Uuid, PulledImage>,
     process_limit: u32,
 ) -> Result<ReplicaSpec, LaunchRefusal> {
+    replica_spec_with_volumes(service, images, process_limit, BTreeMap::new())
+}
+
+/// Translate a service using the writable mounts already bound for this
+/// replica. Every declared volume must have exactly one binding.
+pub fn replica_spec_with_volumes(
+    service: &ServiceSpec,
+    images: &BTreeMap<Uuid, PulledImage>,
+    process_limit: u32,
+    mut mounted: BTreeMap<Uuid, VolumeMount>,
+) -> Result<ReplicaSpec, LaunchRefusal> {
     let mut containers = Vec::with_capacity(service.containers.len());
     for member in &service.containers {
-        if !member.volumes.is_empty()
-            || !member.secrets.is_empty()
-            || member.resources.gpu_memory_bytes != 0
-        {
+        if !member.secrets.is_empty() || member.resources.gpu_memory_bytes != 0 {
             return Err(LaunchRefusal::AttachedInputs);
         }
+        let volumes = member
+            .volumes
+            .iter()
+            .map(|volume| {
+                mounted
+                    .remove(&volume.id)
+                    .filter(|mount| !mount.read_only)
+                    .ok_or(LaunchRefusal::AttachedInputs)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let image = images
             .get(&member.image.id)
             .ok_or(LaunchRefusal::ImageMissing(member.image.id))?;
-        let launch = image
-            .checked_process()
-            .map_err(LaunchRefusal::ImageProcess)?;
+        let launch = match image.checked_process() {
+            Ok(process) => Ok(Cow::Borrowed(process)),
+            Err(ImageProcessRefusal::Volumes) if !volumes.is_empty() => {
+                image.process_for_mounts(&volumes, None).map(Cow::Owned)
+            }
+            Err(refusal) => Err(refusal),
+        }
+        .map_err(LaunchRefusal::ImageProcess)?;
         // The Kubernetes override rule over the verified image config. The merged vector
         // is checked again with the rule the control API applies.
         let command = member.launch_arguments(&launch.entrypoint, &launch.cmd);
@@ -77,9 +100,12 @@ pub fn replica_spec(
                     protocol: Protocol::Tcp,
                 })
                 .collect(),
-            volumes: Vec::new(),
+            volumes,
             secrets: Vec::new(),
         });
+    }
+    if !mounted.is_empty() {
+        return Err(LaunchRefusal::AttachedInputs);
     }
     Ok(ReplicaSpec { containers })
 }
@@ -190,6 +216,47 @@ mod tests {
                 Some(LaunchRefusal::AttachedInputs)
             );
         }
+    }
+
+    #[test]
+    fn a_replica_uses_exactly_one_writable_binding_per_declared_volume() {
+        let volume_id = Uuid::from_u128(3);
+        let mut web = member("web");
+        web.volumes.push(VolumeRef { id: volume_id });
+        let spec = service(vec![web.clone(), member("worker")]);
+        let images = images(Ok(process()));
+        let mount = VolumeMount {
+            attachment: crate::AttachmentId(Uuid::from_u128(8).try_into().unwrap()),
+            destination: "/data".into(),
+            read_only: false,
+        };
+        let with_binding = |spec: &ServiceSpec, mount| {
+            replica_spec_with_volumes(spec, &images, 64, BTreeMap::from([(volume_id, mount)]))
+        };
+        let replica = with_binding(&spec, mount.clone()).unwrap();
+        assert_eq!(replica.containers[0].volumes, std::slice::from_ref(&mount));
+        assert!(replica.containers[1].volumes.is_empty());
+        assert_eq!(
+            with_binding(
+                &spec,
+                VolumeMount {
+                    read_only: true,
+                    ..mount.clone()
+                }
+            )
+            .err(),
+            Some(LaunchRefusal::AttachedInputs)
+        );
+        let mut other = web.clone();
+        other.name = "other".into();
+        assert_eq!(
+            with_binding(&service(vec![web, other]), mount.clone()).err(),
+            Some(LaunchRefusal::AttachedInputs)
+        );
+        assert_eq!(
+            with_binding(&service(vec![member("web")]), mount).err(),
+            Some(LaunchRefusal::AttachedInputs)
+        );
     }
 
     #[test]

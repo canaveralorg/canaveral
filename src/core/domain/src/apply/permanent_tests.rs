@@ -1264,6 +1264,14 @@ impl Reader for Counted<'_> {
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>> {
         self.rows.get(key)
     }
+    fn ephemeral_assignment_ids(
+        &self,
+        after: Option<Uuid>,
+        limit: usize,
+    ) -> StorageResult<Vec<Uuid>> {
+        self.rows.ephemeral_assignment_ids(after, limit)
+    }
+
     fn objects(
         &self,
         collection: Collection,

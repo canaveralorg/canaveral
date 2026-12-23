@@ -11,16 +11,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-use canaveral_console::{api, screens::installation::InstallationScreen};
+use canaveral_console::{
+    api,
+    model::{live::LiveState, session::Session},
+    screens::installation::InstallationScreen,
+};
 use canaveral_sdk::{
     stored::SessionStore,
     types::{
-        Account, Installation, SessionCreated, SessionPut, SessionPutDelivery, SetupRedeem,
-        SetupRedeemNewAccount,
+        Account, Installation, NamePatch, SessionCreated, SessionPut, SessionPutDelivery,
+        SetupRedeem, SetupRedeemNewAccount,
     },
     ApiOrigin, CanaveralClient, ClientOptions, Credentials, Uuid,
 };
-use gpui_kit::{AppContext as _, TestAppContext};
+use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use serde_json::Value;
 
 const INSTALLATION_NAME: &str = "Console integration fixture";
@@ -36,7 +40,8 @@ impl Drop for Daemon {
 }
 
 impl Daemon {
-    fn start(work: &Path) -> (Self, SocketAddr) {
+    fn start(work: &Path, bind: SocketAddr) -> (Self, SocketAddr) {
+        assert!(bind.ip().is_loopback());
         let binary = PathBuf::from(
             std::env::var_os("CANAVERAL_CONSOLE_TEST_DAEMON")
                 .expect("daemon-integration requires CANAVERAL_CONSOLE_TEST_DAEMON"),
@@ -61,7 +66,7 @@ impl Daemon {
                     "json",
                     "serve",
                     "--bind",
-                    "127.0.0.1:0",
+                    &bind.to_string(),
                     "--config",
                     "config.json",
                     "--state-dir",
@@ -141,8 +146,11 @@ async fn seed_operator(
         panic!("expected a bearer session for the fixture operator");
     };
     store.save(client.origin(), &session.token).unwrap();
+    read_installation(&client.with_credentials(Credentials::bearer(session.token).unwrap())).await
+}
+
+async fn read_installation(client: &CanaveralClient) -> Installation {
     client
-        .with_credentials(Credentials::bearer(session.token).unwrap())
         .get_installation()
         .await
         .expect("read installation directly from the test daemon")
@@ -150,14 +158,37 @@ async fn seed_operator(
         .unwrap()
 }
 
+fn installation_state(
+    screen: &Entity<InstallationScreen>,
+    cx: &mut TestAppContext,
+) -> LiveState<Installation> {
+    cx.update(|cx| {
+        screen
+            .read(cx)
+            .installation()
+            .expect("Installation screen loader")
+            .read(cx)
+            .state()
+            .clone()
+    })
+}
+
+fn assert_listener_closed(address: SocketAddr) {
+    let connection = TcpStream::connect_timeout(&address, Duration::from_secs(1));
+    assert_eq!(
+        connection.unwrap_err().kind(),
+        std::io::ErrorKind::ConnectionRefused
+    );
+}
+
 #[gpui_kit::test]
-async fn loads_installation_from_local_daemon(cx: &mut TestAppContext) {
+async fn loads_installation_and_recovers_after_daemon_restart(cx: &mut TestAppContext) {
     let work = tempfile::tempdir().unwrap();
-    let (daemon, address) = Daemon::start(work.path());
+    let (daemon, address) = Daemon::start(work.path(), ([127, 0, 0, 1], 0).into());
     let api_url = format!("http://{address}");
     let origin = ApiOrigin::new(api_url.parse().unwrap()).unwrap();
     let client =
-        CanaveralClient::new(ClientOptions::new(origin, Credentials::anonymous())).unwrap();
+        CanaveralClient::new(ClientOptions::new(origin.clone(), Credentials::anonymous())).unwrap();
     let session_file = work.path().join("session.json");
     let store = SessionStore::new(session_file.clone());
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -165,7 +196,6 @@ async fn loads_installation_from_local_daemon(cx: &mut TestAppContext) {
         .build()
         .unwrap();
     let expected = runtime.block_on(seed_operator(&client, work.path(), &store));
-    drop(runtime);
     assert_eq!(expected.name, INSTALLATION_NAME);
 
     let connection = api::Connection::from_settings(api::Settings {
@@ -183,26 +213,53 @@ async fn loads_installation_from_local_daemon(cx: &mut TestAppContext) {
     );
     let screen = cx.update(|cx| cx.new(InstallationScreen::new));
     super::common::settle(cx);
-    cx.update(|cx| {
-        let installation = screen
-            .read(cx)
-            .installation()
-            .expect("signed-in operator's loader")
-            .read(cx);
-        assert_eq!(
-            installation.state().loaded(),
-            Some(&expected),
-            "{:?}",
-            installation.state()
-        );
-    });
+    assert_eq!(
+        installation_state(&screen, cx),
+        LiveState::Loaded(expected.clone())
+    );
 
     drop(daemon);
-    let connection = TcpStream::connect_timeout(&address, Duration::from_secs(1));
-    assert_eq!(
-        connection.unwrap_err().kind(),
-        std::io::ErrorKind::ConnectionRefused
-    );
+    assert_listener_closed(address);
+
+    // Let the production refresh discover the outage without a real-time sleep.
+    let refresh_interval = Duration::from_secs(15);
+    cx.executor().advance_clock(refresh_interval);
+    super::common::settle(cx);
+    let session = super::common::state(cx);
+    assert!(matches!(session, Session::ConnectionLost(_)), "{session:?}");
+    assert_eq!(installation_state(&screen, cx), LiveState::SignedOut);
+
+    let (daemon, restarted_address) = Daemon::start(work.path(), address);
+    assert_eq!(restarted_address, address);
+    let credentials = store
+        .load(&origin)
+        .expect("reuse the saved operator session");
+    let server = CanaveralClient::new(ClientOptions::new(origin, credentials)).unwrap();
+    let updated = runtime.block_on(async {
+        assert_eq!(read_installation(&server).await, expected);
+        // Make recovery distinguishable from republishing the last answer.
+        server
+            .edit_installation(
+                expected.version,
+                NamePatch {
+                    name: "Recovered installation".into(),
+                },
+            )
+            .await
+            .expect("write a new revision to the restarted test daemon");
+        read_installation(&server).await
+    });
+    assert_eq!(updated.id, expected.id);
+    assert!(updated.version > expected.version);
+
+    cx.executor().advance_clock(refresh_interval);
+    super::common::settle(cx);
+    let session = super::common::state(cx);
+    assert!(matches!(session, Session::SignedIn(_)), "{session:?}");
+    assert_eq!(installation_state(&screen, cx), LiveState::Loaded(updated));
+
+    drop(daemon);
+    assert_listener_closed(address);
     work.close()
         .expect("remove the daemon's temporary state and session");
 }

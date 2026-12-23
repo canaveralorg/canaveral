@@ -51,8 +51,19 @@ struct Active {
 }
 
 struct Flight {
-    done: watch::Sender<Option<Result<(), Error>>>,
+    status: watch::Sender<TransferStatus>,
     cancel: Arc<Publication>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct TransferStatus {
+    staged: u64,
+    result: Option<Result<(), Error>>,
+}
+
+pub(crate) enum Stage<'a> {
+    Default,
+    Preallocated(Option<&'a watch::Sender<u64>>),
 }
 
 struct CancelOnDrop(Cancellation);
@@ -544,18 +555,18 @@ impl Cache {
         origin: Arc<O>,
         cancellation: &Cancellation,
     ) -> Result<(), Error> {
-        self.fetch_with_allocation(id, revision, op, origin, cancellation, false)
+        self.fetch_with_stage(id, revision, op, origin, cancellation, Stage::Default)
             .await
     }
 
-    pub(crate) async fn fetch_with_allocation<O: Origin>(
+    pub(crate) async fn fetch_with_stage<O: Origin>(
         &self,
         id: ImageId,
         revision: Revision,
         op: OperationId,
         origin: Arc<O>,
         cancellation: &Cancellation,
-        preallocate: bool,
+        stage: Stage<'_>,
     ) -> Result<(), Error> {
         check_id(id)?;
         if revision.digest != id.digest {
@@ -570,6 +581,7 @@ impl Cache {
         // is still returning the flight. Its cancellation must already exist.
         let drop_guard = CancelOnDrop(Cancellation::default());
         let dropped = drop_guard.0.clone();
+        let preallocate = matches!(stage, Stage::Preallocated(_));
         let flight = tokio::task::spawn_blocking(move || {
             let result = cache.begin(id, revision, op, origin, [&source, &dropped], preallocate);
             #[cfg(test)]
@@ -581,13 +593,21 @@ impl Cache {
         let Some(flight) = flight else {
             return Ok(());
         };
-        flight
-            .done
-            .subscribe()
-            .wait_for(Option::is_some)
-            .await
-            .map_err(|_| Error::Io)?
-            .expect("completed result")
+        let mut transfer = flight.status.subscribe();
+        loop {
+            let status = *transfer.borrow_and_update();
+            if let Stage::Preallocated(Some(progress)) = stage {
+                progress.send_if_modified(|staged| {
+                    let changed = *staged != status.staged;
+                    *staged = status.staged;
+                    changed
+                });
+            }
+            if let Some(result) = status.result {
+                return result;
+            }
+            transfer.changed().await.map_err(|_| Error::Io)?;
+        }
     }
 
     #[cfg(test)]
@@ -774,7 +794,7 @@ impl Cache {
         };
         self.boundary("fetch-stage");
         let flight = Arc::new(Flight {
-            done: watch::Sender::new(None),
+            status: watch::Sender::new(TransferStatus::default()),
             cancel: Arc::new(Publication::default()),
         });
         for source in cancellations {
@@ -791,7 +811,8 @@ impl Cache {
         let work = flight.clone();
         let cache = self.clone();
         tokio::spawn(async move {
-            let stream = download(file, origin.as_ref(), id, revision);
+            let progress = preallocate.then_some(&work.status);
+            let stream = download(file, origin.as_ref(), id, revision, progress);
             let result = tokio::select! {
                 biased;
                 () = work.cancel.cancelled() => Err(Error::Cancelled),
@@ -803,7 +824,8 @@ impl Cache {
             })
             .await
             .unwrap_or(Err(Error::Io));
-            work.done.send_replace(Some(result));
+            work.status
+                .send_modify(|status| status.result = Some(result));
         });
         Ok(Some(flight))
     }
@@ -1224,6 +1246,7 @@ async fn download<O: Origin>(
     origin: &O,
     id: ImageId,
     revision: Revision,
+    progress: Option<&watch::Sender<TransferStatus>>,
 ) -> Result<File, Error> {
     let mut input = origin.open(id, revision).await?;
     let mut out = tokio::fs::File::from_std(file);
@@ -1248,6 +1271,9 @@ async fn download<O: Origin>(
         } else {
             out.write_all(&buffer[..len]).await?;
         }
+        if let Some(progress) = progress {
+            progress.send_modify(|status| status.staged = revision.size - remaining);
+        }
     }
     if remaining != 0 {
         return Err(Error::Truncated);
@@ -1259,3 +1285,5 @@ async fn download<O: Origin>(
     out.flush().await?;
     Ok(out.into_std().await)
 }
+
+mod install_media;

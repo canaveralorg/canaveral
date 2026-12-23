@@ -1,7 +1,7 @@
 use super::{token, Api, Failure};
 use crate::local;
 use canaveral_sdk::{
-    types::KeyAction, Body, CredentialKind, ListGrantCandidatesOptions, ListOptions,
+    types::KeyAction, Body, CredentialKind, ErrorCode, ListGrantCandidatesOptions, ListOptions,
 };
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{json, Value};
@@ -122,14 +122,22 @@ impl Org {
 
 #[derive(Clone, Copy, ValueEnum)]
 pub(super) enum Role {
+    Admin,
+    #[value(hide = true)]
     Owner,
     Member,
+    #[value(hide = true)]
     Viewer,
 }
 impl Role {
     fn text(self, in_project: bool) -> Result<&'static str, Failure> {
         Ok(match self {
-            Self::Owner => "owner",
+            Self::Admin if !in_project => {
+                return Err(local(
+                    "admin requires --project. Use owner for an organisation",
+                ));
+            }
+            Self::Owner | Self::Admin => "owner",
             Self::Member => "member",
             Self::Viewer if in_project => "viewer",
             Self::Viewer => return Err(local("viewer is a project role")),
@@ -144,7 +152,8 @@ pub(super) enum Member {
         id: Option<Uuid>,
         #[arg(long)]
         organisation_member: Option<Uuid>,
-        #[arg(value_enum)]
+        #[arg(value_enum, hide_possible_values = true)]
+        /// Project role: admin or member. Organisation role: owner or member.
         role: Role,
     },
     List(Page),
@@ -155,7 +164,8 @@ pub(super) enum Member {
         id: Uuid,
         #[arg(long)]
         version: u64,
-        #[arg(value_enum)]
+        #[arg(value_enum, hide_possible_values = true)]
+        /// Project role: admin or member. Organisation role: owner or member.
         role: Role,
     },
     Delete {
@@ -180,6 +190,8 @@ impl Member {
         project: Option<Uuid>,
     ) -> Result<Value, Failure> {
         let client = &api.client;
+        let project_change =
+            project.is_some() && matches!(self, Self::Update { .. } | Self::Delete { .. });
         let call = match (self, project) {
             (
                 Self::Create {
@@ -260,7 +272,14 @@ impl Member {
             }
             (Self::Candidates(_), None) => return Err(local("candidates require --project")),
         };
-        api.send(call).await
+        match api.send(call).await {
+            Err(Failure::Api(refusal))
+                if project_change && refusal.code == ErrorCode::LastOwner =>
+            {
+                Err(Failure::LastProjectAdmin(refusal))
+            }
+            result => result,
+        }
     }
 }
 
@@ -270,8 +289,9 @@ pub(super) enum Project {
         name: String,
         #[arg(long)]
         id: Option<Uuid>,
-        #[arg(long)]
-        first_owner: Option<Uuid>,
+        /// ID for your initial project admin grant. Defaults to a new ID.
+        #[arg(long, alias = "first-owner")]
+        first_admin: Option<Uuid>,
     },
     List(Page),
     Show {
@@ -297,11 +317,11 @@ impl Project {
             Self::Create {
                 name,
                 id,
-                first_owner,
+                first_admin,
             } => {
                 let id = id.unwrap_or_else(Uuid::new_v4);
-                let owner = first_owner.unwrap_or_else(Uuid::new_v4);
-                let body = json!({"name": name, "firstOwnerId": owner});
+                let admin = first_admin.unwrap_or_else(Uuid::new_v4);
+                let body = json!({"name": name, "firstOwnerId": admin});
                 client
                     .create_project(org, id, Body::raw(body))
                     .untyped()
@@ -382,5 +402,68 @@ impl Key {
                 .untyped(),
         };
         api.send(call).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::{Args, Operation};
+    use clap::Parser;
+
+    const ID: &str = "00000000-0000-0000-0000-000000000001";
+
+    #[test]
+    fn project_creation_names_the_first_admin() {
+        let command = ["canaveral", "project", "--organisation", ID, "create"];
+        for flag in ["--first-admin", "--first-owner"] {
+            let args = Args::try_parse_from(command.into_iter().chain(["Example", flag, ID]))
+                .unwrap_or_else(|error| panic!("{error}"));
+            let Operation::Project {
+                command: Project::Create { first_admin, .. },
+                ..
+            } = args.command
+            else {
+                panic!("expected project creation");
+            };
+            assert_eq!(first_admin.unwrap().to_string(), ID);
+        }
+
+        let Err(help) = Args::try_parse_from(command.into_iter().chain(["--help"])) else {
+            panic!("expected help");
+        };
+        let help = help.to_string();
+        assert!(help.contains("--first-admin"));
+        assert!(!help.contains("--first-owner"));
+    }
+
+    #[test]
+    fn member_role_options_keep_scope_and_compatible_spellings() {
+        for (spelling, project, organisation) in [
+            ("admin", "owner", None),
+            ("owner", "owner", Some("owner")),
+            ("member", "member", Some("member")),
+            ("viewer", "viewer", None),
+        ] {
+            let role = Role::from_str(spelling, false).unwrap();
+            assert_eq!(role.text(true).unwrap(), project);
+            assert_eq!(role.text(false).ok(), organisation);
+        }
+
+        for verb in ["create", "update"] {
+            let Err(help) =
+                Args::try_parse_from(["canaveral", "member", "--organisation", ID, verb, "--help"])
+            else {
+                panic!("expected help");
+            };
+            let help = help.to_string();
+            let text = help.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(text.contains("Project role: admin or member."), "{help}");
+            assert!(
+                text.contains("Organisation role: owner or member"),
+                "{help}"
+            );
+            assert!(!text.contains("viewer"), "{help}");
+        }
     }
 }

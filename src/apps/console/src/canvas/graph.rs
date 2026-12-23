@@ -1,6 +1,6 @@
 use std::{
     cell::Cell,
-    collections::{btree_map::Entry, BTreeMap},
+    collections::{btree_map::Entry, BTreeMap, BTreeSet},
     panic::{catch_unwind, AssertUnwindSafe},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -14,6 +14,11 @@ pub enum BlockView {
     Known(BlockVisual),
     Unknown { kind: String },
     Failed { kind: String, refusal: Refusal },
+}
+
+enum BlockDisplay<'a> {
+    Visual(&'a dyn Provider),
+    Placeholder(BlockView),
 }
 
 /// A point in canvas space, independent of the viewport.
@@ -90,8 +95,45 @@ struct ResolvedPort<'a> {
     port: &'a Port,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct GroupId(pub u64);
+
+struct Group {
+    label: String,
+    collapsed: bool,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum DisplayNode<'a> {
+    Block {
+        id: BlockId,
+        group: Option<GroupId>,
+        view: BlockView,
+    },
+    Group {
+        id: GroupId,
+        label: &'a str,
+    },
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum DisplayEndpoint<'a> {
+    Port(&'a Endpoint),
+    Group(GroupId),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct DisplayConnection<'a> {
+    pub id: ConnectionId,
+    pub start: DisplayEndpoint<'a>,
+    pub end: DisplayEndpoint<'a>,
+    pub state: &'a ConnectionState,
+}
+
 /// Local canvas state. Provider callbacks never get a reference to this state.
 pub struct Canvas {
+    groups: BTreeMap<GroupId, Group>,
+    memberships: BTreeMap<BlockId, GroupId>,
     registry: Registry,
     blocks: BTreeMap<BlockId, Block>,
     connections: BTreeMap<ConnectionId, Connection>,
@@ -101,6 +143,8 @@ pub struct Canvas {
 impl Canvas {
     pub fn new(registry: Registry) -> Self {
         Self {
+            groups: BTreeMap::new(),
+            memberships: BTreeMap::new(),
             registry,
             blocks: BTreeMap::new(),
             connections: BTreeMap::new(),
@@ -173,23 +217,33 @@ impl Canvas {
 
     pub fn view(&self, id: BlockId, zoom: Zoom) -> Option<BlockView> {
         let block = self.blocks.get(&id)?;
-        let kind = || block.kind.clone();
-        let Ok(provider) = self.provider(block) else {
-            return Some(BlockView::Unknown { kind: kind() });
-        };
-        if let Err(refusal) = self.action(id, Action::Look) {
-            return block.failed.get().then(|| BlockView::Failed {
-                kind: kind(),
-                refusal,
-            });
-        }
-        Some(match block.call(|| provider.visual(id, zoom)) {
-            Ok(visual) => BlockView::Known(visual),
-            Err(refusal) => BlockView::Failed {
-                kind: kind(),
-                refusal,
+        Some(match self.block_display(id, block)? {
+            BlockDisplay::Placeholder(view) => view,
+            BlockDisplay::Visual(provider) => match block.call(|| provider.visual(id, zoom)) {
+                Ok(visual) => BlockView::Known(visual),
+                Err(refusal) => BlockView::Failed {
+                    kind: block.kind.clone(),
+                    refusal,
+                },
             },
         })
+    }
+
+    fn block_display<'a>(&'a self, id: BlockId, block: &'a Block) -> Option<BlockDisplay<'a>> {
+        let Ok(provider) = self.provider(block) else {
+            return Some(BlockDisplay::Placeholder(BlockView::Unknown {
+                kind: block.kind.clone(),
+            }));
+        };
+        match self.action(id, Action::Look) {
+            Ok(()) => Some(BlockDisplay::Visual(provider)),
+            Err(refusal) => block.failed.get().then(|| {
+                BlockDisplay::Placeholder(BlockView::Failed {
+                    kind: block.kind.clone(),
+                    refusal,
+                })
+            }),
+        }
     }
 
     pub fn ports(&self, id: BlockId) -> Result<&[Port], Refusal> {
@@ -293,6 +347,104 @@ impl Canvas {
                     && self.action(connection.end.block, Action::Look).is_ok()
             })
             .map(|(&id, connection)| (id, connection))
+    }
+
+    pub fn create_group(&mut self, id: GroupId, label: impl Into<String>) -> Result<(), Refusal> {
+        let Entry::Vacant(entry) = self.groups.entry(id) else {
+            return Err(Refusal::new("This group ID already exists."));
+        };
+        entry.insert(Group {
+            label: label.into(),
+            collapsed: false,
+        });
+        Ok(())
+    }
+
+    /// Record layout supplied by the app. Membership never changes the owner
+    /// of a block or which provider decides whether it can be displayed.
+    pub fn set_block_group(
+        &mut self,
+        block: BlockId,
+        group: Option<GroupId>,
+    ) -> Result<(), Refusal> {
+        self.block(block)?;
+        if let Some(group) = group {
+            if !self.groups.contains_key(&group) {
+                return Err(Refusal::new("This group does not exist."));
+            }
+            self.memberships.insert(block, group);
+        } else {
+            self.memberships.remove(&block);
+        }
+        Ok(())
+    }
+
+    pub fn set_group_collapsed(&mut self, id: GroupId, collapsed: bool) -> Result<(), Refusal> {
+        self.groups
+            .get_mut(&id)
+            .ok_or_else(|| Refusal::new("This group does not exist."))?
+            .collapsed = collapsed;
+        Ok(())
+    }
+
+    /// A collapsed group has one display node if any of its members would
+    /// be displayed on their own under the current provider decisions.
+    pub fn display_nodes(&self, zoom: Zoom) -> impl Iterator<Item = DisplayNode<'_>> {
+        let mut shown_groups = BTreeSet::new();
+        self.blocks.iter().filter_map(move |(&id, block)| {
+            if let Some((group_id, group)) = self.collapsed_group(id) {
+                if shown_groups.contains(&group_id) {
+                    return None;
+                }
+                self.block_display(id, block)?;
+                shown_groups.insert(group_id);
+                Some(DisplayNode::Group {
+                    id: group_id,
+                    label: &group.label,
+                })
+            } else {
+                self.view(id, zoom).map(|view| DisplayNode::Block {
+                    id,
+                    group: self.memberships.get(&id).copied(),
+                    view,
+                })
+            }
+        })
+    }
+
+    /// Route visible lines to collapsed groups at display time. An internal
+    /// line is hidden while both endpoints are represented by the same group.
+    pub fn display_connections(&self) -> impl Iterator<Item = DisplayConnection<'_>> {
+        self.visible_connections().filter_map(|(id, connection)| {
+            let start = self.display_endpoint(&connection.start);
+            let end = self.display_endpoint(&connection.end);
+            if matches!((&start, &end), (DisplayEndpoint::Group(a), DisplayEndpoint::Group(b)) if a == b)
+            {
+                return None;
+            }
+            Some(DisplayConnection {
+                id,
+                start,
+                end,
+                state: &connection.state,
+            })
+        })
+    }
+
+    fn collapsed_group(&self, block: BlockId) -> Option<(GroupId, &Group)> {
+        let id = *self.memberships.get(&block)?;
+        let group = self
+            .groups
+            .get(&id)
+            .expect("membership has an existing group");
+        group.collapsed.then_some((id, group))
+    }
+
+    fn display_endpoint<'a>(&self, endpoint: &'a Endpoint) -> DisplayEndpoint<'a> {
+        match self.collapsed_group(endpoint.block) {
+            Some((id, _)) => DisplayEndpoint::Group(id),
+            None => DisplayEndpoint::Port(endpoint),
+        }
     }
 
     fn in_state(&self, id: ConnectionId, state: &ConnectionState) -> Result<&Connection, Refusal> {

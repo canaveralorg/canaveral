@@ -241,6 +241,164 @@ fn dispatch(
 }
 
 #[test]
+fn a_service_waits_for_its_unavailable_volume_host_even_with_an_eligible_peer() {
+    let (mut tx, other_service, owner, mut desired) = fixture_with_hosts(&[HOST, SECOND], 1, None);
+    let project = other_service.collection.project().unwrap();
+    let service = object(project, PermanentKind::Service, 1_402);
+    let volume = volume_object(project, id(1_403));
+    let copy_id = id(1_404);
+    let mut node = fixture_node(&tx, SECOND);
+    node.cluster.roles.host.insert(HostRole::Volume);
+    node.cluster.budgets.volume_bytes = 4096;
+    node.inventory.disk = Some(DiskInventory {
+        total_bytes: 8192,
+        available_bytes: 8192,
+    });
+    put_node(&mut tx, node);
+
+    assert!(matches!(
+        run(
+            &mut tx,
+            command(
+                owner,
+                2,
+                None,
+                Mutation::CreateVolume {
+                    object: volume,
+                    spec: VolumeSpec {
+                        size_bytes: 4096,
+                        placement: VolumePlacement::Local {
+                            node_id: SECOND.node_id
+                        }
+                    },
+                }
+            )
+        ),
+        Applied::Resource(Resource::Volume(_))
+    ));
+    let VolumeAllocation {
+        ledger_revision,
+        volume_version,
+        ..
+    } = match read_as(
+        &tx,
+        Actor::Node(CONTROL),
+        QueryKind::PlanVolume { object: volume },
+    )
+    .unwrap()
+    {
+        View::VolumeAllocation(Some(plan)) => plan,
+        other => panic!("expected volume allocation, got {other:?}"),
+    };
+    assert!(matches!(
+        run(
+            &mut tx,
+            command(
+                Actor::Node(CONTROL),
+                3,
+                Some(volume_version),
+                Mutation::AllocateVolume {
+                    object: volume,
+                    copy_id,
+                    node: SECOND,
+                    expected_ledger: ledger_revision,
+                }
+            )
+        ),
+        Applied::Resource(Resource::Volume(_))
+    ));
+    let Applied::VolumeDispatch(provision) = run(
+        &mut tx,
+        command(
+            Actor::Node(SECOND),
+            4,
+            None,
+            Mutation::BeginVolumeOperation {
+                object: volume,
+                copy_id,
+                generation: 1,
+                epoch: 1,
+                operation: VolumeOperation::Provision,
+            },
+        ),
+    ) else {
+        panic!("expected provision dispatch");
+    };
+    assert!(matches!(
+        run(
+            &mut tx,
+            command(
+                Actor::Node(SECOND),
+                5,
+                None,
+                Mutation::ReportVolume {
+                    object: volume,
+                    report: VolumeReport {
+                        operation_id: provision.operation_id,
+                        copy_id,
+                        generation: provision.generation,
+                        epoch: provision.epoch,
+                        sequence: 1,
+                        consumer: None,
+                        event: VolumeEvent::Provisioned { size_bytes: 4096 },
+                    },
+                }
+            )
+        ),
+        Applied::Resource(Resource::Volume(_))
+    ));
+    let PermanentConfig::Service(spec) = &mut desired.workload else {
+        unreachable!()
+    };
+    spec.containers[0].volumes.push(VolumeRef { id: volume.id });
+    desired.name = "with-volume".into();
+    resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            6,
+            None,
+            create(service, desired, PermanentManager::Direct),
+        ),
+    ));
+
+    attest(&mut tx, HOST);
+    attest(&mut tx, SECOND);
+    let planned = placement(&tx, service, 0);
+    assert!(
+        matches!(
+            planned,
+            View::ServicePlacement {
+                decision: PlacementDecision::Place { node: SECOND, .. },
+                ..
+            }
+        ),
+        "{planned:?}"
+    );
+
+    let mut unavailable = fixture_node(&tx, SECOND);
+    unavailable.cluster.placement.fenced = true;
+    put_node(&mut tx, unavailable);
+    assert!(matches!(
+        placement(&tx, other_service, 0),
+        View::ServicePlacement {
+            decision: PlacementDecision::Place { node: HOST, .. },
+            ..
+        }
+    ));
+    assert!(matches!(
+        placement(&tx, service, 0),
+        View::ServicePlacement {
+            decision: PlacementDecision::Blocked {
+                reason: ErrorCode::VolumeNotReady,
+                ..
+            },
+            ..
+        }
+    ));
+}
+
+#[test]
 fn controller_can_host_only_with_fresh_admission_and_normal_eligibility() {
     let (mut tx, object, _, _) = fixture_with_hosts(&[CONTROL], 1, None);
     resource_reply(remote(

@@ -3,6 +3,72 @@ use super::*;
 const HISTORY_COUNT: usize = 1_024;
 const HISTORY_SECONDS: u64 = 86_400;
 const SWEEP_BATCH: usize = 32;
+// Keep one scheduler step to 16 inspected rows even if neither index is
+// empty. Each index can make progress regardless of the other one's size.
+const EXPIRY_INDEX_BATCH: usize = 8;
+
+pub(in crate::apply) fn scan_expiry(
+    reader: &impl Reader,
+    at: Timestamp,
+    cursor: EphemeralExpiryCursor,
+) -> Decision<EphemeralExpiryPage> {
+    let waiting = reader.objects(
+        Collection::EphemeralWaiting,
+        cursor.waiting,
+        EXPIRY_INDEX_BATCH,
+    )?;
+    let assigned = reader.ephemeral_assignment_ids(cursor.assigned, EXPIRY_INDEX_BATCH)?;
+    let mut due = Vec::new();
+    for (_, row) in &waiting {
+        let value = waiting_request(reader, row)?;
+        if at >= value.spec.queue_deadline {
+            due.push(expiry_target(&value));
+        }
+    }
+    for &id in &assigned {
+        let value = lifecycle::assigned(reader, id)?.ok_or(StoreError::Corrupt)?;
+        if value.state.running() && lifecycle::lease_lapsed(&value, at)? {
+            due.push(expiry_target(&value));
+        }
+    }
+    // Continue by the last inspected key, even when none was due. A short
+    // page wraps so renewals and assignments behind the cursor are revisited.
+    let next = EphemeralExpiryCursor {
+        waiting: (waiting.len() == EXPIRY_INDEX_BATCH)
+            .then(|| waiting[EXPIRY_INDEX_BATCH - 1].0.id),
+        assigned: (assigned.len() == EXPIRY_INDEX_BATCH).then(|| assigned[EXPIRY_INDEX_BATCH - 1]),
+    };
+    Ok(EphemeralExpiryPage {
+        examined: waiting.len() + assigned.len(),
+        due,
+        next,
+    })
+}
+
+fn expiry_target(value: &EphemeralRequest) -> EphemeralExpiryTarget {
+    EphemeralExpiryTarget {
+        project: value.project,
+        request_id: value.id,
+        generation: value.generation,
+    }
+}
+
+fn waiting_request(reader: &impl Reader, row: &Record) -> StorageResult<Box<EphemeralRequest>> {
+    let Record::Resource(Resource::Ephemeral(row)) = row else {
+        return Err(StoreError::Corrupt);
+    };
+    // Act only on the current request while it still matches this index row.
+    match object_resource(reader, request_object(row.project, row.id))? {
+        Some(Resource::Ephemeral(value))
+            if value.generation == row.generation
+                && value.sequence == row.sequence
+                && value.state == EphemeralState::Waiting =>
+        {
+            Ok(value)
+        }
+        _ => Err(StoreError::Corrupt),
+    }
+}
 
 pub(super) fn history(tx: &impl Reader, project: ProjectScope) -> StorageResult<records::History> {
     Ok(records::get(tx, &HistoryKey::new(project))?.unwrap_or_default())
@@ -142,21 +208,7 @@ fn sweep(
     let mut after = None;
     for (object, row) in batch {
         after = Some(object.id);
-        let Record::Resource(Resource::Ephemeral(row)) = row else {
-            return Err(StoreError::Corrupt);
-        };
-        // The sweep acts on the stored request, and only while it is the
-        // waiting generation this row was written for.
-        let mut value = match object_resource(tx, request_object(row.project, row.id))? {
-            Some(Resource::Ephemeral(value))
-                if value.generation == row.generation
-                    && value.sequence == row.sequence
-                    && value.state == EphemeralState::Waiting =>
-            {
-                value
-            }
-            _ => return Err(StoreError::Corrupt),
-        };
+        let mut value = waiting_request(tx, &row)?;
         let declined = if at >= value.spec.queue_deadline {
             Some((EphemeralState::DeadlinePassed, None))
         } else {
