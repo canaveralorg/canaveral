@@ -371,3 +371,125 @@ fn engine_sources_do_not_name_application_features() {
         }
     }
 }
+
+#[test]
+fn collapsing_groups_projects_lines_and_preserves_original_endpoints() {
+    let (mut canvas, counter, _) = fixture();
+    let left = GroupId(1);
+    let right = GroupId(2);
+    let local_readout = BlockId(4);
+    canvas.observe_block(local_readout, readout::KIND).unwrap();
+    canvas.create_group(left, "Source").unwrap();
+    canvas.create_group(right, "Destination").unwrap();
+    canvas.set_block_group(COUNTER, Some(left)).unwrap();
+    canvas.set_block_group(local_readout, Some(left)).unwrap();
+    canvas.set_block_group(READOUT, Some(right)).unwrap();
+    assert!(canvas.display_nodes(Zoom::Normal).any(|node| matches!(
+        node,
+        DisplayNode::Block { id: COUNTER, group: Some(id), .. } if id == left
+    )));
+
+    let (start, end) = points();
+    let local_end = endpoint(local_readout, readout::INPUT);
+    let internal = canvas
+        .draft_connection(start.clone(), local_end.clone())
+        .unwrap();
+    let crossing = canvas.draft_connection(start.clone(), end.clone()).unwrap();
+    canvas.submit_connection(crossing).unwrap();
+    canvas.set_group_collapsed(left, true).unwrap();
+    assert_eq!(
+        canvas.display_connections().collect::<Vec<_>>(),
+        [DisplayConnection {
+            id: crossing,
+            start: DisplayEndpoint::Group(left),
+            end: DisplayEndpoint::Port(&end),
+            state: &ConnectionState::Busy,
+        }]
+    );
+    canvas.set_group_collapsed(right, true).unwrap();
+    let nodes: Vec<_> = canvas.display_nodes(Zoom::Normal).collect();
+    assert_eq!(nodes.len(), 3);
+    assert!(nodes.contains(&DisplayNode::Group {
+        id: left,
+        label: "Source"
+    }));
+    assert!(nodes.contains(&DisplayNode::Group {
+        id: right,
+        label: "Destination"
+    }));
+    assert_eq!(
+        canvas.display_connections().collect::<Vec<_>>(),
+        [DisplayConnection {
+            id: crossing,
+            start: DisplayEndpoint::Group(left),
+            end: DisplayEndpoint::Group(right),
+            state: &ConnectionState::Busy,
+        }]
+    );
+    let submission = counter.submissions.borrow()[0].0;
+    canvas.finish_connection(submission, Ok(())).unwrap();
+    canvas.set_group_collapsed(left, false).unwrap();
+    canvas.set_group_collapsed(right, false).unwrap();
+    assert_eq!(
+        canvas.display_connections().collect::<Vec<_>>(),
+        [
+            DisplayConnection {
+                id: internal,
+                start: DisplayEndpoint::Port(&start),
+                end: DisplayEndpoint::Port(&local_end),
+                state: &ConnectionState::Draft,
+            },
+            DisplayConnection {
+                id: crossing,
+                start: DisplayEndpoint::Port(&start),
+                end: DisplayEndpoint::Port(&end),
+                state: &ConnectionState::Real,
+            },
+        ]
+    );
+}
+
+#[test]
+fn group_projection_respects_live_member_visibility() {
+    let (mut canvas, _, readout) = fixture();
+    let group = GroupId(1);
+    let missing = GroupId(2);
+    canvas.create_group(group, "Targets").unwrap();
+    assert!(canvas.create_group(group, "Duplicate").is_err());
+    assert!(canvas.set_group_collapsed(missing, true).is_err());
+    assert!(canvas.set_block_group(BlockId(99), Some(group)).is_err());
+    canvas.set_block_group(READOUT, Some(group)).unwrap();
+    assert!(canvas.set_block_group(READOUT, Some(missing)).is_err());
+    let (start, end) = points();
+    let line = canvas.draft_connection(start, end).unwrap();
+    canvas.set_group_collapsed(group, true).unwrap();
+    assert!(canvas.display_nodes(Zoom::Normal).any(|node| node
+        == DisplayNode::Group {
+            id: group,
+            label: "Targets"
+        }));
+
+    readout.action_override.replace(Some((Action::Look, None)));
+    assert!(!canvas
+        .display_nodes(Zoom::Normal)
+        .any(|node| matches!(node, DisplayNode::Group { .. })));
+    assert_eq!(canvas.display_connections().count(), 0);
+
+    // Another visible member can represent the group, but the hidden
+    // endpoint must still suppress its line.
+    canvas.set_block_group(OTHER_COUNTER, Some(group)).unwrap();
+    assert!(canvas
+        .display_nodes(Zoom::Normal)
+        .any(|node| matches!(node, DisplayNode::Group { .. })));
+    assert_eq!(canvas.display_connections().count(), 0);
+    readout.action_override.replace(None);
+    assert_eq!(
+        canvas.display_connections().next().unwrap().end,
+        DisplayEndpoint::Group(group)
+    );
+    assert_eq!(canvas.connection_state(line), Some(&ConnectionState::Draft));
+    canvas.set_block_group(READOUT, None).unwrap();
+    assert!(
+        matches!(canvas.display_connections().next().unwrap().end, DisplayEndpoint::Port(end) if end.block == READOUT)
+    );
+}

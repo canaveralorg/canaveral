@@ -13,5 +13,7 @@ pub use provider::{
     Provider, Refusal, RegistrationError, Registry, Zoom,
 };
 
+pub use graph::{DisplayConnection, DisplayEndpoint, DisplayNode, GroupId};
+
 #[cfg(test)]
 mod tests;
