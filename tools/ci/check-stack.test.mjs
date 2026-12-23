@@ -112,6 +112,37 @@ test('reports command failure and refuses stale validation when HEAD changes', t
   assert.match(passed.output, /Result: all 2 local checks passed/);
 });
 
+test('checks crate features, source coverage, dependency graphs and policies', t => {
+  const image = 'src/core/compute/images';
+  const install = 'src/apps/daemon/install';
+  const { cwd, base, commit, git } = repository(t, {
+    [image + '/Cargo.toml']: '[package]\nname = "canaveral-image-cache"\n',
+    [install + '/Cargo.toml']: '[package]\nname = "canaveral-install"\n',
+    'src/apps/console/Cargo.toml': '[package]\nname = "canaveral-console"\n',
+  });
+  const { checks } = planChecks(cwd, base, commit({
+    [image + '/src/lib.rs']: '// image', [install + '/src/lib.rs']: '// installer',
+  }));
+  for (const name of ['canaveral-image-cache', 'canaveral-install']) {
+    for (const cmd of ['clippy', 'test']) {
+      assert.ok(checks.some(({ args }) => args[0] === cmd && args.includes(name) && args.includes('--all-features')));
+    }
+  }
+  const covers = (list, tool) => list.filter(check => check.args[0] === 'tools/ci/' + tool + '.mjs').length;
+  assert.equal(covers(checks, 'check-coverage'), 1);
+  assert.equal(covers(checks, 'dependency-graph'), 1);
+  const policyRuns = list => list.filter(check => check.args[0] === 'deny').map(check => check.directory);
+  assert.deepEqual(policyRuns(checks), []);
+  for (const path of ['deny.toml', 'Cargo.toml', 'Cargo.lock', 'src/apps/console/Cargo.toml', 'src/core/api/openapi.yaml']) {
+    const previous = git('rev-parse', 'HEAD');
+    const plan = planChecks(cwd, previous, commit({ [path]: '# changed' }));
+    const api = path.endsWith('.yaml');
+    if (path !== 'deny.toml') assert.equal(covers(plan.checks, 'dependency-graph'), 1, path);
+    if (api) assert.equal(covers(plan.checks, 'check-coverage'), 1, path);
+    assert.deepEqual(policyRuns(plan.checks), api || path.includes('console') ? ['src/apps/console'] : ['.'], path);
+  }
+});
+
 test('selects portable crate, CLI, Node, generated and Console checks', t => {
   const vm = 'src/core/compute/backends/vm';
   const console = 'src/apps/console';

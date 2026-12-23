@@ -51,6 +51,8 @@ const portableTests = new Map([
 ]);
 const featureFlags = new Map([
   ['canaveral-api', ['--features', 'server']],
+  ['canaveral-image-cache', ['--all-features']],
+  ['canaveral-install', ['--all-features']],
   ['canaveral-vm', ['--features', 'testing']],
 ]);
 
@@ -75,6 +77,10 @@ export function planChecks(cwd, start, head) {
   const guestBuilder = under('tools/build/linux-guest-builder/');
   const apiFragment = has(path => /^src\/core\/.+\/api\/[^/]+\.yaml$/.test(path));
   const generated = area('generated') || apiFragment;
+  const rust = changedWorkspace || crates.length > 0;
+  const manifest = has(path => /(^|\/)Cargo\.(toml|lock)$/.test(path));
+  const rootPolicy = paths.includes('deny.toml') ||
+    has(path => !path.startsWith(consoleDir + '/') && /(^|\/)Cargo\.(toml|lock)$/.test(path));
   const checks = [];
   const add = (command, args, directory = '.') => checks.push({ command, args, directory });
   const node = (...args) => add(process.execPath, args);
@@ -97,11 +103,13 @@ export function planChecks(cwd, start, head) {
   }
   if (ci || has(path => /\.md$/i.test(path))) node('tools/ci/check-links.mjs');
   if (testFiles.size) node('--test', '--test-concurrency=4', ...[...testFiles].sort());
-  if (ci) {
-    node('tools/ci/check-evidence.mjs');
+  if (ci) node('tools/ci/check-evidence.mjs');
+  if (ci || rust || generated || manifest) {
     node('tools/ci/check-coverage.mjs', '--sources');
+    node('tools/ci/dependency-graph.mjs', '--check');
   }
-  if (ci || changedWorkspace || crates.length) node('tools/ci/check-boundaries.mjs');
+  if (ci || rust) node('tools/ci/check-boundaries.mjs');
+  if (rootPolicy) cargo('deny', '--locked', 'check', '--disable-fetch', 'advisories', 'licenses', 'sources', 'bans');
   if (generated) node('tools/build/generate.mjs', '--check');
   if (changedWorkspace) cargo('fmt', '--all', '--check');
   else if (crates.length) cargo('fmt', ...crates.flatMap(name => ['-p', name]), '--check');
@@ -116,7 +124,7 @@ export function planChecks(cwd, start, head) {
     cargo('clippy', '-p', name, ...features, '--all-targets', '--locked', '--', '-D', 'warnings');
     cargo('test', '-p', name, '--locked', ...(portableTests.get(name) ?? features));
   }
-  if ((changedWorkspace || crates.length) && !crates.includes('canaveral-cli')) {
+  if (rust && !crates.includes('canaveral-cli')) {
     cargo('test', '--locked', '-p', 'canaveral-cli', '--test', 'client_binary');
   }
   if (area('console') || area('sdk') || apiFragment || crates.includes('canaveral-sdk')) {
@@ -126,7 +134,7 @@ export function planChecks(cwd, start, head) {
     consoleCargo('fmt', '--check');
     consoleCargo('clippy', '--all-targets', '--locked', '--', '-D', 'warnings');
     consoleCargo('test', '--locked', '--lib', '--bins', ...tests.map(name => '--test=' + name));
-    consoleCargo('deny', 'check', '--disable-fetch');
+    consoleCargo('deny', '--locked', 'check', '--disable-fetch');
   }
   return { paths, checks };
 }

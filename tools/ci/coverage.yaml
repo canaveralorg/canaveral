@@ -7077,6 +7077,7 @@ coverage:
         tests:
           - ci-scoping::Cargo selection follows transitive, target-specific and development dependencies
           - ci-scoping::plans checks once for the full multi-commit stack
+          - ci-scoping::checks crate features, source coverage, dependency graphs and policies
           - ci-scoping::rejects dirty and empty stacks and requires an integrated base for verification
           - ci-scoping::reports command failure and refuses stale validation when HEAD changes
           - ci-scoping::selects portable crate, CLI, Node, generated and Console checks
