@@ -11820,6 +11820,7 @@ coverage:
       - job: core/foundation
         tests:
           - http::volume_cli_uses_project_versions_and_watch
+          - http::service_cli_keeps_the_local_volume_reference_across_edits
   - capabilities:
       - command:CreateVolume
       - command:GrowVolume
