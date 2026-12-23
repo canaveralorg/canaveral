@@ -272,9 +272,17 @@ fn validates_project_image_resources_and_kvm_before_provisioning() {
         apply(&runtime, &request, 10),
         Err(LeaseError::WrongAssignment)
     ));
+    let unavailable = DriverError::Failed(ErrorCode::ScriptedFailure);
+    fx.provider
+        .engine
+        .inject(Operation::Prepare, Injection::Before, unavailable);
+    assert!(
+        matches!(apply(&runtime, &fx.request, 10), Err(LeaseError::Driver(error)) if error == unavailable)
+    );
     assert!(fx.provider.preparation.lock().unwrap().is_none());
+    drop(runtime);
     assert!(matches!(
-        apply(&runtime, &fx.request, 10),
+        apply(&fx.runtime(), &fx.request, 10),
         Ok(LeaseProgress::Ready { .. })
     ));
     let preparation = fx.provider.preparation.lock().unwrap();
@@ -282,6 +290,50 @@ fn validates_project_image_resources_and_kvm_before_provisioning() {
     assert_eq!((spec.vcpus, spec.memory_mib, *bytes), (2, 256, 64 * MIB));
     assert_eq!(spec.network, Network::None);
     assert!(!spec.agent_channel);
+}
+
+#[test]
+fn retry_refuses_saved_network_attachments_and_allows_cleanup() {
+    for network in [
+        Network::Isolated,
+        Network::NamedAttachment("fixture".into()),
+    ] {
+        let mut fx = Fixture::new();
+        let unavailable = DriverError::Failed(ErrorCode::ScriptedFailure);
+        fx.provider
+            .engine
+            .inject(Operation::Prepare, Injection::Before, unavailable);
+        let runtime = fx.runtime();
+        assert!(
+            matches!(apply(&runtime, &fx.request, 10), Err(LeaseError::Driver(error)) if error == unavailable)
+        );
+        let path = runtime
+            .root
+            .join(format!("{}.json", fx.request.lease.unwrap().id));
+        let mut record = journal::read::<Record>(&path).unwrap().unwrap();
+        assert!(matches!(record.phase, Phase::Preparing));
+        let spec = record.host_spec.as_mut().unwrap();
+        assert_eq!(spec.network, Network::None);
+        spec.network = network;
+        journal::save(&path, &record).unwrap();
+        drop(runtime);
+
+        let runtime = fx.runtime();
+        assert!(matches!(
+            apply(&runtime, &fx.request, 10),
+            Err(LeaseError::State(error)) if error.kind() == io::ErrorKind::InvalidData
+        ));
+        assert!(fx.provider.preparation.lock().unwrap().is_none());
+        assert!(fx.provider.engine.list().unwrap().is_empty());
+
+        fx.expire();
+        assert_eq!(
+            apply(&runtime, &fx.request, 20).unwrap(),
+            LeaseProgress::Removed
+        );
+        let record = journal::read::<Record>(&path).unwrap().unwrap();
+        assert!(matches!(record.phase, Phase::Removed));
+    }
 }
 
 #[test]
