@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { anchors } from './check-links.mjs';
+import { anchors, links as markdownLinks } from './check-links.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 export const evidencePath = 'docs/evidence.md';
@@ -26,7 +26,7 @@ const pinnedUrl = /^https:\/\/github\.com\/seventwo-studio\/canaveral\/blob\/([\
 const linearUrl = /^https:\/\/linear\.app\/seventwo\/document\/[\w-]+$/;
 
 // The link destinations of a text, each matched whole.
-const destinations = text => [...text.matchAll(/\]\(([^)\s]+)\)/g)].map(match => match[1]);
+const destinations = text => markdownLinks(text).map(link => link.target);
 
 // The records a trial record's detail links: `files` are tracked or pinned and
 // this check can find them, `linear` are documents it cannot read.

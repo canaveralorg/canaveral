@@ -131,9 +131,11 @@ test('(c) a pinned file must exist, with its heading, in the history of the chec
   assert.equal(pinnedProblem({ commit: 'a'.repeat(40), path: 'README.md' }), 'is pinned at a commit that is not in the history of this checkout');
   // Every pinned link of the page is checked, whatever its term.
   const url = `https://github.com/seventwo-studio/canaveral/blob/${'a'.repeat(40)}/docs/run.md`;
-  assert.deepEqual(checkEvidence(page({ daemon: `\`fixture only\` ([run](${url}))` }), map, { exists, pinned: pinnedProblem }), [
-    `${url} is pinned at a commit that is not in the history of this checkout`,
-  ]);
+  for (const link of [`[run](${url})`, `[run](${url} "A titled run")`, `[run](<${url}>)`]) {
+    assert.deepEqual(checkEvidence(page({ daemon: `\`fixture only\` (${link})` }), map, { exists, pinned: pinnedProblem }), [
+      `${url} is pinned at a commit that is not in the history of this checkout`,
+    ], link);
+  }
 });
 
 test('(e) a Linear record alone never meets a mandatory proof', () => {
