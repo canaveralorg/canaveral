@@ -53,21 +53,29 @@ run it again.
 ## First setup
 
 The CLI requires the caller to own the credential file, even under `sudo`, so
-run setup as the service account. It also writes the installation recovery
-key, so give it a directory it can write. On Linux:
+run setup as the service account. That account cannot reach your private
+directories, so give it a copy of the verified CLI and a directory of its own
+for the installation recovery key. Run this next to the extracted `canaveral`,
+on Linux:
 
 ```sh
-keys=$(mktemp -d)
-sudo chown canaveral-core "$keys"
-sudo -u canaveral-core -- canaveral --session-file "$keys/unused" setup \
-  --credential-file /var/lib/canaveral-core/operator-setup.token \
-  --display-name "Operator" --recovery-key-file "$keys/recovery-key.txt"
+account=canaveral-core
+state=/var/lib/canaveral-core
+scratch=$(mktemp -d /tmp/canaveral-setup.XXXXXXXX)
+install -m 755 ./canaveral "$scratch/canaveral"
+chmod 711 "$scratch"
+sudo install -d -m 700 -o "$account" "$scratch/keys"
+sudo -u "$account" -- "$scratch/canaveral" --session-file "$scratch/unused" \
+  setup --credential-file "$state/operator-setup.token" \
+  --display-name "Operator" --recovery-key-file "$scratch/keys/recovery-key.txt"
 ```
 
-With the 0.10.0-rc.1 CLI, run `canaveral` from the extracted archive and leave
-out `--recovery-key-file`, which it does not have. On macOS use the account
-and state path from the table. Move the recovery key
-file offline, keep it secret and remove the directory. Then sign in with
+On macOS use `account=_canaveral_core` and
+`state="/Library/Application Support/Canaveral Core/state"`. The 0.10.0-rc.1
+CLI has no `--recovery-key-file`: leave it out.
+
+**Move `recovery-key.txt` offline, keep it secret and check the copy**, then
+remove the scratch directory with `sudo rm -r`. Sign in with
 `canaveral login <account-id>`.
 
 ## Upgrade
@@ -87,10 +95,15 @@ first, which needs free space equal to the state's size.
 
 ## Roll back
 
-A failed upgrade rolls back by itself. With a format change it also restores
-the state copy. **Writes the new release accepted after the copy are lost.** A
-successful upgrade deletes the copy, and the installer refuses a downgrade.
-Back up the state before an upgrade if you may need to go back.
+If an upgrade of a **running service** fails, it rolls back by itself. With a
+format change it also restores the state copy. **Writes the new release
+accepted after the copy are lost.** A successful upgrade deletes the copy, and
+the installer refuses a downgrade. Back up the state before an upgrade if you
+may need to go back.
+
+**There is no automatic copy or rollback when you install over state that an
+uninstall kept.** A newer release can then change that state for good. Make
+your own backup of the state directory first.
 
 Replicated clusters: `--allow-state-format-change` permits a local change
 only. It cannot keep a mixed group available or coordinate rollback across
@@ -99,15 +112,21 @@ database schema 56 to 57, is unsupported. Plan for loss of quorum.
 
 ## Uninstall
 
+To remove the service and keep its state and account:
+
 ```sh
 sudo ./canaverald uninstall
-sudo ./canaverald uninstall --purge
-sudo ./canaverald uninstall --purge-all-state-without-confirmation
 ```
 
-The first keeps state and the service account. **Both purge forms permanently
-delete the database and configuration.** `--purge` asks you to type the
-installation name, which needs a healthy daemon. The last form does not ask.
+**A purge permanently deletes the database and the configuration.** It asks you
+to type the installation name, which needs a healthy daemon:
+
+```sh
+sudo ./canaverald uninstall --purge
+```
+
+If the daemon no longer runs, `--purge-all-state-without-confirmation` in
+place of `--purge` deletes everything **without asking**.
 
 While an unfinished format upgrade still needs its state copy, plain
 `uninstall` refuses. Fix the reported error and run `install` again. If that
@@ -116,11 +135,30 @@ the copy.
 
 ## Joining an existing cluster (preview)
 
-Use `install --mode host-join --stage`, or
-`--mode control-join --stage --network-config JSON`. Then run `join --system`
-with the staged executable as the service account, and run `install` again.
-The mode and network settings are fixed for that state directory. Remove a
-member through the cluster before you delete its state.
+The mode and network settings are fixed for a state directory. Remove a member
+through the cluster before you delete its state. To add a host, on Linux:
+
+```sh
+sudo ./canaverald install --mode host-join --stage
+sudo -u canaveral-core /usr/lib/canaveral-core/canaverald join --system < private-offer
+sudo ./canaverald install
+```
+
+A control node needs more steps, because the cluster must admit it first:
+
+1. Run `install --mode control-join --stage --network-config JSON`. The JSON
+   sets `replication_bind`.
+2. Enrol it with `join --system` as above, using an offer with control
+   disabled, then grant it the control role through the existing cluster.
+3. As the service account, run the staged executable with
+   `control-request --system --replication-address ADDRESS:PORT`, the same
+   address as `replication_bind`. It prints an `AddLearner` change.
+4. On the existing cluster, commit that change: `canaveral --operation-id ID
+   node membership REQUEST.json`, first with
+   `{"action":"prepare","expectedRevision":REVISION,"change":CHANGE}`, then
+   with `{"action":"apply","expectedRevision":REVISION}`.
+5. Run `sudo ./canaverald install` again. It checks the admission before it
+   starts the service. Wait until the node has caught up before you promote it.
 
 ## Verify a download
 
@@ -138,11 +176,13 @@ follow these steps in the directory containing the files.
      SHA256SUMS
    ```
 
-2. Check the downloaded files against the signed checksums.
+2. Check the archive against the signed checksums. Set `archive` to the exact
+   name of the file you downloaded. It must print that name and `OK`.
 
    ```sh
-   sha256sum --check --ignore-missing SHA256SUMS        # Linux
-   shasum -a 256 --check --ignore-missing SHA256SUMS    # macOS
+   archive=canaveral-0.10.0-rc.1-linux-x86_64.tar.gz
+   grep "  $archive\$" SHA256SUMS | sha256sum --check        # Linux
+   grep "  $archive\$" SHA256SUMS | shasum -a 256 --check    # macOS
    ```
 
 The checksums alone detect a damaged download. They do not show who made the

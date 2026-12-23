@@ -12,15 +12,37 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { anchors } from './check-links.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 export const evidencePath = 'docs/evidence.md';
 export const coveragePath = 'tools/ci/coverage.yaml';
 export const platforms = ['linux-x86_64', 'linux-arm64', 'macos-arm64'];
 export const trialTerm = 'trial record';
-// A record outside the tree: a file in this repository's history, pinned to a
-// full commit, or a Linear document.
-const recordUrl = /^https:\/\/(?:github\.com\/seventwo-studio\/canaveral\/blob\/[\da-f]{40}\/\S+|linear\.app\/seventwo\/document\/[\w-]+)$/;
+// A record outside the tree is a file in this repository's history, pinned to a
+// full commit, or a Linear document. No check here can read Linear, so a Linear
+// document alone never meets a mandatory proof.
+const pinnedUrl = /https:\/\/github\.com\/seventwo-studio\/canaveral\/blob\/([\da-f]{40})\/([^)\s#]+)(?:#([^)\s]*))?/;
+const linearUrl = /^https:\/\/linear\.app\/seventwo\/document\/[\w-]+$/;
+
+// What is wrong with a file pinned at `commit`, or null: the commit must be in
+// the history of HEAD, hold the file and, with an anchor, that heading.
+export function pinnedProblem({ commit, path, anchor }, cwd = root) {
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    git('merge-base', '--is-ancestor', commit, 'HEAD');
+  } catch {
+    return 'is pinned at a commit that is not in the history of this checkout';
+  }
+  let text;
+  try {
+    if (git('cat-file', '-t', `${commit}:${path}`).trim() !== 'blob') return 'is not a file at that commit';
+    text = git('cat-file', 'blob', `${commit}:${path}`);
+  } catch {
+    return 'does not exist at that commit';
+  }
+  return anchor && !anchors(text).has(anchor) ? 'has no such heading at that commit' : null;
+}
 
 // The rows of the first table under a `## heading`, as arrays of trimmed cells.
 export function sectionTable(markdown, heading) {
@@ -139,7 +161,7 @@ export function coverageCapabilities(map) {
 
 // `jobs`, when given, lists the hosted jobs: each must have one owning family.
 // Unmet mandatory proofs go to `blockers` when it is given, else to the issues.
-export function checkEvidence(markdown, map, { exists = () => true, jobs, blockers } = {}) {
+export function checkEvidence(markdown, map, { exists = () => true, pinned = () => null, jobs, blockers } = {}) {
   const issues = [];
   const vocabulary = sectionTable(markdown, 'Vocabulary');
   const families = sectionTable(markdown, 'Families');
@@ -150,6 +172,10 @@ export function checkEvidence(markdown, map, { exists = () => true, jobs, blocke
     if (!table) issues.push(`${evidencePath} has no ${name} table`);
   }
   if (issues.length) return issues;
+  for (const [url, commit, path, anchor] of markdown.matchAll(new RegExp(pinnedUrl, 'g'))) {
+    const problem = pinned({ commit, path, anchor });
+    if (problem) issues.push(`${url} ${problem}`);
+  }
 
   const terms = new Set(vocabulary.rows.map(([term]) => codes(term)[0]).filter(Boolean));
   if (!terms.has(trialTerm)) issues.push(`The vocabulary has no \`${trialTerm}\` term`);
@@ -199,6 +225,8 @@ export function checkEvidence(markdown, map, { exists = () => true, jobs, blocke
     issues.push(`The matrix columns must be ${platforms.join(', ')}`);
   }
   const cells = new Map();
+  // Cells whose trial record is a file this check can find.
+  const recorded = new Set();
   for (const [id, ...row] of matrix.rows) {
     const name = codes(id)[0];
     if (!family.has(name)) issues.push(`Matrix row ${id} names no family`);
@@ -215,10 +243,12 @@ export function checkEvidence(markdown, map, { exists = () => true, jobs, blocke
         if (term !== trialTerm) continue;
         // (c) a trial record links its record and gives its revision.
         const links = [...detail.matchAll(/\]\(([^)\s#]+)(?:#[^)\s]*)?\)/g)].map(match => match[1])
-          .filter(link => recordUrl.test(link) || !/^[a-z]+:/i.test(link));
+          .filter(link => pinnedUrl.test(link) || linearUrl.test(link) || !/^[a-z]+:/i.test(link));
         if (!links.length) issues.push(`Trial record ${where} links no record file`);
         for (const link of links) {
-          if (recordUrl.test(link)) continue;
+          if (linearUrl.test(link)) continue;
+          recorded.add(where);
+          if (pinnedUrl.test(link)) continue;
           const path = posix.normalize(posix.join(posix.dirname(evidencePath), link));
           if (!exists(path)) issues.push(`Trial record ${where} links ${link}, which is not a tracked file`);
         }
@@ -258,7 +288,10 @@ export function checkEvidence(markdown, map, { exists = () => true, jobs, blocke
       else accepted.push(term);
     }
     const cell = cells.get(name)?.[index] ?? '';
-    if (!cellTerms(cell).terms.some(({ term }) => accepted.includes(term))) {
+    const met = cellTerms(cell).terms.map(({ term }) => term).filter(term => accepted.includes(term));
+    if (met.length && met.every(term => term === trialTerm) && !recorded.has(`${name} on ${column}`)) {
+      unmet.push(`Mandatory proof for ${name} on ${column} has only a Linear record, which no check can read: also link the trial's result file`);
+    } else if (!met.length) {
       unmet.push(`Mandatory proof for ${name} on ${column} has no ${accepted.map(term => `\`${term}\``).join(' or ')}`);
     }
   }
@@ -306,7 +339,7 @@ function main(parse) {
   const read = path => readFileSync(root + path, 'utf8');
   const core = parse(read('.github/workflows/core.yaml'));
   const jobs = ['validate', ...Object.keys(core.jobs).map(id => 'core/' + id)];
-  const { issues, blockers } = evaluate(read(evidencePath), parse(read(coveragePath)), { exists: path => tracked.has(path), jobs }, release);
+  const { issues, blockers } = evaluate(read(evidencePath), parse(read(coveragePath)), { exists: path => tracked.has(path), pinned: pinnedProblem, jobs }, release);
   for (const issue of issues) console.error(issue);
   const report = blockerReport(blockers, release);
   process.stdout.write(report);

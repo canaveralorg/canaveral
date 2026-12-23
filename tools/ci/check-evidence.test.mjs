@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { blockerReport, blockersFail, cellTerms, checkEvidence, coverageCapabilities, evaluate } from './check-evidence.mjs';
+import { blockerReport, blockersFail, cellTerms, checkEvidence, coverageCapabilities, evaluate, pinnedProblem } from './check-evidence.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -119,6 +119,32 @@ test('(c) a record outside the tree is a pinned file of this repository or a Lin
   }
 });
 
+test('(c) a pinned file must exist, with its heading, in the history of the checkout', () => {
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  const commit = git('rev-parse', 'HEAD');
+  assert.equal(pinnedProblem({ commit, path: 'README.md', anchor: 'install' }), null);
+  assert.equal(pinnedProblem({ commit, path: 'README.md' }), null);
+  assert.equal(pinnedProblem({ commit, path: 'README.md', anchor: 'no-such-heading' }), 'has no such heading at that commit');
+  assert.equal(pinnedProblem({ commit, path: 'docs/no-such-file.md' }), 'does not exist at that commit');
+  assert.equal(pinnedProblem({ commit, path: 'docs' }), 'is not a file at that commit');
+  assert.equal(pinnedProblem({ commit: 'a'.repeat(40), path: 'README.md' }), 'is pinned at a commit that is not in the history of this checkout');
+  // Every pinned link of the page is checked, whatever its term.
+  const url = `https://github.com/seventwo-studio/canaveral/blob/${'a'.repeat(40)}/docs/run.md`;
+  assert.deepEqual(checkEvidence(page({ daemon: `\`fixture only\` ([run](${url}))` }), map, { exists, pinned: pinnedProblem }), [
+    `${url} is pinned at a commit that is not in the history of this checkout`,
+  ]);
+});
+
+test('(e) a Linear record alone never meets a mandatory proof', () => {
+  const mandatory = '| `daemon` | `linux-arm64` | The same |\n';
+  const linear = '[record](https://linear.app/seventwo/document/run-0123456789ab)';
+  const blockers = daemon => evaluate(page({ daemon, mandatory }), map, { exists }, '0.10.0').blockers;
+  assert.deepEqual(blockers(`\`trial record\` (${linear}, \`0123abcd\`)`), [
+    "Mandatory proof for daemon on linux-arm64 has only a Linear record, which no check can read: also link the trial's result file",
+  ]);
+  assert.deepEqual(blockers(`\`trial record\` (${linear}, [result](../records/run.md), \`0123abcd\`)`), []);
+});
+
 test('(d) a cell uses only vocabulary terms', () => {
   assert.deepEqual(checkEvidence(page({ daemon: '`supported` (on real hardware)' }), map, { exists }), [
     'Matrix cell daemon on linux-arm64 uses `supported`, which is not in the vocabulary',
@@ -176,7 +202,7 @@ test('the checked-in evidence matrix matches the coverage map', () => {
   assert.ok(coverageCapabilities(coverage).length > 100);
   const jobs = ['validate', ...Object.keys(parse(read('.github/workflows/core.yaml')).jobs).map(id => 'core/' + id)];
   const blockers = [];
-  assert.deepEqual(checkEvidence(read('docs/evidence.md'), coverage, { exists: path => tracked.has(path), jobs, blockers }), []);
+  assert.deepEqual(checkEvidence(read('docs/evidence.md'), coverage, { exists: path => tracked.has(path), pinned: pinnedProblem, jobs, blockers }), []);
   // Unmet mandatory proofs are release blockers, never pull request failures.
   for (const blocker of blockers) assert.match(blocker, /^Mandatory proof for installer on (linux-x86_64|macos-arm64) has no `trial record`/);
 });

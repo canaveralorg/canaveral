@@ -65,10 +65,12 @@ test('line anchors are accepted on files that exist, and rejected elsewhere', ()
 });
 
 test('a document outside the allowed list is refused, whatever its folder or format', () => {
-  assert.deepEqual(unexpectedDocs(['README.md', 'docs/evidence.md', 'src/lib.rs', 'docs/design.md', 'src/core/guide.mdx', 'src/core/README.md']), [
+  assert.deepEqual(unexpectedDocs(['README.md', 'docs/evidence.md', 'src/lib.rs', 'docs/design.md', 'src/core/guide.mdx', 'src/core/README.md', 'a.mkd', 'a.asciidoc']), [
     'docs/design.md: write documentation in Linear, not in the repository; see AGENTS.md',
     'src/core/guide.mdx: write documentation in Linear, not in the repository; see AGENTS.md',
     'src/core/README.md: write documentation in Linear, not in the repository; see AGENTS.md',
+    'a.mkd: write documentation in Linear, not in the repository; see AGENTS.md',
+    'a.asciidoc: write documentation in Linear, not in the repository; see AGENTS.md',
   ]);
 });
 

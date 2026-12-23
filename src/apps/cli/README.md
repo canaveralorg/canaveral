@@ -42,7 +42,8 @@ the account you are signed in to.
 | `--session-file` | `CANAVERAL_CORE_SESSION_FILE` | A single session file |
 
 The address is HTTPS, or HTTP on loopback only. Without `--api` the CLI uses
-the profile's origin or `http://127.0.0.1:8080`. `--profile` and
+the origin and CA of the profile you name with `--profile`, or else
+`http://127.0.0.1:8080`. The default profile supplies only its sign-in. `--profile` and
 `--session-file` cannot be combined. Sign-ins are stored in user-only files
 and shared with the [Console](../console/README.md). A session works only with
 the origin that issued it. To reach a loopback daemon on another machine, use
@@ -67,8 +68,9 @@ output. Changes to an existing resource take its `--version` or
 `--generation` from the latest `show`. Page lists with `--limit` and
 `--cursor`.
 
-Some things are saved intent only: installed hosts do not yet provision
-database engines or start permanent machines. A project cannot be deleted
+Some things are previews. Installed hosts do not provision database engines
+yet, so a database is saved intent only. Virtual machines run only on hosts
+configured for them. A project cannot be deleted
 while it holds a database, and databases cannot be deleted yet.
 
 ## Exit codes and retries

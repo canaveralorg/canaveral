@@ -13,7 +13,9 @@ Rules for an edit:
 - Keep one family per row, terms in code spans and each detail in parentheses.
 - A `trial record` cell links its record and gives the revision that ran. New
   records are Linear documents. Older ones are files in this repository's
-  history, linked at a full commit SHA.
+  history, linked at a full commit SHA that the check reads. No check can read
+  Linear, so a mandatory proof also links the trial's result as a tracked data
+  file, such as JSON.
 - An installer trial names one environment in a code span: `physical`,
   `linux-x86_64-vm`, `linux-arm64-vm` or `macos-vm`. A VM record adds
   `boot-before=N` and `boot-after=N`, the guest's boot times in seconds.

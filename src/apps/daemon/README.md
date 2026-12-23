@@ -127,9 +127,9 @@ Linux system service, and otherwise `$XDG_RUNTIME_DIR/canaveral-core`, or
 The database is in `store/` under the state directory. `identity.json` marks
 the installation. A marker without its matching database stops startup.
 
-A copy of the whole state directory contains private keys and credentials.
-Protect it. For a backup meant to hold cluster state only, leave out
-`control-ca.json`, `node-enrolment.json`, join offers and setup tokens.
+**A copy of the state directory is a secret.** It holds private keys, such as
+`control-ca.json`, `node-enrolment.json` and `mesh-key.json`, and
+credentials. Stop the daemon, copy the whole directory and encrypt the copy.
 
 ## Upgrade
 
