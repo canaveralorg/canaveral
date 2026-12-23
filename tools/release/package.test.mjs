@@ -202,6 +202,8 @@ test('package refuses builds that do not belong to the release', t => {
 });
 
 test('the release record follows its schema', t => {
+  const schema = JSON.parse(readFileSync(new URL('./release.schema.json', import.meta.url), 'utf8'));
+  assert.equal(schema.$id, 'https://github.com/canaveralorg/canaveral/blob/main/tools/release/release.schema.json');
   const { run } = fixture(t);
   const release = run('out');
   const changed = change => { const copy = structuredClone(release); change(copy); return () => checkRelease(copy); };

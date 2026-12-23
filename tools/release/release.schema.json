@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/seventwo-studio/canaveral/blob/main/tools/release/release.schema.json",
+  "$id": "https://github.com/canaveralorg/canaveral/blob/main/tools/release/release.schema.json",
   "title": "Canaveral release record",
   "description": "What a release contains and which state formats its binaries read and write.",
   "type": "object",

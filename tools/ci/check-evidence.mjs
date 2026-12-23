@@ -20,9 +20,10 @@ export const coveragePath = 'tools/ci/coverage.yaml';
 export const platforms = ['linux-x86_64', 'linux-arm64', 'macos-arm64'];
 export const trialTerm = 'trial record';
 // A record outside the tree is a file in this repository's history, pinned to a
-// full commit, or a Linear issue or one of its comments. No check here can read
-// Linear, so an issue alone never meets a mandatory proof.
-const pinnedUrl = /^https:\/\/github\.com\/seventwo-studio\/canaveral\/blob\/([\da-f]{40})\/([^)\s#]+)(?:#([^)\s]+))?$/;
+// full commit under either name of the transferred repository, or a Linear
+// issue or one of its comments. An issue alone never meets a mandatory proof
+// because this check cannot read Linear.
+const pinnedUrl = /^https:\/\/github\.com\/(?:canaveralorg|seventwo-studio)\/canaveral\/blob\/([\da-f]{40})\/([^)\s#]+)(?:#([^)\s]+))?$/;
 const linearUrl = /^https:\/\/linear\.app\/seventwo\/issue\/CVRL-[1-9]\d*(?:\/[\w-]+)?(?:#comment-[\da-f]{8})?$/;
 
 // The inline link destinations of a text, each matched whole.

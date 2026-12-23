@@ -60,7 +60,7 @@ representative at an online or offline event.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the maintainers in private, through a
-[private report on this repository](https://github.com/seventwo-studio/canaveral/security/advisories/new),
+[private report on this repository](https://github.com/canaveralorg/canaveral/security/advisories/new),
 or to GitHub with the report option on the content or the profile concerned.
 All complaints will be reviewed and investigated promptly and fairly.
 

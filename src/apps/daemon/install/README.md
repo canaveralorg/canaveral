@@ -13,7 +13,7 @@ installs only the daemon. Its CLI remains in the archive.
 
 ```sh
 version=0.10.0-rc.1
-curl -fsSLo install.sh "https://github.com/seventwo-studio/canaveral/releases/download/v$version/install.sh" &&
+curl -fsSLo install.sh "https://github.com/canaveralorg/canaveral/releases/download/v$version/install.sh" &&
   sh install.sh --version "$version"
 ```
 

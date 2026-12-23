@@ -10,7 +10,7 @@ version = "0.10.0"
 edition = "2021"
 license = "MIT"
 publish = false
-repository = "https://github.com/seventwo-studio/canaveral"
+repository = "https://github.com/canaveralorg/canaveral"
 # Matches rust-toolchain.toml.
 rust-version = "1.99"
 
