@@ -22,9 +22,15 @@ actionlint, so the shell in `run:` steps is checked as in CI. Missing optional
 parsers or linters produce a local warning. CI requires the tools and checks
 the committed diff without rewriting it.
 
-Before you push, run the checks for what you changed. CI runs the rest, so a full local run is
-rarely worth its time. Pull requests get only the fast checks: a crate's tests
-first run in the merge queue, so run them yourself.
+Run focused tests as you work. Keep related commits on one integration branch
+and check the whole stack locally before pushing. Fetch the base and integrate it
+first. Run `npm run check:stack -- --plan` to see the selected commands, then
+`npm run check:stack` to execute them. Both default to `origin/main`. For a
+different base, append it after `--plan` or run `npm run check:stack -- <base>`.
+Use a clean checkout with checker dependencies installed and Cargo dependencies
+cached. The command pins both revisions, combines checks across commits and
+reports what remains for hosted or native validation. Use the table below for
+additional checks specific to the change.
 
 | You changed | Run |
 | --- | --- |
@@ -67,17 +73,18 @@ subcommands, and that the daemon serves no static assets.
 - **Never rewrite pushed history.** To update a branch, merge its base with a
   conventional message: `git merge origin/main -m "chore: merge main into <branch>"`.
   Git's default `Merge branch …` message fails the PR message check.
-- **Push when the focused checks pass, not after every commit.** Work in a
-  draft pull request. Each push runs fast checks and reports `ci-draft`.
-  Marking it ready or pushing again while ready adds smoke tests of affected
-  builds. The merge queue requires full validation on its candidate. Editing
-  the title or body of a ready pull request reruns the two metadata checks
-  without rebuilding or retesting. Adding a label other than `ci:full` also
-  carries forward the last validation result for a ready pull request. Drafts
-  rerun fast validation on edits. Read a failed job's log before pushing a fix
-  or rerunning it; a flaky test is a bug to report, not a retry. Do not use
-  `[skip ci]`: `ci-required` would never report and the pull request could
-  not merge.
+- **Push the verified stack once.** Open a single reviewable PR. Include the
+  tested range, results and remaining checks. Use a draft to save unfinished
+  work when necessary. Draft pushes run fast checks under `ci-draft`. Ready
+  PRs add a CLI smoke test when Foundation is affected. Full validation runs
+  that test in Foundation on the queue candidate. A new candidate needs its
+  own result.
+- Title, body and ordinary label edits skip builds and tests. The draft gate
+  reports `ci-unchanged`. The ready gate carries forward the existing result
+  for the same head and base. A base change triggers fresh checks. Adding
+  `ci:full` explicitly requests full validation. Read a failed job's log
+  before pushing a fix or rerunning it. Report flaky tests. Do not use
+  `[skip ci]` because the required check would never report.
 - A push to `main` verifies the full queue result for the landed SHA.
 - **Description.** The required `pr-description` check enforces the template
   sections when a pull request is opened, edited, reopened, updated or marked

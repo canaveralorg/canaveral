@@ -28,11 +28,34 @@ Before your first commit in a clone, run `npm run setup` (or `npm run hooks` for
 Every core functional change extends the tests and the coverage map. See
 [Testing](https://linear.app/seventwo/document/testing-11247e2282e3).
 
-CI validates the new core only. A pull request gets fast checks and smoke
-tests; every core job runs once on the merge queue candidate, so run the
-focused checks for what you changed and state in the pull request what ran and
-what did not. A new or renamed job, crate or app also needs its rows in
-`tools/ci/`, and the coverage check must pass on every pull request.
+## Verify a project stack before pushing
+
+For one reviewable project outcome, build a local stack of small conventional
+commits on a single integration branch. Give independent parts to agents in
+separate worktrees with exclusive files. Use different providers and models
+when they can work in parallel. Keep one owner for each issue and serialize
+edits to shared contracts, schemas and generated clients. Integrate in
+dependency order. Split unrelated, independently releasable or approval-bound
+changes into separate pull requests.
+
+1. Run focused tests while developing. Fetch the current base, integrate it
+   and inspect the combined diff. From a clean committed checkout, preview
+   `npm run check:stack -- --plan` and run `npm run check:stack` against
+   `origin/main`. Pass a different base explicitly when needed.
+2. Resolve failures locally. Run any extra checks the change requires. Keep
+   the base and head IDs, results and outstanding native or hosted checks.
+   Repeat verification if the integrated change or base moves.
+3. Push the verified branch once and open one pull request for the stack.
+   Review its complete diff. Use a draft if unfinished work must be saved.
+   Keep issue status, evidence and remaining acceptance checks in Linear.
+
+The PR runs fast checks and a CLI smoke test when Foundation is affected.
+The protected queue validates every core job once per candidate. A push to
+`main` verifies that result for the exact commit and runs full validation if
+it cannot be proved. Reserve `ci:full` for a specific need before the queue.
+Local results never replace required checks or independent review. A new or
+renamed job, crate or app also needs its rows in `tools/ci/`, and the coverage
+check must pass on every pull request.
 
 On 17 December 2026 the owner gave agents ongoing permission to merge pull
 requests for work related to the planned phases, including future work. An

@@ -642,6 +642,7 @@ test('a carried run reads only the newest full run for its head', () => {
     ['older ci-unchanged run', candidate(1), [job('detect'), job('validate', 'skipped'), job('ci-unchanged')], 'skip'],
     ['full run cancelled before any job', candidate(1, { conclusion: 'cancelled' }), [], 'fail'],
     ['carried run replaced while pending', candidate(1, { conclusion: 'cancelled', display_title: carryTitle }), [], 'skip'],
+    ['previous carry title', candidate(1, { conclusion: 'cancelled', display_title: 'Carry forward ci-required (unchanged input)' }), [], 'skip'],
   ]) assert.equal(carryVerdict(verdictRun, jobs).state, state, label);
   assert.equal(carryVerdict(candidate(1), full(job('ci-required', 'failure'))).passed, false);
 });

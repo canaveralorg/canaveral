@@ -1,5 +1,5 @@
 name: Validate Canaveral
-run-name: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && 'Carry forward ci-required (unchanged input)' || '' }}
+run-name: ${{ !(github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && 'Unchanged validation inputs' || '' }}
 on:
   workflow_dispatch:
   workflow_call:
@@ -12,7 +12,7 @@ permissions:
 env:
   CARGO_BUILD_JOBS: '2'
 concurrency:
-  group: validate-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && 'run' || 'unchanged') || github.run_id }}
+  group: validate-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, (github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && 'run' || 'unchanged') || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   detect:
@@ -23,21 +23,21 @@ jobs:
     outputs:
       plan: ${{ steps.scope.outputs.plan }}
       stage: ${{ steps.scope.outputs.stage }}
-      smoke: ${{ steps.scope.outputs.smoke || github.event_name != 'pull_request' && '["rust"]' || '' }}
+      smoke: ${{ steps.scope.outputs.smoke }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
+        if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
+        if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
         with:
           node-version: '24.22.3'
-      - if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
+      - if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
         run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
       - id: scope
-        if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
+        if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
         run: node tools/ci/ci-plan.mjs
       - if: github.event_name != 'pull_request'
         run: echo "Full validation uses the required workflow jobs directly." >> "$GITHUB_STEP_SUMMARY"
@@ -59,12 +59,12 @@ jobs:
         run: cargo test --locked -p canaveral-cli --test client_binary
   core:
     needs: detect
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['core'] == true)
+    if: (github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['core'] == true)
     uses: ./.github/workflows/core.yaml
     with:
       jobs: ${{ github.event_name == 'pull_request' && toJSON(fromJSON(needs.detect.outputs.plan).core) || '' }}
   validate:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)
+    if: github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -101,7 +101,7 @@ jobs:
 
           node --test --test-concurrency=4
           tools/ci/check-no-python.test.mjs tools/ci/check-boundaries.test.mjs
-          tools/ci/ci-plan.test.mjs tools/ci/ci-gate.test.mjs tools/ci/ci-integration.test.mjs
+          tools/ci/ci-plan.test.mjs tools/ci/ci-gate.test.mjs tools/ci/ci-integration.test.mjs tools/ci/check-stack.test.mjs
           tools/ci/check-coverage.test.mjs tools/ci/workflow-startup.test.mjs tools/ci/renovate.test.mjs tools/ci/check-links.test.mjs
           tools/ci/check-evidence.test.mjs tools/ci/dependency-graph.test.mjs tools/ci/pr-description.test.mjs
 
@@ -122,7 +122,7 @@ jobs:
           fi
           echo 'checked=true' >> "$GITHUB_OUTPUT"
   workflow-lint:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)
+    if: github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -147,7 +147,7 @@ jobs:
             node tools/ci/githooks.mjs check-diff "$BASE" HEAD
           fi
   ci-required:
-    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && 'ci-draft' || 'ci-required' }}
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && ((github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && 'ci-draft' || 'ci-unchanged') || 'ci-required' }}
     if: ${{ always() }}
     needs: [detect, smoke, core, validate, workflow-lint]
     permissions:
@@ -155,7 +155,7 @@ jobs:
       actions: read
       pull-requests: read
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && 120 || 5 }}
+    timeout-minutes: ${{ !(github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && 120 || 5 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -165,14 +165,14 @@ jobs:
           CI_STAGE: ${{ needs.detect.outputs.stage || 'full' }}
           RESULTS: ${{ toJSON(needs) }}
           DRAFT_FEEDBACK: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}
-          UNCHANGED_INPUT: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) }}
+          UNCHANGED_INPUT: ${{ !(github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) }}
           BASE_CHECK: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GATE_TOKEN: ${{ github.token }}
         run: node tools/ci/ci-gate.mjs
       # Whose run this is, for carried runs after a title, body or label change.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always() && !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.draft != true && (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
+        if: always() && !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.draft != true && (github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
         with:
           name: ci-required-proof-${{ github.run_attempt }}
           path: ci-required-proof.json
