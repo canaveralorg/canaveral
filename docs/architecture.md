@@ -820,8 +820,8 @@ request ──▶ waiting ──▶ admitted ──▶ ready ──▶ released 
 A sandbox can also leave and re-enter `ready`:
 
 ```text
-ready ──▶ paused ──▶ waiting ──▶ ready
-             └─ released | retention ended ──▶ destroyed
+ready ──▶ paused ──▶ waiting to resume ──▶ ready
+             └──────────────┴─ released | retention ended ──▶ destroyed
 ```
 
 **Pausing.** A Linux sandbox can be paused and resumed, from its first version
@@ -832,8 +832,10 @@ and waits in the queue when there is no room. Keeping running programs in
 memory is not promised. Only the holder can resume.
 
 While a sandbox is paused, its lease deadline and maximum lifetime do not run;
-a separate retention deadline does, and the sandbox is destroyed when that
-passes. Resuming sets a new lease deadline. How long the retention is, is an
+a separate retention deadline does. It keeps running while a resume request
+waits for room, and the sandbox is destroyed when it passes, which also ends the
+request. The holder can release the sandbox in either state. Once the resume is
+admitted, the retention deadline ends and a new lease deadline starts. How long the retention is, is an
 [open decision](#open-decisions). The VM drivers can pause a machine, but
 holders cannot: no request, state or deadline for it exists yet. The other
 kinds are not paused.
@@ -1187,8 +1189,8 @@ What a node trusts (lead's default):
   update signed with one the node already trusts.
 - **Each track has a signed index** that names the platform, version and digest
   of its newest build and has an expiry date. A node refuses an index that is
-  expired, older than the last one it accepted or meant for another track, and a
-  build whose digest differs.
+  expired, older than the last one it accepted, or meant for another track or
+  platform than its own, and a build whose digest differs.
 - **Going back stays local.** When a new build fails its health check, the node
   returns to the slot it came from without asking anyone. That is not an older
   build offered from outside, which it refuses.
@@ -1274,8 +1276,12 @@ A project is complete when it works on one real machine of each kind it needs.
 What needs several nodes, such as stateful failover, is proven in the lab with
 virtual nodes. Checks across several physical machines follow separately and do
 not hold a project open, and until they have run, such a feature is not called
-supported on real hardware (D18). That includes the phase 1 items that D106
-leaves to real machines, such as the home-network soak.
+supported on real hardware (D18).
+
+Phase 1 keeps its own finish line: it is complete only when every item passes.
+The items D106 leaves to real machines (item 3 on a Mac, item 11 and every item
+with a Mac host) are among those physical checks. They hold phase 1 open and
+hold back its support claims, but no project waits for them.
 
 Older documents and decisions name the replaced phases. They map as follows:
 
@@ -1540,7 +1546,7 @@ the offered options.
 | D97 | Restructuring order (15 December 2026, taken by the lead, awaiting owner confirmation) | Behaviour-preserving extractions may land before record-access scoping and the boundary checks finish. |
 | D98 | Generated SDK surface (15 December 2026, taken by the lead, awaiting owner confirmation) | The SDK route table and methods are generated from `src/core/api/openapi.yaml`; the hand-written helpers stay. The SDK owns its generated types, and `canaveral-api` is server-only. |
 | D99 | First-release formats and goldens (15 December 2026, taken by the lead, awaiting owner confirmation) | The D60 formats ship unchanged. Replay goldens pin current behaviour as the first-release contract: a re-proposed Initialise returns Empty, RedeemSetup returns `invalid_credentials` and an internal SignIn returns `already_exists` or `invalid_credentials`, and those commands gain no receipts. A committed operation is still refused, before its receipt is read, once the actor's own access is revoked. Goldens are regenerated with `CANAVERAL_UPDATE_GOLDEN=1`, and format constants are edited by hand when a format is rebased on purpose. |
-| D100 | Deferred evidence and kept rules (15 December 2026, taken by the lead, awaiting owner confirmation) | Failover exclusion evidence, service DNS across several voters and the Storage host adapters (then phase 4, now [managed databases and virtual machines](#build-order)) are deferred. Ingress permission keeps D46. Virtual machines keep local self-placement, as amended by D116. |
+| D100 | Deferred evidence and kept rules (15 December 2026, taken by the lead, awaiting owner confirmation) | Failover exclusion evidence, service DNS across several voters and the Storage host adapters (then phase 4, now [spread over the projects](#build-order) that replace it) are deferred. Ingress permission keeps D46. Virtual machines keep local self-placement, as amended by D116. |
 | D101 | Where bindings belong (15 December 2026, taken by the lead, awaiting owner confirmation) | Binding the mobile drivers belongs with the Environment work, and binding the Identity operations to their contract with the daemon composition work. |
 | D102 | Capability targets (15 December 2026, taken by the lead, awaiting owner confirmation) | Capability targets are lease-only for 0.10. See [reaching into a target](#reaching-into-a-target). |
 | D103 | First-release scope (15 December 2026, taken by the lead, awaiting owner confirmation) | No Windows client in the first release. The Apple ownership helper (`src/core/compute/backends/vm/providers/apple/ownership`) stays until a real-hardware Apple trial. The daemon's `dashboard_config_removed` error is dropped. The workspace carries one shared version. |
