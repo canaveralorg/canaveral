@@ -1,7 +1,10 @@
-//! The profiles on the Connection screen, from a folder of their own. Every
-//! profile reaches the same fake installation.
+//! The profiles on the Connection screen, with a fake installation and an
+//! opt-in test against two local daemons.
 
 mod common;
+#[cfg(feature = "daemon-integration")]
+#[path = "profiles/installed.rs"]
+mod installed;
 
 use std::{fs, time::Duration};
 

@@ -7780,6 +7780,7 @@ coverage:
         tests:
           - profiles::the_profiles_are_listed_with_their_sessions
           - profiles::choosing_a_profile_switches_to_it_and_its_session
+          - profiles::installed::switches_real_installations_and_signs_out
           - profiles::adding_a_profile_checks_it_saves_it_and_switches_to_it
           - profiles::removing_a_signed_in_profile_signs_it_out_first
           - profiles::a_refused_sign_out_keeps_the_profile
