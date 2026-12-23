@@ -3,6 +3,7 @@
 mod cache;
 mod disk;
 mod journal;
+pub mod models;
 mod origin;
 #[cfg(test)]
 mod tests;
