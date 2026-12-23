@@ -37,7 +37,7 @@ pub enum Code {
     /// A host record cannot be read or written.
     Storage,
     NoPort,
-    /// There is less free host memory than the requested reservation.
+    /// Host memory pressure or estimated available memory prevents admission.
     NoMemory,
     ToolUnavailable,
     /// The supervisor refused and proved that it started nothing.

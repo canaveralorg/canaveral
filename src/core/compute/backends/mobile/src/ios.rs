@@ -211,21 +211,32 @@ fn missing_image(device: &IosDevice, runtimes: &[Value], types: &[Value]) -> Opt
     None
 }
 
-/// Count free pages only. Cached, compressed and inactive pages may be in use.
-fn free_memory_mib(output: &str) -> Option<u64> {
+/// XNU counts speculative pages in the free total. Subtract them from the file-backed
+/// count before crediting half of the remaining cache, leaving room for pages that are
+/// busy or need writeback. Inactive, purgeable and compressed pages get no separate credit.
+fn available_memory_mib(output: &str) -> Option<u64> {
     let mut lines = output.lines();
     let (_, page_size) = lines.next()?.split_once("(page size of ")?;
     let page_size: u64 = page_size.strip_suffix(" bytes)")?.parse().ok()?;
     if page_size == 0 {
         return None;
     }
-    let free_pages: u64 = lines
-        .find_map(|line| line.strip_prefix("Pages free:"))?
-        .trim()
-        .strip_suffix('.')?
-        .parse()
-        .ok()?;
-    free_pages.checked_mul(page_size).map(|bytes| bytes >> 20)
+    let pages = |label| -> Option<u64> {
+        lines
+            .clone()
+            .find_map(|line| line.strip_prefix(label))?
+            .trim()
+            .strip_suffix('.')?
+            .parse()
+            .ok()
+    };
+    let free = pages("Pages free:")?;
+    let speculative = pages("Pages speculative:")?;
+    let file_backed = pages("File-backed pages:")?;
+    let cache_credit = file_backed.saturating_sub(speculative) / 2;
+    free.checked_add(cache_credit)?
+        .checked_mul(page_size)
+        .map(|bytes| bytes >> 20)
 }
 
 impl IosDriver {
@@ -420,20 +431,37 @@ impl IosDriver {
         let output = self.run(vec!["/usr/bin/vm_stat".into()], MEMORY_STATUS);
         let available = output
             .ok()
-            .and_then(|output| free_memory_mib(&output))
+            .and_then(|output| available_memory_mib(&output))
             .ok_or_else(|| {
                 MobileError::new(
                     Code::ObservationUnavailable,
-                    "Cannot measure free host memory.",
+                    "Cannot estimate available host memory.",
                 )
             })?;
         if available < u64::from(required_mib) {
             return refuse(
                 Code::NoMemory,
-                format!("Simulator requires {required_mib} MiB; {available} MiB is free."),
+                format!("Simulator requires {required_mib} MiB; estimated available memory is {available} MiB."),
             );
         }
-        Ok(())
+        let pressure = self.run(
+            vec![
+                "/usr/sbin/sysctl".into(),
+                "-n".into(),
+                "kern.memorystatus_vm_pressure_level".into(),
+            ],
+            MEMORY_STATUS,
+        );
+        // The sysctl returns the dispatch memory-pressure bit values.
+        match pressure.as_deref().map(str::trim) {
+            Ok("1") => Ok(()),
+            Ok("2") => refuse(Code::NoMemory, "Host memory pressure is at warning level."),
+            Ok("4") => refuse(Code::NoMemory, "Host memory pressure is at critical level."),
+            _ => refuse(
+                Code::ObservationUnavailable,
+                "Cannot read host memory pressure.",
+            ),
+        }
     }
 
     /// The operator's opt-in, judged again here and not only by the host that calls.

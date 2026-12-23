@@ -361,14 +361,29 @@ fn memory_admission_waits_before_provisioning_but_never_blocks_cleanup() {
 
     lab.world.state().vm_stat = "malformed".into();
     assert_eq!(code(lab.run(&mine, now)), Code::ObservationUnavailable);
-    lab.world.state().vm_stat = memory_pages(needed - 1);
+    let free = needed / 4;
+    let speculative = free / 2;
+    let file_backed = (needed - free) * 2 + speculative;
+    // At this boundary, counting speculative pages twice would admit the lease.
+    lab.world.state().vm_stat = memory_pages(free, speculative, file_backed - 1);
     let error = lab.run(&mine, now).unwrap_err();
     assert_eq!(error.code, Code::NoMemory);
     assert!(error.retryable());
     assert!(!lab.world.storage(mine.machine_id).exists());
     assert_eq!(lab.world.calls(" create "), 0);
 
-    lab.world.state().vm_stat = memory_pages(needed);
+    lab.world.state().vm_stat = memory_pages(free, speculative, file_backed);
+    for (pressure, level) in [("2\n", "warning"), ("4\n", "critical")] {
+        lab.world.state().memory_pressure = pressure;
+        let error = lab.run(&mine, now).unwrap_err();
+        assert_eq!(error.code, Code::NoMemory);
+        assert!(error.message.contains(level));
+    }
+    lab.world.state().memory_pressure = "unknown";
+    assert_eq!(code(lab.run(&mine, now)), Code::ObservationUnavailable);
+    assert_eq!(lab.world.calls(" create "), 0);
+
+    lab.world.state().memory_pressure = "1\n";
     lab.ready(&mine, now);
     let target = lab.driver.target(&mine).unwrap();
     let data = target.device_set.join(target.udid).join("data");
@@ -378,7 +393,8 @@ fn memory_admission_waits_before_provisioning_but_never_blocks_cleanup() {
     // A restarted driver finds the same lease and removes its data after its deadline.
     let driver = IosDriver::new(config, lab.world.clone(), lab.world.clone()).unwrap();
     let lab = Lab { driver, ..lab };
-    lab.world.state().vm_stat = memory_pages(0);
+    lab.world.state().vm_stat = memory_pages(0, 0, 0);
+    lab.world.state().memory_pressure = "4\n";
     assert_eq!(lab.run(&mine, now).unwrap().phase, Phase::Ready);
     assert_eq!(lab.world.boots(), 1);
     lab.world.advance(241.0);
