@@ -1,6 +1,0 @@
-#!/bin/sh
-# Runs after mkosi applies presets, which it does in enable-only mode, so it
-# cannot undo what Debian package scripts enabled on install.
-set -eu
-# The controller decides when a node updates and reboots, after a drain.
-mkosi-chroot systemctl --root=/ disable systemd-sysupdate.timer systemd-sysupdate-reboot.timer
