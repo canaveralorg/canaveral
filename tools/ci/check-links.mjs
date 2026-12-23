@@ -58,8 +58,9 @@ export function anchors(text) {
   return found;
 }
 
-// An inline link or image whose text, destination and title are on one line.
-const inline = /!?\[(?:[^\][]|\[[^\]]*\])*\]\(\s*(<[^>]*>|(?:[^\s()]|\([^\s()]*\))*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)/g;
+// An inline link or image whose text, destination and title are on one line. A
+// bracket behind an odd number of backslashes is plain text.
+const inline = /(?<!(?<!\\)(?:\\\\)*\\)!?\[(?:\\.|[^\\\][]|\[(?:\\.|[^\\\]])*\])*\]\(\s*(<[^>]*>|(?:[^\s()]|\([^\s()]*\))*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)/g;
 
 // The destinations of the inline links, and `rest`, the text without them and
 // without code, so a caller can refuse links written in any other way.

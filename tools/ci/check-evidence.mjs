@@ -29,9 +29,9 @@ const linearUrl = /^https:\/\/linear\.app\/seventwo\/document\/[\w-]+$/;
 const destinations = text => inlineLinks(text).targets;
 
 // The first line that holds a link of any other form: a reference, HTML, a bare
-// address or one split over lines. The page may not use those, because this
+// address, an escaped bracket or one split over lines. The page may not use those, because this
 // check would not follow them.
-const unreadLink = text => inlineLinks(text).rest.split('\n').find(line => /\]\(|\]\[|^ {0,3}\[[^\]]+\]:|:\/\/|\bwww\.|\bhref\b/i.test(line));
+const unreadLink = text => inlineLinks(text).rest.split('\n').find(line => /\]\(|\]\[|^ {0,3}\[[^\]]+\]:|:\/\/|\bwww\.|\bhref\b|<[a-z\/!?]/i.test(line));
 
 // The records a trial record's detail links: `files` are tracked or pinned and
 // this check can find them, `linear` are documents it cannot read.
@@ -191,7 +191,7 @@ export function checkEvidence(markdown, map, { exists = () => true, pinned = () 
   }
   if (issues.length) return issues;
   const unread = unreadLink(markdown);
-  if (unread !== undefined) issues.push(`Write links as [text](address) on one line; this check cannot read: ${unread.trim()}`);
+  if (unread !== undefined) issues.push(`Write links as [text](address) on one line, without HTML; this check cannot read: ${unread.trim()}`);
   for (const [url, commit, path, anchor] of destinations(markdown).map(link => pinnedUrl.exec(link)).filter(Boolean)) {
     const problem = pinned({ commit, path, anchor });
     if (problem) issues.push(`${url} ${problem}`);

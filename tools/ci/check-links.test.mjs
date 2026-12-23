@@ -25,6 +25,11 @@ test('code fences and inline code hide headings and links', () => {
   assert.equal(stripCode(text).split('\n').length, text.split('\n').length);
 });
 
+test('escaped brackets are text, and an escaped backslash is not an escape', () => {
+  const text = String.raw`\[a](a.md) \\[b](b.md) \![c](c.md) [d\](d.md) [e\]e](e.md)`;
+  assert.deepEqual(links(text).map(link => link.target), ['b.md', 'c.md', 'e.md']);
+});
+
 test('inline links, images, reference definitions and href attributes are collected', () => {
   const text = '[a](a.md "title") ![i](img.png)\n[ref]: b.md\n<a href="c.md">c</a>\n[p](<d e.md>) [q](f(1).md)\n';
   assert.deepEqual(links(text).map(link => link.target), ['a.md', 'img.png', 'b.md', 'c.md', 'd e.md', 'f(1).md']);
