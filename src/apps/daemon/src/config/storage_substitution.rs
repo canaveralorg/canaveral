@@ -4,8 +4,8 @@
 
 use super::{local_storage_host, storage_host};
 use crate::storage_host::{
-    fake::FakeVolumes, local::LocalVolumeDriver, StorageHost, StorageHostError, StorageStep,
-    VolumeCall, VolumeDriver, VolumeFault, VolumeHold,
+    fake::FakeVolumes, local::LocalVolumeDriver, StorageHost, StorageHostError, StorageScan,
+    StorageStep, VolumeCall, VolumeDriver, VolumeFault, VolumeHold,
 };
 use canaveral_domain::*;
 use std::sync::{
@@ -571,6 +571,65 @@ async fn provision_grow_restart_and_delete(root: impl Root) {
     next.provision(&mut host).await;
 }
 
+async fn restart_discovers_the_copy_and_replays_its_dispatch(root: impl Root) {
+    let f = Fixture::new().await;
+    let (mut host, first) = root.counted(f.node);
+    assert_eq!(host.step_next(&f.store).await.unwrap(), StorageScan::End);
+    assert!(matches!(
+        host.allocate(&f.store, f.object).await.unwrap(),
+        StorageStep::Allocated { .. }
+    ));
+    let losing = Losing {
+        store: &f.store,
+        lose: |mutation| matches!(mutation, Mutation::ReportVolume { .. }),
+        lost: AtomicUsize::new(0),
+    };
+    assert!(matches!(
+        host.step_next(&losing).await,
+        Err(StorageHostError::Store(StoreError::Unavailable))
+    ));
+    drop(host);
+
+    // Only the node identity and the persistent root survive the restart.
+    let (mut host, calls) = root.counted(f.node);
+    let visited = |step| StorageScan::Visited {
+        object: f.object,
+        step,
+    };
+    assert_eq!(
+        host.step_next(&f.store).await.unwrap(),
+        visited(StorageStep::Reported {
+            operation: VolumeOperation::Provision,
+            event: VolumeEvent::Provisioned {
+                size_bytes: 2 * BLOCK
+            },
+        })
+    );
+    assert_eq!(first.lock().unwrap().len(), 1);
+    assert_eq!(*calls.lock().unwrap(), *first.lock().unwrap());
+    assert_eq!(host.step_next(&f.store).await.unwrap(), StorageScan::End);
+    assert_eq!(
+        host.step_next(&f.store).await.unwrap(),
+        visited(StorageStep::Idle)
+    );
+    assert_eq!(host.step_next(&f.store).await.unwrap(), StorageScan::End);
+    f.delete().await;
+    assert_eq!(
+        host.step_next(&f.store).await.unwrap(),
+        visited(StorageStep::Reported {
+            operation: VolumeOperation::Delete,
+            event: VolumeEvent::Deleted,
+        })
+    );
+    assert_eq!(host.step_next(&f.store).await.unwrap(), StorageScan::End);
+    assert_eq!(
+        host.step_next(&f.store).await.unwrap(),
+        StorageScan::Skipped
+    );
+    assert_eq!(host.step_next(&f.store).await.unwrap(), StorageScan::End);
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
 async fn lost_report_replays_the_recorded_answer(root: impl Root) {
     let f = Fixture::new().await;
     let (mut host, calls) = root.counted(f.node);
@@ -710,6 +769,10 @@ async fn superseded_incarnation_cannot_step(root: impl Root) {
         ..f.node
     };
     let (mut competing, calls) = root.counted(other);
+    assert!(matches!(
+        competing.step_next(&f.store).await.unwrap(),
+        StorageScan::Rejected(_)
+    ));
     assert!(matches!(
         competing.step(&f.store, f.object).await.unwrap(),
         StorageStep::Rejected(_)
@@ -946,6 +1009,7 @@ macro_rules! both {
 
 both!(
     provision_grow_restart_and_delete,
+    restart_discovers_the_copy_and_replays_its_dispatch,
     a_rejected_first_provision_can_be_retired_without_repeated_deletes,
     lost_report_replays_the_recorded_answer,
     lost_grow_and_delete_reports_replay_after_a_restart,

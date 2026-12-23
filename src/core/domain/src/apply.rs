@@ -1640,6 +1640,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
         QueryKind::PlanVolume { object } => storage::plan_volume(reader, identity, object)?,
         QueryKind::VolumeRecovery { object } => storage::recovery(reader, identity, object)?,
         QueryKind::VolumeCopy { object } => storage::copy_view(reader, identity, object)?,
+        QueryKind::VolumeScan { after } => storage::volume_scan(reader, identity, after)?,
         QueryKind::VolumeEngineFloor { volume_id } => {
             storage::engine_floor(reader, identity, volume_id)?
         }

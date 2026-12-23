@@ -125,6 +125,19 @@ pub enum StorageStep {
     Rejected(ErrorCode),
 }
 
+/// One bounded discovery step. A skipped floor still advances the scan.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StorageScan {
+    /// The next call begins another pass.
+    End,
+    Skipped,
+    Rejected(ErrorCode),
+    Visited {
+        object: Object,
+        step: StorageStep,
+    },
+}
+
 #[derive(Debug)]
 pub enum StorageHostError {
     Store(StoreError),
@@ -210,6 +223,7 @@ pub struct StorageHost<D> {
     node: NodeActor,
     driver: D,
     open: bool,
+    after: Option<Uuid>,
 }
 
 impl<D: VolumeDriver> StorageHost<D> {
@@ -218,6 +232,7 @@ impl<D: VolumeDriver> StorageHost<D> {
             node,
             driver,
             open: false,
+            after: None,
         }
     }
 
@@ -332,6 +347,28 @@ impl<D: VolumeDriver> StorageHost<D> {
                 }
             }
         }
+    }
+
+    /// Discover a committed copy after startup without a caller-supplied
+    /// project or volume ID. The cursor is only a scheduling hint. A restart
+    /// begins at the first floor and `step` rechecks ownership and dispatch.
+    pub async fn step_next(&mut self, store: &impl Store) -> HostResult<StorageScan> {
+        let query = QueryKind::VolumeScan { after: self.after };
+        let (object, next_after) = match self.read(store, query).await? {
+            Ok(View::VolumeScan { object, next_after }) => (object, next_after),
+            Ok(_) => return Err(StoreError::Corrupt.into()),
+            Err(code) => return Ok(StorageScan::Rejected(code)),
+        };
+        self.after = next_after;
+        Ok(match (object, next_after) {
+            (None, None) => StorageScan::End,
+            (None, Some(_)) => StorageScan::Skipped,
+            (Some(object), Some(id)) if volume_engine_id(object) == id => StorageScan::Visited {
+                object,
+                step: self.step(store, object).await?,
+            },
+            _ => return Err(StoreError::Corrupt.into()),
+        })
     }
 
     /// Advance one volume by at most one engine call.
