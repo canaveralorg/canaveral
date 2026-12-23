@@ -2192,6 +2192,8 @@ coverage:
       - job: core/foundation
         tests:
           - http::cli_end_to_end
+          - canaveral-bin::cli::resources::tests::project_creation_names_the_first_admin
+          - exchanges::the_cli_replays_the_first_release_corpus
   - capabilities:
       - cli:logout
       - cli:whoami
@@ -2212,6 +2214,8 @@ coverage:
       - job: core/foundation
         tests:
           - http::cli_edits_and_reads_resources
+          - canaveral-bin::cli::resources::tests::member_role_options_keep_scope_and_compatible_spellings
+          - exchanges::project_admin_and_member_commands_keep_the_existing_wire_roles
   - capabilities:
       - config-limit:max_connections
       - config-limit:max_connections_per_prefix
