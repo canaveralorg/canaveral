@@ -22,12 +22,9 @@ jobs:
       reason: ${{ steps.queue.outputs.reason || 'The verification job did not report a decision.' }}
       queue-run-url: ${{ steps.queue.outputs.queue-run-url }}
       mode: ${{ steps.queue.outputs.mode }}
-      refresh-caches: ${{ steps.caches.outputs.refresh }}
-      refresh-console-cache: ${{ steps.caches.outputs.refresh-console }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -39,26 +36,6 @@ jobs:
           MAIN_VALIDATION_MODE: enforce
           GATE_TOKEN: ${{ github.token }}
         run: node tools/ci/ci-gate.mjs --verify-main
-      # The files that form the shared cache keys, the cache action and this
-      # workflow. A dispatch has no earlier revision, and an unknown one counts
-      # as a change.
-      - name: Check whether a shared cache key changed
-        id: caches
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          decide() {
-            local output=$1
-            shift
-            if [[ -z "$BEFORE" ]] || ! git diff --quiet "$BEFORE" "$GITHUB_SHA" -- "$@" .github/workflows/main.yaml; then
-              echo "$output=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "$output=false" >> "$GITHUB_OUTPUT"
-            fi
-          }
-          decide refresh Cargo.lock Cargo.toml ':(glob)src/core/**/Cargo.toml' ':(glob)src/apps/daemon/**/Cargo.toml' src/apps/cli/Cargo.toml ':(glob)src/sdk/**/Cargo.toml' ':(glob)tools/build/**/Cargo.toml' \
-            rust-toolchain.toml .cargo src/core/cluster/models/lease/check.sh .github/actions/cargo-cache
-          decide refresh-console src/apps/console/Cargo.lock src/apps/console/Cargo.toml src/apps/console/rust-toolchain.toml
       - name: Summarize verifier failure
         if: failure() || cancelled()
         run: |
@@ -71,25 +48,16 @@ jobs:
       actions: read
       pull-requests: read
     uses: ./.github/workflows/validate.yaml
-  # Queue and pull request runs only restore caches, because GitHub shares a
-  # cache with every branch only when main saved it. A verified push runs no
-  # build on main, so this reruns the core jobs that save one. An unverified
-  # push needs no refresh: the full run above includes the same jobs.
+  # The jobs that write shared caches also run tests. A verified push has
+  # already passed them. Rebuild evicted caches only on an explicit dispatch.
+  # Without a verified result, full validation above also populates caches.
   refresh-caches:
     needs: verify
-    if: needs.verify.outputs.mode == 'enforce' && needs.verify.outputs.verified == 'true' && needs.verify.outputs.refresh-caches == 'true'
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+      && needs.verify.result == 'success' && needs.verify.outputs.mode == 'enforce' && needs.verify.outputs.verified == 'true'
     permissions:
       contents: read
     uses: ./.github/workflows/core.yaml
     with:
-      jobs: '{"foundation":true,"foundation-store":true,"vm-driver":true,"linux-mesh-wire":true,"installer-no-default":true,"lease-proofs":true}'
-  # The Console is another workspace with its own lockfile, so a change there
-  # rebuilds only its cache.
-  refresh-console-cache:
-    needs: verify
-    if: needs.verify.outputs.mode == 'enforce' && needs.verify.outputs.verified == 'true' && needs.verify.outputs.refresh-console-cache == 'true'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/core.yaml
-    with:
-      jobs: '{"console":true}'
+      jobs: '{"foundation":true,"foundation-store":true,"vm-driver":true,"linux-mesh-wire":true,"installer-no-default":true,"lease-proofs":true,"console":true}'

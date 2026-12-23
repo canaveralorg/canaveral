@@ -7183,7 +7183,7 @@ coverage:
     checks:
       - job: validate
         tests:
-          - coverage-checker::a verified main push refreshes the shared caches when one of their keys changed
+          - coverage-checker::only a manual dispatch can rebuild shared caches after exact main verification
           - coverage-checker::one core job fetches the complete lockfile before saving a main download miss
           - coverage-checker::the local Cargo cache action follows the required workflow policy
   - capabilities:

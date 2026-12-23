@@ -52,7 +52,10 @@ changes into separate pull requests.
 The PR runs fast checks and a CLI smoke test when Foundation is affected.
 The protected queue validates every core job once per candidate. A push to
 `main` verifies that result for the exact commit and runs full validation if
-it cannot be proved. Reserve `ci:full` for a specific need before the queue.
+it cannot be proved. Verified pushes stop after verification. If the shared
+build caches need rebuilding, manually dispatch **Verify main validation**
+on `main`. Its cache writers run tests, so reserve that dispatch for a
+specific need. Use `ci:full` for a necessary full run before the queue.
 Local results never replace required checks or independent review. A new or
 renamed job, crate or app also needs its rows in `tools/ci/`, and the coverage
 check must pass on every pull request.
