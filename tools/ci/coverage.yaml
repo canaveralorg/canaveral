@@ -15154,6 +15154,19 @@ coverage:
           - canaveral_domain::apply::endpoint_projection::tests::a_reservation_on_another_node_is_corrupt
           - canaveral_store::replication::tests::project_endpoint_read_checks_applied_single_voter_and_refuses_a_learner
   - capabilities:
+      - membership-op:read_project_endpoints_with_aliases
+      - feature:project-endpoint-alias-opt-in
+      - feature:project-endpoint-aliases-unique-and-bounded
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::endpoints_control::tests::aliases_are_carried_only_by_the_separate_opt_in_exchange
+          - canaverald-bin::node_enrolment::control::endpoints_control::tests::a_full_alias_reply_fits_the_existing_project_frame_limit
+          - canaverald-bin::node_enrolment::control::renewal_tests::project_endpoint_reads_run_as_the_authenticated_host
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::endpoint_projection::tests::project_endpoint_aliases_keep_only_unique_serving_labels_within_the_read_budget
+  - capabilities:
       - feature:project-dns-local-first-rotation
       - feature:project-dns-bounded-tcp-fallback
     checks:

@@ -2210,7 +2210,7 @@ async fn project_endpoint_reads_run_as_the_authenticated_host() {
             generation: 1,
         },
     };
-    let read = async |consumer: PermanentWork| {
+    let read = async |consumer: PermanentWork, aliases: bool| {
         let mut stream = tokio::time::timeout(DEADLINE, async {
             loop {
                 match connect(
@@ -2227,14 +2227,15 @@ async fn project_endpoint_reads_run_as_the_authenticated_host() {
         })
         .await
         .unwrap();
+        let nonce = Uuid::new_v4();
+        let request = if aliases {
+            placement::Request::ProjectEndpointsV2 { nonce, consumer }
+        } else {
+            placement::Request::ProjectEndpoints { nonce, consumer }
+        };
         write_frame(
             &mut stream,
-            &Request::PlacementV1 {
-                request: placement::Request::ProjectEndpoints {
-                    nonce: Uuid::new_v4(),
-                    consumer,
-                },
-            },
+            &Request::PlacementV1 { request },
             REQUEST_LIMIT,
         )
         .await
@@ -2252,11 +2253,16 @@ async fn project_endpoint_reads_run_as_the_authenticated_host() {
         node_id: Uuid::from_u128(101),
         incarnation: subject.incarnation,
     };
-    assert_eq!(
-        read(consumer(other)).await,
-        ErrorCode::PermanentReportAuthority
-    );
-    assert_eq!(read(consumer(subject.actor())).await, ErrorCode::NotFound);
+    for aliases in [false, true] {
+        assert_eq!(
+            read(consumer(other), aliases).await,
+            ErrorCode::PermanentReportAuthority
+        );
+        assert_eq!(
+            read(consumer(subject.actor()), aliases).await,
+            ErrorCode::NotFound
+        );
+    }
     stop.send(()).unwrap();
     server.await.unwrap();
     Arc::try_unwrap(store)

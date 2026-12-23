@@ -12,7 +12,10 @@
 use super::container::readiness;
 use super::network::EndpointGrants;
 use super::*;
-use crate::network::EndpointCandidate;
+use crate::network::{
+    EndpointCandidate, ProjectEndpointAliases, ProjectEndpointSnapshot, MAX_PROJECT_ENDPOINTS,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Network's endpoint input composed from committed Container and Cluster
 /// facts, for the ingress projection and route status.
@@ -164,6 +167,76 @@ pub(super) fn project_candidates(
     Ok(candidates)
 }
 
+/// Only publish names that are unique among the project's declared services.
+/// A service without ready replicas still blocks an ambiguous label. Bound
+/// the read by the endpoint budget and omit aliases if uniqueness cannot be
+/// determined within that budget.
+pub(crate) fn project_endpoint_aliases(
+    reader: &impl Reader,
+    snapshot: &ProjectEndpointSnapshot,
+) -> StorageResult<ProjectEndpointAliases> {
+    let serving: BTreeSet<_> = snapshot
+        .endpoints
+        .iter()
+        .map(|row| row.service_id)
+        .collect();
+    if serving.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+
+    let collection = Collection::PermanentLive {
+        project: snapshot.project,
+        resource_kind: PermanentKind::Service,
+    };
+    let mut names = BTreeMap::new();
+    let mut after = None;
+    let mut remaining = MAX_PROJECT_ENDPOINTS;
+    while remaining > 0 {
+        let limit = remaining.min(MAX_PAGE_SIZE.into());
+        let rows = reader.objects(collection, after, limit)?;
+        let count = rows.len();
+        for (object, record) in rows {
+            after = Some(object.id);
+            let Record::Resource(Resource::Permanent(value)) = record else {
+                return Err(StoreError::Corrupt);
+            };
+            if value.project != snapshot.project
+                || value.id != object.id
+                || value.spec.kind() != PermanentKind::Service
+            {
+                return Err(StoreError::Corrupt);
+            }
+            if valid_alias(&value.spec.name) {
+                names
+                    .entry(value.spec.name)
+                    .and_modify(|id| *id = None)
+                    .or_insert(Some(value.id));
+            }
+        }
+        if count < limit {
+            break;
+        }
+        remaining -= count;
+    }
+    if remaining == 0 && reader.next_object_id(collection, after)?.is_some() {
+        return Ok(BTreeMap::new());
+    }
+    Ok(names
+        .into_iter()
+        .filter_map(|(name, id)| id.filter(|id| serving.contains(id)).map(|id| (name, id)))
+        .collect())
+}
+
+fn valid_alias(name: &str) -> bool {
+    canaveral_domain_foundation::label(name)
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name != "canaveral-ingress"
+        && !name
+            .strip_prefix("svc-")
+            .and_then(|rest| rest.get(..36))
+            .is_some_and(|id| Uuid::try_parse(id).is_ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +246,99 @@ mod tests {
         node_id: Uuid::from_u128(0x10),
         incarnation: 2,
     };
+
+    fn put_dns_service(tx: &mut MemoryTransaction, project: ProjectScope, id: u128, name: &str) {
+        let id = Uuid::from_u128(id);
+        let object = obj(
+            Collection::PermanentLive {
+                project,
+                resource_kind: PermanentKind::Service,
+            },
+            id,
+        );
+        tx.put(
+            RecordKey::Subject(Subject::Object(object)),
+            Record::Resource(Resource::Permanent(Box::new(PermanentResource {
+                id,
+                project,
+                spec: PermanentSpec {
+                    schema_version: 1,
+                    name: name.into(),
+                    workload: PermanentConfig::Service(ServiceSpec {
+                        architecture: "aarch64".into(),
+                        containers: Vec::new(),
+                        replicas: 1,
+                    }),
+                },
+                version: 1,
+                generation: 1,
+                state: PermanentState::Desired,
+                managed_by: PermanentManager::Direct,
+                drift: None,
+                observed: Vec::new(),
+                conditions: Vec::new(),
+                replica_steps: Vec::new(),
+                ingress_routes: Vec::new(),
+            }))),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn project_endpoint_aliases_keep_only_unique_serving_labels_within_the_read_budget() {
+        use crate::network::ProjectEndpoint;
+        let project = project();
+        let other = ProjectScope {
+            project_id: Uuid::from_u128(4),
+            ..project
+        };
+        let mut tx = MemoryTransaction::default();
+        let technical = format!("svc-{}-0", Uuid::from_u128(11));
+        for (id, name) in [
+            (11, "web"),
+            (12, "duplicate"),
+            (13, "duplicate"),
+            (14, "1invalid"),
+            (15, &technical),
+            (16, "canaveral-ingress"),
+            (17, "waiting"),
+            (18, "svc-friendly"),
+        ] {
+            put_dns_service(&mut tx, project, id, name);
+        }
+        put_dns_service(&mut tx, other, 11, "web");
+        put_dns_service(&mut tx, other, 20, "foreign");
+        let endpoints = [11, 11, 12, 14, 15, 16, 18]
+            .into_iter()
+            .enumerate()
+            .map(|(index, id)| ProjectEndpoint {
+                service_id: Uuid::from_u128(id),
+                replica: u16::from(index == 1),
+                permit: index as u64 + 1,
+                address: std::net::Ipv4Addr::new(10, 128, 0, index as u8 + 2),
+                valid_until: 50,
+            })
+            .collect();
+        let snapshot = ProjectEndpointSnapshot {
+            version: 1,
+            project,
+            revision: Cursor(1),
+            clock: 10,
+            slices: Vec::new(),
+            endpoints,
+        };
+        let expected = BTreeMap::from([
+            ("svc-friendly".into(), Uuid::from_u128(18)),
+            ("web".into(), Uuid::from_u128(11)),
+        ]);
+        assert_eq!(project_endpoint_aliases(&tx, &snapshot).unwrap(), expected);
+        for id in 0..MAX_PROJECT_ENDPOINTS - 8 {
+            put_dns_service(&mut tx, project, 100 + id as u128, "waiting");
+        }
+        assert_eq!(project_endpoint_aliases(&tx, &snapshot).unwrap(), expected);
+        put_dns_service(&mut tx, project, 1_000_000, "web");
+        assert!(project_endpoint_aliases(&tx, &snapshot).unwrap().is_empty());
+    }
 
     fn project() -> ProjectScope {
         ProjectScope {
