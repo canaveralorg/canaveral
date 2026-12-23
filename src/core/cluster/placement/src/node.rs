@@ -298,8 +298,8 @@ pub struct NodeDefaults {
 impl Default for NodeDefaults {
     fn default() -> Self {
         Self {
-            roles: NodeRoles::default(),
-            budgets: NodeBudgets::default(),
+            roles: crate::settings::JOIN_ROLES.default,
+            budgets: crate::settings::JOIN_BUDGETS.default,
             version: 1,
         }
     }
