@@ -318,10 +318,64 @@ function stackFixture() {
     const value = answers[url.pathname.replace('/repos/owner/repo/', '')];
     return { ok: !!value, json: async () => value };
   };
-  const read = () => readFreshness({ api: 'https://example.test', token: 'fixture', repository: 'owner/repo',
-    sha: sha('7'), pr: '7', ref: 'main', requireQueue: true, request, delays: [] });
+  const read = (ref = 'main') => readFreshness({ api: 'https://example.test', token: 'fixture', repository: 'owner/repo',
+    sha: sha('7'), pr: '7', ref, requireQueue: true, request, delays: [] });
   return { answers, pull, stack, layers, read };
 }
+
+function linearStackFixture() {
+  const input = stackFixture();
+  const { answers, pull, layers } = input;
+  const [first, lower] = layers;
+  layers.shift();
+  lower.base = { ...first.base };
+  Object.assign(pull.stack, { position: 2, size: 2 });
+  answers[`commits/${sha('7')}`].parents[0].sha = lower.head.sha;
+  answers[`commits/${lower.head.sha}`] = { sha: lower.head.sha, parents: [{ sha: lower.base.sha }] };
+  answers['git/ref/heads/third'] = { object: { sha: pull.head.sha } };
+  delete answers[`commits/${sha('6')}`];
+  delete answers[`commits/${sha('5')}`];
+  delete answers['git/ref/heads/layers/first'];
+  return input;
+}
+
+test('a linear stack proves the live lower head directly against the target', async () => {
+  const { answers, read } = linearStackFixture();
+  const { tested, current } = await read();
+  assert.deepEqual(freshnessErrors(tested, current), []);
+  assert.deepEqual(current, { ref: 'main', base: sha('1'), head: sha('4'), mergeQueue: true });
+  assert.equal(tested.base, sha('1'));
+  const proof = gateProof({ repository: 'owner/repo', pr: 7, run: 17, attempt: 1, tested, ref: 'main', passed: true });
+  assert.deepEqual(proof, { version: 1, repository: 'owner/repo', pr: 7, run: 17, attempt: 1,
+    head: sha('4'), baseRef: 'second', baseSha: sha('3'), stack: { id: 80, position: 2, target: 'main' }, passed: true });
+  assert.deepEqual(await read('release'), {});
+
+  for (const rules of [[], undefined]) {
+    answers['rules/branches/main'] = rules;
+    // The scoped CLI still requires this flag even when the proof is fresh.
+    assert.notEqual((await read()).current?.mergeQueue, true);
+  }
+});
+
+for (const [label, change] of [
+  ['missing stack metadata from the API', ({ answers }) => { delete answers['stacks/8']; }],
+  ['inconsistent immediate base', ({ layers }) => { layers[1].base.sha = sha('9'); }],
+  ['moved lower head', ({ answers }) => { answers['git/ref/heads/second'].object.sha = sha('9'); }],
+  ['moved upper head', ({ answers }) => { answers['git/ref/heads/third'].object.sha = sha('9'); }],
+  ['wrong tested upper head', ({ answers }) => { answers[`commits/${sha('7')}`].parents[1].sha = sha('9'); }],
+  ['non-merge tested revision', ({ answers }) => { answers[`commits/${sha('7')}`].parents.pop(); }],
+  ['wrong lower commit', ({ answers }) => { answers[`commits/${sha('3')}`].sha = sha('9'); }],
+  ['missing lower commit', ({ answers }) => { delete answers[`commits/${sha('3')}`]; }],
+  ['wrong lower parent', ({ answers }) => { answers[`commits/${sha('3')}`].parents[0].sha = sha('9'); }],
+  ['merge in the direct lower history', ({ answers }) => { answers[`commits/${sha('3')}`].parents.push({ sha: sha('9') }); }],
+  ['wrong target in the pull metadata', ({ pull }) => { pull.stack.base.sha = sha('9'); }],
+  ['moved target branch', ({ answers }) => { answers['git/ref/heads/main'].object.sha = sha('9'); }],
+]) test('linear stack freshness refuses ' + label, async () => {
+  const input = linearStackFixture();
+  change(input);
+  const { tested, current } = await input.read();
+  assert.ok(freshnessErrors(tested, current).length);
+});
 
 test('the ready gate verifies the synthetic merge of each lower layer against the live stack', async () => {
   const { answers, read } = stackFixture();
