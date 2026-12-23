@@ -5,10 +5,9 @@
 //! driver: the local volume engine, or a substitute in tests.
 //!
 //! The host drives detached single-copy work only: Provision, Grow, Observe
-//! and Delete. It never begins Attach, Detach or ResolveDetach, because no
-//! consumer adapter can yet hand over a writer or prove its stop. A copy
-//! with an attachment grant is held with no engine call. The host allocates
-//! only on its own node, and nothing in `serve` starts it.
+//! and Delete. It leaves Attach, Detach and ResolveDetach to the consumer
+//! that owns the writer lifecycle. A copy with an attachment grant is held
+//! with no engine call. The host allocates only on its own node.
 
 #[cfg(any(test, feature = "testing"))]
 pub mod fake;

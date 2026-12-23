@@ -16140,6 +16140,24 @@ coverage:
           - canaveral_console::canvas::tests::group_projection_respects_live_member_visibility
           - canaveral_console::canvas::tests::collapsed_group_preserves_crossing_line_without_calling_member_visual
 
+  - capabilities:
+      - feature:service-local-volume-writer-lifecycle
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::storage_host::local::service::tests::writer_is_fenced_by_node_incarnation_permit_and_committed_epoch
+          - canaverald::storage_host::local::service::tests::stale_cleanup_cannot_unmount_a_new_writer
+          - canaverald::storage_host::local::service::tests::a_replayed_attach_cannot_mint_a_second_writer_handle
+          - canaverald::storage_host::local::service::filesystem::tests::initialized_filesystem_is_reused_and_never_reformatted
+          - canaverald::storage_host::local::service::filesystem::tests::failed_format_and_unmarked_data_are_held
+          - canaverald::storage_host::local::service::filesystem::tests::a_propagating_or_missing_mount_cannot_host_the_disk
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::a_service_waits_for_its_unavailable_volume_host_even_with_an_eligible_peer
+      - job: core/container
+        tests:
+          - canaveral_container::launch::tests::a_replica_uses_exactly_one_writable_binding_per_declared_volume
+
 unhosted:
   - capability: local-volume-native-writer-handoff
     reason: Requires production VM disk wiring and approved Linux and Apple guest I/O trials
