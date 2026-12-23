@@ -7,7 +7,7 @@ machine provides.
 
 The maintainers keep design and technical documentation in a private Linear
 workspace, not in this repository. The last version published here is
-[in its history](https://github.com/seventwo-studio/canaveral/tree/972464eebb1e448b35a6fbb91d24b8175377a029/docs).
+[in its history](https://github.com/seventwo-studio/canaveral/tree/c38dc0e812fe1df83f0e2f04edaff94e77fd3d6e/docs).
 
 ## Status
 

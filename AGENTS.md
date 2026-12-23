@@ -9,7 +9,7 @@ put the question to the owner. Its sibling pages cover the cluster, containers,
 databases and storage, virtual machines and agent sandboxes, device simulators,
 Canaveral OS, access and the API, testing, and releases. If you cannot open
 Linear, say so and ask; the [last version published
-here](https://github.com/seventwo-studio/canaveral/tree/972464eebb1e448b35a6fbb91d24b8175377a029/docs) is a snapshot that no
+here](https://github.com/seventwo-studio/canaveral/tree/c38dc0e812fe1df83f0e2f04edaff94e77fd3d6e/docs) is a snapshot that no
 longer changes.
 
 Do not write documentation in this repository (the owner, 23 December 2026).
