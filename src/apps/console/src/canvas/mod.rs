@@ -6,7 +6,8 @@ mod graph;
 mod provider;
 
 pub use graph::{
-    BlockView, Canvas, Connection, ConnectionId, ConnectionState, Endpoint, SubmissionId,
+    BlockPosition, BlockView, Canvas, Connection, ConnectionId, ConnectionState, Endpoint,
+    SubmissionId,
 };
 pub use provider::{
     Action, BlockId, BlockKind, BlockVisual, ConnectionRequest, Direction, Port, PortType,

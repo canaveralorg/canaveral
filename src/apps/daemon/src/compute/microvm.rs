@@ -367,6 +367,20 @@ impl LinuxMicroVm {
             });
         }
 
+        // A saved launch plan must still satisfy the current lease network policy.
+        if matches!(record.phase, Phase::Preparing)
+            && record
+                .host_spec
+                .as_ref()
+                .is_some_and(|spec| spec.network != Network::None)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Linux microVM leases require a disconnected network",
+            )
+            .into());
+        }
+
         journal::save(&path, &record)?;
         let driver = self.provider.scoped(&record.owner);
         match record.phase.clone() {

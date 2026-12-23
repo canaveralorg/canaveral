@@ -21,9 +21,27 @@ enum BlockDisplay<'a> {
     Placeholder(BlockView),
 }
 
+/// A point in canvas space, independent of the viewport.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BlockPosition {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl BlockPosition {
+    fn validate(self) -> Result<(), Refusal> {
+        if self.x.is_finite() && self.y.is_finite() {
+            Ok(())
+        } else {
+            Err(Refusal::new("This block position is not finite."))
+        }
+    }
+}
+
 struct Block {
     kind: String,
     failed: Cell<bool>,
+    position: BlockPosition,
 }
 
 impl Block {
@@ -119,6 +137,7 @@ pub struct Canvas {
     registry: Registry,
     blocks: BTreeMap<BlockId, Block>,
     connections: BTreeMap<ConnectionId, Connection>,
+    moves: Vec<(BlockId, BlockPosition)>,
 }
 
 impl Canvas {
@@ -129,20 +148,64 @@ impl Canvas {
             registry,
             blocks: BTreeMap::new(),
             connections: BTreeMap::new(),
+            moves: Vec::new(),
         }
     }
 
     /// Record a block supplied by the app. A duplicate cannot change the
     /// owner of an existing block, including one that has active connections.
     pub fn observe_block(&mut self, id: BlockId, kind: impl Into<String>) -> Result<(), Refusal> {
+        self.observe_block_at(id, kind, BlockPosition::default())
+    }
+
+    pub fn observe_block_at(
+        &mut self,
+        id: BlockId,
+        kind: impl Into<String>,
+        position: BlockPosition,
+    ) -> Result<(), Refusal> {
+        position.validate()?;
         let Entry::Vacant(entry) = self.blocks.entry(id) else {
             return Err(Refusal::new("This block ID already exists."));
         };
         entry.insert(Block {
             kind: kind.into(),
             failed: Cell::new(false),
+            position,
         });
         Ok(())
+    }
+
+    /// Canvas-local layout. Use the block's view to decide whether to draw it.
+    pub fn block_position(&self, id: BlockId) -> Option<BlockPosition> {
+        self.blocks.get(&id).map(|block| block.position)
+    }
+
+    /// Commit the final position of a drag as one undoable move.
+    pub fn move_block(&mut self, id: BlockId, position: BlockPosition) -> Result<(), Refusal> {
+        position.validate()?;
+        let block = self.movable_block(id)?;
+        if block.position != position {
+            let previous = std::mem::replace(&mut block.position, position);
+            self.moves.push((id, previous));
+        }
+        Ok(())
+    }
+
+    /// Restore the most recent move. A denied undo keeps the move in history.
+    pub fn undo_move(&mut self) -> Result<Option<BlockId>, Refusal> {
+        let Some(&(id, previous)) = self.moves.last() else {
+            return Ok(None);
+        };
+        self.movable_block(id)?.position = previous;
+        self.moves.pop();
+        Ok(Some(id))
+    }
+
+    fn movable_block(&mut self, id: BlockId) -> Result<&mut Block, Refusal> {
+        self.action(id, Action::Look)?;
+        self.action(id, Action::Move)?;
+        Ok(self.blocks.get_mut(&id).expect("authorized block exists"))
     }
 
     pub fn action(&self, id: BlockId, action: Action) -> Result<(), Refusal> {

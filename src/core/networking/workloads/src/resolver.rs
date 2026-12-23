@@ -108,7 +108,7 @@ fn valid_opt(opt: &[u8]) -> bool {
 pub enum ProjectAnswer {
     /// Committed records: handles of this host's own replicas and addresses
     /// of other hosts' replicas, in replica order. When none of them is
-    /// still live the name exists but is unavailable, and answers SERVFAIL.
+    /// live and in scope the name is unavailable, and answers SERVFAIL.
     Records(Vec<AttachmentHandle>, Vec<Ipv4Addr>),
     /// Missing, expired or untrusted evidence: SERVFAIL, so the client
     /// retries a name that may recover within seconds.
@@ -129,29 +129,6 @@ pub(crate) enum Lookup {
     /// NXDOMAIN without a rotation turn, so a stream of impossible names
     /// cannot evict the turn of a name that exists.
     Absent,
-}
-
-#[cfg(any(target_os = "linux", test))]
-impl ProjectAnswer {
-    /// `committed` returns the addresses of the handles whose exact
-    /// attachment is still live in the network view.
-    pub(crate) fn lookup(
-        self,
-        committed: impl FnOnce(&[AttachmentHandle]) -> Vec<Ipv4Addr>,
-    ) -> Lookup {
-        match self {
-            Self::Records(handles, remote) => {
-                let local = committed(&handles);
-                if local.is_empty() && remote.is_empty() {
-                    Lookup::Unavailable
-                } else {
-                    Lookup::Groups(AddressGroups { local, remote })
-                }
-            }
-            Self::Unavailable => Lookup::Unavailable,
-            Self::Absent => Lookup::Absent,
-        }
-    }
 }
 
 #[derive(Debug, Eq, PartialEq)]

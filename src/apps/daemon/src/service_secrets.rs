@@ -1,4 +1,13 @@
-use std::{fmt, io::Read, path::Path};
+use std::{
+    fmt,
+    fs::File,
+    io::{Read, Write},
+    os::{
+        fd::{AsFd, BorrowedFd},
+        unix::fs::MetadataExt,
+    },
+    path::Path,
+};
 
 use ring::{
     aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305},
@@ -59,6 +68,26 @@ impl SecretValue {
 impl fmt::Debug for SecretValue {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("SecretValue([redacted])")
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FileDeliveryError {
+    Custody(CustodyError),
+    FileUnavailable,
+}
+
+pub(crate) struct SecretFile(File);
+
+impl AsFd for SecretFile {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl fmt::Debug for SecretFile {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SecretFile([redacted])")
     }
 }
 
@@ -157,6 +186,36 @@ impl WrappingKey {
         bytes.truncate(length);
         Ok(SecretValue(bytes))
     }
+
+    /// Prepare a read-only descriptor for an already authorized service start.
+    /// The caller supplies the authorized record context and a private host
+    /// runtime directory on volatile storage.
+    pub(crate) fn materialize_file(
+        &self,
+        context: SecretContext,
+        envelope: &[u8],
+        runtime_dir: &Path,
+    ) -> Result<SecretFile, FileDeliveryError> {
+        let value = self
+            .open(context, envelope)
+            .map_err(FileDeliveryError::Custody)?;
+        let unavailable = |_| FileDeliveryError::FileUnavailable;
+        private_file::private_state_dir(runtime_dir).map_err(unavailable)?;
+        let temp = tempfile::NamedTempFile::new_in(runtime_dir).map_err(unavailable)?;
+        let reader = private_file::open_owned_credential(temp.path()).map_err(unavailable)?;
+        let (mut writer, path) = temp.into_parts();
+        path.close().map_err(unavailable)?;
+
+        // Verify both descriptors refer to the unlinked inode before writing
+        // any secret bytes. Closing the last descriptor releases the file.
+        let written = writer.metadata().map_err(unavailable)?;
+        let read = reader.metadata().map_err(unavailable)?;
+        if written.nlink() != 0 || (written.dev(), written.ino()) != (read.dev(), read.ino()) {
+            return Err(FileDeliveryError::FileUnavailable);
+        }
+        writer.write_all(value.as_bytes()).map_err(unavailable)?;
+        Ok(SecretFile(reader))
+    }
 }
 
 #[cfg(test)]
@@ -174,6 +233,13 @@ mod tests {
         value_revision: 4,
     };
     const VALUE: &[u8] = b"synthetic service secret\x00\xff";
+
+    fn private_scratch() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
+    }
 
     fn write_key(dir: &Path, byte: u8) {
         let contents = [KEY_FILE_PREFIX, &[byte; KEY_LEN]].concat();
@@ -205,6 +271,65 @@ mod tests {
         assert_eq!(format!("{value:?}"), "SecretValue([redacted])");
         let empty = key.seal(CONTEXT, &[]).unwrap();
         assert!(key.open(CONTEXT, &empty).unwrap().as_bytes().is_empty());
+    }
+
+    #[test]
+    fn materialized_secret_is_anonymous_read_only_and_redacted() {
+        let dir = private_scratch();
+        write_key(dir.path(), 5);
+        let key = WrappingKey::load(dir.path()).unwrap();
+        let sealed = key.seal(CONTEXT, VALUE).unwrap();
+        let runtime_dir = dir.path().join("runtime");
+        let mut file = key
+            .materialize_file(CONTEXT, &sealed, &runtime_dir)
+            .unwrap();
+
+        assert_eq!(format!("{file:?}"), "SecretFile([redacted])");
+        let metadata = file.0.metadata().unwrap();
+        assert_eq!(metadata.mode() & 0o7777, 0o600);
+        assert_eq!(metadata.nlink(), 0);
+        let flags = rustix::fs::fcntl_getfl(file.as_fd()).unwrap();
+        assert_eq!(
+            flags & rustix::fs::OFlags::ACCMODE,
+            rustix::fs::OFlags::RDONLY
+        );
+        assert!(rustix::io::fcntl_getfd(file.as_fd())
+            .unwrap()
+            .contains(rustix::io::FdFlags::CLOEXEC));
+        let mut actual = Vec::new();
+        file.0.read_to_end(&mut actual).unwrap();
+        assert_eq!(actual, VALUE);
+        assert!(fs::read_dir(&runtime_dir).unwrap().next().is_none());
+        drop(file);
+        assert!(fs::read_dir(&runtime_dir).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn file_materialization_refuses_a_mismatched_project_or_nonprivate_directory() {
+        let dir = private_scratch();
+        write_key(dir.path(), 5);
+        let key = WrappingKey::load(dir.path()).unwrap();
+        let sealed = key.seal(CONTEXT, VALUE).unwrap();
+        let runtime_dir = dir.path().join("runtime");
+        let other_project = SecretContext {
+            project_id: Uuid::from_u128(6),
+            ..CONTEXT
+        };
+        assert_eq!(
+            key.materialize_file(other_project, &sealed, &runtime_dir)
+                .unwrap_err(),
+            FileDeliveryError::Custody(CustodyError::InvalidEnvelope),
+        );
+        assert!(!runtime_dir.exists());
+
+        fs::create_dir(&runtime_dir).unwrap();
+        fs::set_permissions(&runtime_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            key.materialize_file(CONTEXT, &sealed, &runtime_dir)
+                .unwrap_err(),
+            FileDeliveryError::FileUnavailable,
+        );
+        assert!(fs::read_dir(&runtime_dir).unwrap().next().is_none());
     }
 
     #[test]

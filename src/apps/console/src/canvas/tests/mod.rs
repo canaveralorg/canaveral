@@ -249,6 +249,123 @@ fn every_action_has_its_own_answer_and_missing_answers_disable_it() {
 }
 
 #[test]
+fn committed_moves_undo_in_order_without_changing_connections() {
+    let (mut canvas, counter, _) = fixture();
+    let (start, end) = points();
+    let line = canvas.draft_connection(start.clone(), end.clone()).unwrap();
+    canvas.submit_connection(line).unwrap();
+    canvas
+        .finish_connection(counter.submissions.borrow()[0].0, Ok(()))
+        .unwrap();
+    let initial = BlockPosition { x: 10.0, y: -2.0 };
+    let placed_readout = BlockId(4);
+    canvas
+        .observe_block_at(placed_readout, readout::KIND, initial)
+        .unwrap();
+    let destination = BlockPosition { x: -12.5, y: 30.0 };
+
+    assert_eq!(canvas.undo_move(), Ok(None));
+    canvas.move_block(COUNTER, destination).unwrap();
+    canvas.move_block(placed_readout, destination).unwrap();
+    canvas.move_block(COUNTER, destination).unwrap();
+    assert_eq!(canvas.block_position(COUNTER), Some(destination));
+    assert_eq!(canvas.block_position(placed_readout), Some(destination));
+
+    assert_eq!(canvas.undo_move(), Ok(Some(placed_readout)));
+    assert_eq!(canvas.block_position(placed_readout), Some(initial));
+    assert_eq!(canvas.undo_move(), Ok(Some(COUNTER)));
+    assert_eq!(
+        canvas.block_position(COUNTER),
+        Some(BlockPosition::default())
+    );
+    assert_eq!(canvas.undo_move(), Ok(None));
+    assert_eq!(
+        canvas.visible_connections().next(),
+        Some((
+            line,
+            &Connection {
+                start,
+                end,
+                state: ConnectionState::Real,
+            }
+        ))
+    );
+    assert_eq!(counter.submissions.borrow().len(), 1);
+}
+
+#[test]
+fn denied_or_invalid_moves_preserve_position_and_undo_history() {
+    let (mut canvas, counter, _) = fixture();
+    let destination = BlockPosition { x: 8.0, y: 4.0 };
+    let invalid = BlockPosition {
+        x: f32::NAN,
+        y: 0.0,
+    };
+    let unknown = BlockId(9);
+    assert!(canvas.move_block(unknown, destination).is_err());
+    assert!(canvas
+        .observe_block_at(unknown, "unknown", invalid)
+        .is_err());
+    assert_eq!(canvas.block_position(unknown), None);
+    canvas.observe_block(unknown, "unknown").unwrap();
+    assert!(canvas.move_block(unknown, destination).is_err());
+    counter.action_override.replace(Some((Action::Move, None)));
+    assert!(canvas.move_block(COUNTER, destination).is_err());
+    assert_eq!(
+        canvas.block_position(COUNTER),
+        Some(BlockPosition::default())
+    );
+    assert_eq!(canvas.undo_move(), Ok(None));
+
+    counter.action_override.replace(None);
+    canvas.move_block(COUNTER, destination).unwrap();
+    assert!(canvas.move_block(COUNTER, invalid).is_err());
+    let refusal = Refusal {
+        reason: "Movement was disabled.".into(),
+        requirement: Some("Ask for access.".into()),
+    };
+    counter
+        .action_override
+        .replace(Some((Action::Move, Some(Err(refusal.clone())))));
+    assert_eq!(canvas.undo_move(), Err(refusal));
+    assert_eq!(canvas.block_position(COUNTER), Some(destination));
+    counter.action_override.replace(None);
+    assert_eq!(canvas.undo_move(), Ok(Some(COUNTER)));
+    assert_eq!(
+        canvas.block_position(COUNTER),
+        Some(BlockPosition::default())
+    );
+    assert_eq!(canvas.undo_move(), Ok(None));
+}
+
+#[test]
+fn revoking_look_blocks_move_and_undo_until_access_returns() {
+    let (mut canvas, counter, _) = fixture();
+    let destination = BlockPosition { x: 8.0, y: 4.0 };
+    canvas.move_block(COUNTER, destination).unwrap();
+
+    let refusal = Refusal::new("This block is no longer visible.");
+    counter
+        .action_override
+        .replace(Some((Action::Look, Some(Err(refusal.clone())))));
+    assert_eq!(canvas.action(COUNTER, Action::Move), Ok(()));
+    assert_eq!(
+        canvas.move_block(COUNTER, BlockPosition::default()),
+        Err(refusal.clone())
+    );
+    assert_eq!(canvas.undo_move(), Err(refusal));
+    assert_eq!(canvas.block_position(COUNTER), Some(destination));
+
+    counter.action_override.replace(None);
+    assert_eq!(canvas.undo_move(), Ok(Some(COUNTER)));
+    assert_eq!(
+        canvas.block_position(COUNTER),
+        Some(BlockPosition::default())
+    );
+    assert_eq!(canvas.undo_move(), Ok(None));
+}
+
+#[test]
 fn changed_answers_take_effect_during_a_gesture_and_before_submission() {
     let (mut canvas, counter, readout) = fixture();
     let (start, end) = points();

@@ -8519,6 +8519,7 @@ coverage:
           - agent_conformance::terminal_close_cleans_platform_process_groups
           - canaveral_agent::processes::tests::cleanup_rejects_nonpositive_process_ids
           - canaveral_agent::processes::tests::cleanup_accepts_a_leader_it_collected
+          - canaveral_agent::processes::tests::command_inspection_reports_exit_status_before_collection
           - canaveral_agent::processes::tests::unexpected_wait_error_signals_nothing_and_is_unresolved
           - canaveral_agent::processes::tests::post_spawn_setup_failure_is_tracked_and_reported
           - canaveral_agent::processes::tests::shutdown_returns_unresolved_cleanup
@@ -15161,6 +15162,12 @@ coverage:
           - canaveral_network::resolver::rotation::rotates_groups_independently_per_querier_and_name
           - canaveral_network::resolver::tests::large_service_answers_use_tcp_for_all_32_addresses
   - capabilities:
+      - feature:project-dns-remote-addresses-stay-in-the-routed-project
+    checks:
+      - job: core/project-network
+        tests:
+          - canaveral_network::tests::project_answers_keep_possible_names_unavailable_and_impossible_ones_absent
+  - capabilities:
       - feature:control-names-a-moved-mesh-plan-position-and-its-own-mesh-fetch
     checks:
       - job: core/foundation
@@ -15877,6 +15884,13 @@ coverage:
           - canaverald-bin::service_secrets::tests::missing_or_mismatched_key_fails_closed
           - canaverald-bin::service_secrets::tests::key_file_requires_exact_purpose_length_and_permissions
   - capabilities:
+      - feature:service-secret-files
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::service_secrets::tests::materialized_secret_is_anonymous_read_only_and_redacted
+          - canaverald-bin::service_secrets::tests::file_materialization_refuses_a_mismatched_project_or_nonprivate_directory
+  - capabilities:
       - feature:ingress-http01-challenge-projection
     checks:
       - job: core/foundation
@@ -16011,6 +16025,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald::compute::microvm::tests::validates_project_image_resources_and_kvm_before_provisioning
+          - canaverald::compute::microvm::tests::retry_refuses_saved_network_attachments_and_allows_cleanup
           - canaverald::compute::microvm::tests::restart_adopts_one_run_and_watchdog_enforces_the_committed_deadline
           - canaverald::compute::microvm::tests::renewal_changes_the_watchdog_deadline_and_a_stale_lease_cannot_release_it
           - canaverald::compute::microvm::tests::restart_recovers_paused_start_and_lost_resume_reply_without_repeating_either
@@ -16058,6 +16073,9 @@ coverage:
           - canaveral_console::canvas::tests::invalid_endpoints_and_port_capacity_are_checked_before_drafting
           - canaveral_console::canvas::tests::the_first_provider_refusal_is_preserved_and_absence_refuses_either_end
           - canaveral_console::canvas::tests::every_action_has_its_own_answer_and_missing_answers_disable_it
+          - canaveral_console::canvas::tests::committed_moves_undo_in_order_without_changing_connections
+          - canaveral_console::canvas::tests::denied_or_invalid_moves_preserve_position_and_undo_history
+          - canaveral_console::canvas::tests::revoking_look_blocks_move_and_undo_until_access_returns
           - canaveral_console::canvas::tests::changed_answers_take_effect_during_a_gesture_and_before_submission
           - canaveral_console::canvas::tests::missing_and_failing_providers_do_not_break_other_blocks
           - canaveral_console::canvas::tests::engine_sources_do_not_name_application_features
