@@ -311,6 +311,7 @@ impl fmt::Display for Refusal {
 #[derive(Debug)]
 pub enum Failure {
     Api(Refusal),
+    LastProjectAdmin(Refusal),
     CurrentVersion {
         refusal: Refusal,
         version: u64,
@@ -333,7 +334,9 @@ impl Failure {
             Self::Local(_) => 2,
             Self::Network | Self::ControlLeader(_) => 7,
             Self::Uncertain { .. } => 8,
-            Self::Api(refusal) | Self::CurrentVersion { refusal, .. } => match refusal.status {
+            Self::Api(refusal)
+            | Self::LastProjectAdmin(refusal)
+            | Self::CurrentVersion { refusal, .. } => match refusal.status {
                 401 | 403 => 3,
                 404 | 410 => 4,
                 409 | 412 | 428 => 5,
@@ -346,7 +349,7 @@ impl Failure {
 
     pub fn json(&self) -> Value {
         match self {
-            Self::Api(refusal) => refusal.json(),
+            Self::Api(refusal) | Self::LastProjectAdmin(refusal) => refusal.json(),
             Self::CurrentVersion { refusal, version } => {
                 let mut problem = refusal.json();
                 problem["etag"] = json!(format!("\"{version}\""));
@@ -373,6 +376,11 @@ impl fmt::Display for Failure {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Api(refusal) => refusal.fmt(out),
+            Self::LastProjectAdmin(refusal) => write!(
+                out,
+                "A project needs at least one admin ({}). Make someone else an admin first.",
+                refusal.code
+            ),
             Self::CurrentVersion { refusal, version } => {
                 write!(out, "{refusal}. Current ETag: \"{version}\"")
             }
