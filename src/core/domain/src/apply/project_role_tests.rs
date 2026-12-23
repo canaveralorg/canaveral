@@ -361,3 +361,73 @@ fn a_role_change_counts_from_the_next_command_and_keeps_what_was_built() {
     let service = permanent(f.first, PermanentKind::Service, 700);
     assert!(read_as(&f.tx, f.ben, QueryKind::Get(Subject::Object(service))).is_ok());
 }
+
+/// A command logged before schema 58 gives what it was answered with then,
+/// with its receipt. It gives nobody but a member more than the current rule.
+#[test]
+fn an_entry_logged_under_the_earlier_rule_keeps_its_result() {
+    let mut f = Projects::new();
+    let logged = |f: &mut Projects, actor, version, mutation, rules| {
+        f.sequence += 1;
+        let entry = command(actor, f.sequence, version, mutation);
+        let Outcome::V1(outcome) = apply_under(&mut f.tx, Command::V2(entry), rules).unwrap();
+        outcome
+    };
+    let earlier = ProjectRules::MembersBuild;
+    let forbidden = Applied::Rejected(ErrorCode::Forbidden);
+    let build = create_service(f.first, 700);
+    for actor in [f.operator, f.foreign] {
+        let outcome = logged(&mut f, actor, None, build.clone(), earlier);
+        assert_eq!(outcome, Applied::Rejected(ErrorCode::NotFound));
+    }
+    f.set_ben(1, ProjectRole::Viewer);
+    let ben = f.ben;
+    let viewer = logged(&mut f, ben, None, build.clone(), earlier);
+    assert_eq!(viewer, forbidden);
+    f.set_ben(2, ProjectRole::Member);
+
+    let entry = Command::V2(command(ben, 15_000, None, build));
+    let built = apply_under(&mut f.tx, entry.clone(), earlier).unwrap();
+    assert!(matches!(
+        built,
+        Outcome::V1(Applied::Resource(Resource::Permanent(_)))
+    ));
+    // The receipt is there for a repeat in the log, not for a new request.
+    assert_eq!(apply_under(&mut f.tx, entry.clone(), earlier), Ok(built));
+    assert_eq!(apply(&mut f.tx, entry), Ok(forbidden.into()));
+
+    // A member could hold the permission to publish, also once an owner
+    // stopped being one. Each edit follows the rule of its own entry.
+    let project = f.first;
+    let member_id = f.ben_id;
+    let member = obj(Collection::ProjectMembers { project }, member_id);
+    let holds = |f: &Projects| {
+        matches!(
+            f.tx.get(&RecordKey::IngressPermission(member)),
+            Ok(Some(Record::IngressPermission))
+        )
+    };
+    let permit = Mutation::SetIngressPermission {
+        member,
+        allowed: true,
+    };
+    let ada = f.ada;
+    let outcome = logged(&mut f, ada, None, permit.clone(), earlier);
+    assert!(!matches!(outcome, Applied::Rejected(_)), "{outcome:?}");
+    assert!(holds(&f));
+    f.set_ben(3, ProjectRole::Owner);
+    let demote = Mutation::EditProjectMember {
+        project,
+        member_id,
+        role: ProjectRole::Member,
+    };
+    logged(&mut f, ada, Some(4), demote.clone(), earlier);
+    assert!(holds(&f));
+    f.set_ben(5, ProjectRole::Owner);
+    logged(&mut f, ada, Some(6), demote, ProjectRules::OwnersBuild);
+    assert!(!holds(&f));
+    assert_eq!(
+        logged(&mut f, ada, None, permit, ProjectRules::OwnersBuild),
+        Applied::Rejected(ErrorCode::IngressInvalid)
+    );
+}

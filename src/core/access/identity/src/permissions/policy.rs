@@ -112,7 +112,27 @@ pub fn operator_decision(operator: bool, action: Action) -> Result<(), ErrorCode
     )
 }
 
+/// Who may build in a project. A rule belongs to the command it decided, so a
+/// command logged under the earlier rule keeps its result when it is replayed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProjectRules {
+    /// Members build too. Only for log entries from before store schema 58.
+    MembersBuild,
+    /// Only owners build (CVRL-308).
+    OwnersBuild,
+}
+
 pub fn authorise(
+    principal: Principal,
+    action: Action,
+    visibility: Visibility,
+) -> Result<(), ErrorCode> {
+    authorise_under(ProjectRules::OwnersBuild, principal, action, visibility)
+}
+
+/// [`authorise`] for a command that was logged under `rules`.
+pub fn authorise_under(
+    rules: ProjectRules,
     principal: Principal,
     action: Action,
     visibility: Visibility,
@@ -209,6 +229,13 @@ pub fn authorise(
             },
             UseProject | UseEphemeral,
         ) => true,
+        (
+            Session {
+                project: Some(ProjectRole::Member),
+                ..
+            },
+            WritePermanent | WriteVolume | WriteDatabase | PublishIngress,
+        ) => rules == ProjectRules::MembersBuild,
         (
             Session {
                 project: Some(ProjectRole::Owner),
@@ -353,6 +380,33 @@ mod tests {
                     Err(ErrorCode::Forbidden),
                     "{role:?} {action:?}"
                 );
+            }
+        }
+        // The earlier rule differs in exactly the four build actions of a
+        // member, and gives nobody else anything.
+        for action in use_actions.into_iter().chain(build_actions) {
+            for role in [
+                Some(ProjectRole::Owner),
+                Some(ProjectRole::Member),
+                Some(ProjectRole::Viewer),
+                None,
+            ] {
+                let earlier = authorise_under(
+                    ProjectRules::MembersBuild,
+                    session(role),
+                    action,
+                    Visibility::Visible,
+                );
+                let built = role == Some(ProjectRole::Member)
+                    && matches!(
+                        action,
+                        Action::WritePermanent
+                            | Action::WriteVolume
+                            | Action::WriteDatabase
+                            | Action::PublishIngress
+                    );
+                let expected = if built { Ok(()) } else { decide(role, action) };
+                assert_eq!(earlier, expected, "{role:?} {action:?}");
             }
         }
     }

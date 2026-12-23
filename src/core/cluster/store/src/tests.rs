@@ -24,7 +24,7 @@ use tempfile::tempdir;
 mod epoch;
 mod loss_timing;
 mod old_readers;
-mod project_roles;
+pub(crate) mod project_roles;
 pub(crate) mod recovery_key;
 mod replay;
 
@@ -2831,7 +2831,7 @@ pub(super) async fn protected_store(
 }
 
 /// Every record row and the change bounds, to prove a command changed nothing.
-async fn committed_rows(store: &SqliteStore) -> (Vec<(Vec<u8>, Vec<u8>)>, (u64, u64)) {
+pub(crate) async fn committed_rows(store: &SqliteStore) -> (Vec<(Vec<u8>, Vec<u8>)>, (u64, u64)) {
     store
         .database
         .run(|handle| {

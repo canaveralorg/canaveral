@@ -2092,6 +2092,7 @@ fn identity_answers_account_write_only_and_operator_queries() {
     let person = Identity::Person {
         account: id,
         operator: false,
+        rules: ProjectRules::OwnersBuild,
     };
     assert_eq!(person.account(), Some(id));
     let key = |read| Identity::Key {

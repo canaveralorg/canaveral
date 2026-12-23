@@ -37,11 +37,40 @@ fn options() -> OpenOptions {
     }
 }
 
+/// Logs commands as the first release did, without the project rule that
+/// entries name from schema 58 on. The log and snapshot goldens depend on it:
+/// a snapshot holds the digest of its last entry.
+struct FirstRelease<'a>(&'a SqliteStore);
+
+impl Store for FirstRelease<'_> {
+    async fn ephemeral_clock_available(&self) -> StorageResult<bool> {
+        self.0.ephemeral_clock_available().await
+    }
+
+    async fn propose(&self, command: Command) -> StorageResult<Outcome> {
+        self.0
+            .raft
+            .client_write(project_roles::earlier_entry(command))
+            .await
+            .map_err(|_| StoreError::Unavailable)?
+            .data
+            .ok_or(StoreError::Corrupt)
+    }
+
+    async fn read(&self, query: Query) -> ReadResult<Versioned<View>> {
+        self.0.read(query).await
+    }
+
+    async fn changes(&self, scope: Scope, cursor: Cursor) -> ReadResult<Batch> {
+        self.0.changes(scope, cursor).await
+    }
+}
+
 /// A store created with the journal's identity and the whole journal
 /// applied, with the transcript it recorded.
 async fn first_release_store(path: &Path) -> (SqliteStore, Transcript) {
     let store = SqliteStore::create(path, options()).await.unwrap();
-    let transcript = record_transcript(&store, &first_release_journal()).await;
+    let transcript = record_transcript(&FirstRelease(&store), &first_release_journal()).await;
     (store, transcript)
 }
 

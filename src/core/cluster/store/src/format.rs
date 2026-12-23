@@ -5,6 +5,13 @@
 //! a node on the earlier rule would accept commands this one refuses. The
 //! formats change together, so earlier binaries refuse the store, its
 //! snapshots and its peers instead of diverging from them.
+//!
+//! From schema 58 on, a command's log entry names the project rule it was
+//! proposed under. An entry without one is from before and keeps the earlier
+//! rule: it may have been answered while its rows were still unflushed. The
+//! entry alone decides, so voters that applied different prefixes before the
+//! upgrade still agree. Older entries are read as they are, so the log keeps
+//! its format number.
 pub(crate) const SCHEMA_VERSION: u32 = 58;
 pub(crate) const RAFT_FORMAT: u32 = 47;
 pub(crate) const SNAPSHOT_FORMAT: &str = "CNVSNP46";
