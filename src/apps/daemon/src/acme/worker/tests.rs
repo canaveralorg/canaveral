@@ -1143,7 +1143,7 @@ async fn leader_resumes_known_orders_and_reconciles_a_lost_finalise_reply() {
 }
 
 #[tokio::test]
-async fn worker_keeps_the_current_certificate_when_a_renewal_is_not_yet_valid() {
+async fn worker_waits_for_the_same_renewal_certificate_to_become_valid() {
     let fixture = Fixture::start().await;
     let authority = Authority::default();
     let original = HostnameCertificateLifetime {
@@ -1151,7 +1151,7 @@ async fn worker_keeps_the_current_certificate_when_a_renewal_is_not_yet_valid() 
         expires_at: AT + 960,
     };
 
-    async fn finish_order(
+    async fn finalise_order(
         fixture: &Fixture,
         authority: &Authority,
         lifetime: HostnameCertificateLifetime,
@@ -1171,54 +1171,69 @@ async fn worker_keeps_the_current_certificate_when_a_renewal_is_not_yet_valid() 
         );
         fixture.tick(authority).await.unwrap();
         assert_eq!(fixture.order().await.1.unwrap().state, State::Finalised);
-        fixture.tick(authority).await.unwrap();
     }
 
-    finish_order(&fixture, &authority, original).await;
+    finalise_order(&fixture, &authority, original).await;
+    fixture.tick(&authority).await.unwrap();
     assert_eq!(fixture.status().await.expires_at, Some(original.expires_at));
     let renew_at = original.renew_at().unwrap();
     fixture.advance_to(renew_at).await;
-    let replacement_expiry = renew_at + 1200;
-    finish_order(
-        &fixture,
-        &authority,
-        HostnameCertificateLifetime {
-            not_before: renew_at + 1,
-            expires_at: replacement_expiry,
-        },
-    )
-    .await;
+    let ca_clock_offset = MIN_RETRY_SECONDS * 3;
+    let replacement = HostnameCertificateLifetime {
+        not_before: renew_at + ca_clock_offset,
+        expires_at: renew_at + 1200,
+    };
+    finalise_order(&fixture, &authority, replacement).await;
 
-    let status = fixture.status().await;
-    assert_eq!(status.state, HostnameCertificateState::Ready);
-    assert_eq!(status.expires_at, Some(original.expires_at));
-    assert_eq!(status.failure_reason, Some(Failure::CertificateRejected));
+    let finalised = fixture.order().await.1.unwrap();
+    assert!(finalised.pending_key.is_some());
+    let commits = Mutex::new(Vec::new());
+    let mut retries = RouteRetries::default();
+    for (at, delay) in [
+        (renew_at, MIN_RETRY_SECONDS),
+        (renew_at + MIN_RETRY_SECONDS, MIN_RETRY_SECONDS * 2),
+    ] {
+        fixture.advance_to(at).await;
+        let scheduler = fixture.recording_scheduler(&commits).await;
+        assert_eq!(
+            tick_scheduler(&scheduler, &authority, &mut retries).await,
+            Err(AuthorityError::Unavailable),
+        );
+        assert!(!retries.ready(fixture.route, finalised.attempt_id, at + delay - 1));
+        fixture.advance_to(at + delay - 1).await;
+        tick_scheduler(&scheduler, &authority, &mut retries)
+            .await
+            .unwrap();
+        assert!(commits.lock().unwrap().is_empty());
+        let (claim, order) = fixture.order().await;
+        assert_eq!(claim.order_attempt, Some(finalised.attempt_id));
+        assert_eq!(order.unwrap(), finalised);
+        let status = fixture.status().await;
+        assert_eq!(status.state, HostnameCertificateState::Renewing);
+        assert_eq!(status.expires_at, Some(original.expires_at));
+        assert_eq!(status.failure_reason, None);
+    }
+
+    fixture.advance_to(replacement.not_before).await;
+    fixture
+        .tick_with_retries(&authority, &mut retries)
+        .await
+        .unwrap();
     let (claim, order) = fixture.order().await;
     assert!(claim.order_attempt.is_none());
-    let failed = order.unwrap();
-    assert_eq!(failed.state, State::Failed);
-    assert!(failed.pending_key.is_none());
-    let retry_at = renew_at + canaveral_domain::HOSTNAME_ORDER_RETRY_SECONDS;
-    assert_eq!(failed.retry_at, Some(retry_at));
-    fixture.advance_to(retry_at - 1).await;
-    fixture.tick(&authority).await.unwrap();
-    assert_eq!(authority.0.lock().unwrap().creates, 2);
-
-    fixture.advance_to(retry_at).await;
-    finish_order(
-        &fixture,
-        &authority,
-        HostnameCertificateLifetime {
-            not_before: retry_at,
-            expires_at: replacement_expiry,
-        },
-    )
-    .await;
+    let completed = order.unwrap();
+    assert_eq!(completed.state, State::CertificateStored);
+    assert_eq!(completed.attempt_id, finalised.attempt_id);
     let status = fixture.status().await;
     assert_eq!(status.state, HostnameCertificateState::Ready);
-    assert_eq!(status.expires_at, Some(replacement_expiry));
+    assert_eq!(status.expires_at, Some(replacement.expires_at));
     assert_eq!(status.failure_reason, None);
-    assert_eq!(authority.0.lock().unwrap().creates, 3);
+    assert!(retries.0.is_empty());
+    {
+        let state = authority.0.lock().unwrap();
+        assert_eq!(state.creates, 2);
+        assert_eq!(state.finalises, 2);
+    }
     fixture.store.shutdown().await.unwrap();
 }
 

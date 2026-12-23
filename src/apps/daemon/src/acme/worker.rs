@@ -614,12 +614,16 @@ impl<C: OrderControl> Scheduler<'_, C> {
         let update = match update {
             Ok(update @ Update::StoreCertificate { lifetime, .. }) => {
                 let at = self.control.clock().await?;
-                if lifetime.not_before <= at && at < lifetime.expires_at {
-                    update
-                } else {
+                if lifetime.expires_at <= at || lifetime.renew_at().is_none() {
                     Update::Fail {
                         reason: Failure::CertificateRejected,
                     }
+                } else if at < lifetime.not_before {
+                    // Retry the same finalised order with the usual backoff. A
+                    // replacement order would see the same clock offset.
+                    return Err(AuthorityError::Unavailable);
+                } else {
+                    update
                 }
             }
             Ok(update) => update,
