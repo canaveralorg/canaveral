@@ -21,7 +21,10 @@ pub const DELETE_INTRO: &str = "The virtual machine is marked for deletion, and 
 
 pub const ARCHITECTURE: &str = "Architecture";
 pub const PLATFORM: &str = "Platform";
-pub const IMAGE: &str = "Image ID (install media for Windows)";
+pub const IMAGE: &str = "Image ID";
+pub const WINDOWS_MEDIA: &str =
+    "Supply your own Windows ISO for the selected architecture. Enter its registered install media image ID above.";
+pub const OPEN_WINDOWS_ISO: &str = "Open Microsoft’s Windows 11 ISO page";
 pub const RESOURCES: &str =
     "Resources: CPU millicores, memory, disk and GPU memory, separated by commas";
 pub const SECRETS: &str = "Secret IDs (optional), separated by commas";

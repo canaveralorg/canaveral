@@ -240,6 +240,49 @@ async fn a_virtual_machine_is_created_from_the_form(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn windows_install_media_guidance_follows_the_vm_form(cx: &mut TestAppContext) {
+    let fixture = Fixture::signed_in();
+    let (window, _) = on_vms(cx, &fixture).await;
+    click(cx, window, "new-vm");
+    assert!(!spoken(cx, window).contains(words::WINDOWS_MEDIA));
+
+    click(cx, window, "platform-windows");
+    let tree = spoken(cx, window);
+    assert!(tree.contains(words::WINDOWS_MEDIA), "{tree}");
+    assert!(tree.contains(words::OPEN_WINDOWS_ISO), "{tree}");
+    assert_eq!(cx.opened_url(), None);
+    click(cx, window, "open-windows-iso");
+    let x64 = "https://www.microsoft.com/en-us/software-download/windows11";
+    assert_eq!(cx.opened_url().as_deref(), Some(x64));
+
+    click(cx, window, "architecture-aarch64");
+    assert_eq!(cx.opened_url().as_deref(), Some(x64));
+    click(cx, window, "open-windows-iso");
+    let arm64 = "https://www.microsoft.com/en-us/software-download/windows11arm64";
+    assert_eq!(cx.opened_url().as_deref(), Some(arm64));
+    click(cx, window, "platform-macos");
+    let tree = spoken(cx, window);
+    assert!(!tree.contains(words::WINDOWS_MEDIA), "{tree}");
+    assert!(!tree.contains(words::OPEN_WINDOWS_ISO), "{tree}");
+    click(cx, window, "cancel");
+
+    let mut vm = common::builder();
+    vm["spec"]["workload"]["config"]["architecture"] = json!("aarch64");
+    vm["spec"]["workload"]["config"]["boot"] = json!({
+        "platform": "windows", "installMedia": { "id": IMAGE }, "uefi": true, "vtpm": true
+    });
+    fixture.api.reply("getVm", FakeResponse::new(200, vm));
+    click(cx, window, format!("open-{BUILDER}"));
+    click(cx, window, "edit");
+    let tree = spoken(cx, window);
+    assert!(tree.contains(words::WINDOWS_MEDIA), "{tree}");
+    assert!(tree.contains(words::OPEN_WINDOWS_ISO), "{tree}");
+    assert_eq!(cx.opened_url().as_deref(), Some(arm64));
+    assert_eq!(count(&fixture, "createVm"), 0);
+    assert_eq!(count(&fixture, "editVm"), 0);
+}
+
+#[gpui_kit::test]
 async fn a_form_that_does_not_check_out_sends_nothing(cx: &mut TestAppContext) {
     let fixture = Fixture::signed_in();
     let (window, shell) = on_vms(cx, &fixture).await;

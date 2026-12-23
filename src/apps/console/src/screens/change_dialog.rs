@@ -15,8 +15,8 @@ use std::{cell::RefCell, ops::Deref, rc::Rc};
 
 use canaveral_sdk::{Error, ErrorCode, Secret};
 use gpui_kit::{
-    div, prelude::FluentBuilder as _, App, AppContext as _, Context, Entity, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window,
+    div, prelude::FluentBuilder as _, AnyElement, App, AppContext as _, Context, Entity,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window,
 };
 
 use super::secret_dialog;
@@ -56,12 +56,16 @@ pub struct CheckSpec {
     pub checked: bool,
 }
 
+/// Help shown for the current choice selections, when relevant.
+pub type ChoiceHelp = fn(&[ChoiceSpec], &App) -> Option<AnyElement>;
+
 /// What a form has besides its text fields: choices, and boxes to tick under
 /// a name.
 #[derive(Default)]
 pub struct Form {
     pub choices: Vec<ChoiceSpec>,
     pub checks: (&'static str, Vec<CheckSpec>),
+    pub choice_help: Option<ChoiceHelp>,
 }
 
 /// What the form holds when it is sent: what the fields hold, in order, which
@@ -143,6 +147,7 @@ pub struct ChangeDialog {
     clear_on_refusal: bool,
     fields: Vec<Field>,
     choices: Vec<ChoiceSpec>,
+    choice_help: Option<ChoiceHelp>,
     checks: (&'static str, Vec<CheckSpec>),
     stage: Stage,
     mutation: Option<MutationId>,
@@ -263,6 +268,7 @@ impl ChangeDialog {
             clear_on_refusal: change.clear_on_refusal,
             fields,
             choices: form.choices,
+            choice_help: form.choice_help,
             checks: form.checks,
             stage: Stage::Editing(None),
             mutation: None,
@@ -515,6 +521,7 @@ impl Render for ChangeDialog {
             .child(kit::paragraphs("intro", vec![self.intro.into()], cx))
             .children(self.fields.iter().map(|field| field.render(cx)))
             .children(choices)
+            .children(self.choice_help.and_then(|help| help(&self.choices, cx)))
             .when(!checks.is_empty(), |this| {
                 this.child(kit::group("checks", checks_name, checks, cx))
             })

@@ -7969,6 +7969,12 @@ coverage:
           - keys::a_project_without_keys_says_so
           - keys::a_key_shows_its_details
   - capabilities:
+      - feature:console-windows-install-media-guidance
+    checks:
+      - job: core/console
+        tests:
+          - vms::windows_install_media_guidance_follows_the_vm_form
+  - capabilities:
       - feature:console-virtual-machines
     checks:
       - job: core/console
