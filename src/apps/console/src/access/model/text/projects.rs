@@ -14,7 +14,7 @@ pub const LIST: &str = "Projects";
 pub const LOADING: &str = "Loading projects…";
 pub const EMPTY: &str = "This organisation has no project that you can see.";
 pub const NEW: &str = "New project";
-pub const NEW_INTRO: &str = "You become the first owner of the new project.";
+pub const NEW_INTRO: &str = "You become the first admin of the new project.";
 pub const CREATE: &str = "Create";
 pub const OPEN: &str = "Open";
 pub const RENAME: &str = "Rename";
@@ -36,15 +36,12 @@ pub const GRANTS_LIST: &str = "People with access";
 pub const GRANTS_LOADING: &str = "Loading who has access…";
 pub const GRANTS_EMPTY: &str = "Nobody has access to this project.";
 pub const GRANT: &str = "Grant access";
-pub const GRANT_INTRO: &str =
-    "Choose a member of the organisation and the role they get in this project.";
 pub const MEMBER: &str = "Member";
 pub const CANDIDATES_LOADING: &str = "Loading the members who can get access…";
 pub const CANDIDATES_EMPTY: &str = "Every member of the organisation has access already.";
 pub const ROLE: &str = "Role";
 pub const CHANGE_ROLE: &str = "Change role";
-pub const CHANGE_ROLE_INTRO: &str =
-    "An owner manages the project, its access and its keys. A member uses it. A viewer only reads it.";
+pub const ROLE_INTRO: &str = "Members can use project apps and borrow environments within the project's limits. Admins can also build, read logs, and manage project access and keys.";
 pub const REMOVE: &str = "Remove";
 pub const REMOVE_TITLE: &str = "Remove access";
 pub const REMOVE_INTRO: &str =
@@ -72,8 +69,8 @@ pub const REVOKE_TITLE: &str = "Revoke key";
 pub const REVOKE_INTRO: &str = "Programs that use this key stop working. This cannot be undone.";
 pub const REVOKE_SUBMIT: &str = "Revoke key";
 
-/// The options of a role in a project, in order.
-pub const ROLES: [ProjectRole; 3] = [ProjectRole::Owner, ProjectRole::Member, ProjectRole::Viewer];
+/// Roles that can be assigned from the Console, in picker order.
+pub const ASSIGNABLE_ROLES: [ProjectRole; 2] = [ProjectRole::Owner, ProjectRole::Member];
 
 /// What a key may be allowed to do, in order.
 pub const ACTIONS: [KeyAction; 3] = [
@@ -84,11 +81,11 @@ pub const ACTIONS: [KeyAction; 3] = [
 
 pub fn role(role: &ProjectRole) -> &'static str {
     match role {
-        ProjectRole::Owner => "Owner",
+        ProjectRole::Owner => "Admin",
         ProjectRole::Member => "Member",
         ProjectRole::Viewer => "Viewer",
         // A role that this version does not know.
-        ProjectRole::Unknown(_) => "Other role",
+        ProjectRole::Unknown(_) => "Unknown role",
     }
 }
 
@@ -163,8 +160,13 @@ mod tests {
 
     #[test]
     fn roles_and_actions_read_well() {
+        assert_eq!(role(&ProjectRole::Owner), "Admin");
+        assert_eq!(role(&ProjectRole::Member), "Member");
         assert_eq!(role(&ProjectRole::Viewer), "Viewer");
-        assert_eq!(role(&ProjectRole::Unknown("auditor".into())), "Other role");
+        assert_eq!(
+            role(&ProjectRole::Unknown("auditor".into())),
+            "Unknown role"
+        );
         assert_eq!(actions(&[]), "Nothing yet");
         assert_eq!(
             actions(&[KeyAction::ProjectRead, KeyAction::PermanentWrite]),
