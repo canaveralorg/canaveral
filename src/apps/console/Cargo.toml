@@ -12,6 +12,10 @@ repository = "https://github.com/seventwo-studio/canaveral"
 # Matches src/apps/console/rust-toolchain.toml.
 rust-version = "1.100"
 
+[features]
+# Opt in with an absolute CANAVERAL_CONSOLE_TEST_DAEMON path to canaverald.
+daemon-integration = []
+
 [dependencies]
 # GPUI Kit pins GPUI exactly. Keep its default backend, the official GPUI: the
 # optional `gpui-fast` is a fork. Only `src/kit/` may name this crate's

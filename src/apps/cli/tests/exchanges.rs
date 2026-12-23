@@ -74,9 +74,13 @@ impl Session {
     }
 
     async fn run(&self, args: &[&str]) -> Output {
+        self.run_with_output("json", args).await
+    }
+
+    async fn run_with_output(&self, output: &str, args: &[&str]) -> Output {
         let mut command = Command::new(CLI);
         command
-            .args(["--output", "json", "--api", &self.origin, "--session-file"])
+            .args(["--output", output, "--api", &self.origin, "--session-file"])
             .arg(&self.file)
             .args(args)
             .stdin(Stdio::null());
@@ -165,7 +169,7 @@ async fn the_cli_replays_the_first_release_corpus() {
             create["name"].as_str().unwrap(),
             "--id",
             &project,
-            "--first-owner",
+            "--first-admin",
             create["firstOwnerId"].as_str().unwrap(),
         ])
         .await;
@@ -207,6 +211,114 @@ async fn the_cli_replays_the_first_release_corpus() {
             assert_eq!(problem["code"], body(name)["code"], "{name}");
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_admin_and_member_commands_keep_the_existing_wire_roles() {
+    use axum::{
+        body::Bytes,
+        http::{HeaderMap, Method, Uri},
+        routing::any,
+        Router,
+    };
+
+    let [organisation, project, member] = ids("createProjectMember").try_into().unwrap();
+    let path = format!("/organisations/{organisation}/projects/{project}/members/{member}");
+    let problem = json!({
+        "type": "urn:canaveral:problem:last_owner",
+        "title": "At least one owner is required",
+        "status": 409,
+        "code": "last_owner",
+    });
+    let api = Replay::start_with(|state| {
+        let problem = problem.clone();
+        let handler = move |method: Method, uri: Uri, headers: HeaderMap, bytes: Bytes| {
+            state.take(&method, &uri, &headers, &bytes);
+            let response = if headers
+                .get("if-match")
+                .is_some_and(|version| version == "\"3\"")
+            {
+                json!({
+                    "status": 409,
+                    "headers": {"content-type": "application/problem+json"},
+                    "body": problem,
+                })
+            } else {
+                let request: Value = serde_json::from_slice(&bytes).unwrap();
+                let mut answer = body("createProjectMember").clone();
+                answer["role"] = request["role"].clone();
+                json!({
+                    "status": if method == Method::PUT { 201 } else { 200 },
+                    "headers": {"content-type": "application/json"},
+                    "body": answer,
+                })
+            };
+            async move { replay::respond(&json!({"response": response})) }
+        };
+        Router::new().route(&format!("/api/v1{path}"), any(handler))
+    })
+    .await;
+    let session = Session::new(&api);
+    let scope = [
+        "member",
+        "--organisation",
+        &organisation,
+        "--project",
+        &project,
+    ];
+    let organisation_member = body("createProjectMember")["organisationMemberId"]
+        .as_str()
+        .unwrap();
+    for (role, wire) in [("admin", "owner"), ("member", "member")] {
+        let mut grant = scope.to_vec();
+        grant.extend([
+            "create",
+            "--id",
+            &member,
+            "--organisation-member",
+            organisation_member,
+            role,
+        ]);
+        let created = session.ok(&grant).await;
+        let [request] = api.requests().try_into().unwrap();
+        assert_eq!(request["method"], "PUT");
+        assert_eq!(request["path"], path);
+        assert_eq!(
+            request["body"],
+            json!({"organisationMemberId": organisation_member, "role": wire})
+        );
+        assert_eq!(created["role"], wire);
+
+        let mut edit = scope.to_vec();
+        edit.extend(["update", &member, "--version", "1", role]);
+        let updated = session.ok(&edit).await;
+        let [request] = api.requests().try_into().unwrap();
+        assert_eq!(request["method"], "PATCH");
+        assert_eq!(request["path"], path);
+        assert_eq!(request["headers"]["if-match"], "\"1\"");
+        assert_eq!(request["body"], json!({"role": wire}));
+        assert_eq!(updated["role"], wire);
+    }
+
+    let mut demote = scope.to_vec();
+    demote.extend(["update", &member, "--version", "3", "member"]);
+    let refused = session.run(&demote).await;
+    assert_eq!(refused.status.code(), Some(5));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&refused.stderr).unwrap(),
+        problem
+    );
+    let refused = session.run_with_output("text", &demote).await;
+    assert_eq!(refused.status.code(), Some(5));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("Make someone else an admin first."));
+    assert_eq!(api.requests().len(), 2);
+
+    let refused = session
+        .run(&["member", "--organisation", &organisation, "create", "admin"])
+        .await;
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("admin requires --project"));
+    assert!(api.requests().is_empty());
 }
 
 /// The MCP server reads an ephemeral request through the same SDK call.

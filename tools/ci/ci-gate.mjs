@@ -167,7 +167,7 @@ const branchTip = async (get, name) =>
 
 // Actions uses the stack's target as GITHUB_BASE_REF. The REST pull names
 // the preceding layer instead. Walk the tested merge's first-parent chain
-// back to the target, checking each second parent against the live branch.
+// back to the target, checking each layer against its live branch.
 async function stackBase(get, pull, pr, ref, base) {
   const meta = pull.stack;
   if (!Number.isSafeInteger(meta?.number) || !Number.isSafeInteger(meta.id) || meta.base?.ref !== ref
@@ -184,15 +184,27 @@ async function stackBase(get, pull, pr, ref, base) {
   if (prefix.some(layer => !['open', 'closed'].includes(layer?.state))) return;
   const layers = prefix.filter(layer => layer.state === 'open');
   if (layers.length < 2) return;
+  // GitHub can merge directly over the live predecessor when the stack
+  // is linear. In that case each lower head must be a single commit on
+  // its advertised base, all the way back to the target.
+  const linear = base === pull.base.sha;
+  if (linear && (!top.head.ref || top.head.ref !== pull.head.ref
+      || await branchTip(get, top.head.ref) !== top.head.sha)) return;
   for (let i = layers.length - 1; i > 0; i--) {
-    const { head } = layers[i - 1];
+    const lower = layers[i - 1];
+    const { head } = lower;
     const expected = layers[i].base;
     if (!head?.ref || head.ref !== expected?.ref || head.sha !== expected.sha
-        || !/^[\da-f]{40}$/i.test(base) || !/^[\da-f]{40}$/i.test(head.sha)) return;
-    const merge = await get(`commits/${base}`);
-    if (merge?.parents?.length !== 2 || merge.parents[1].sha !== head.sha
+        || !/^[\da-f]{40}$/i.test(base) || !/^[\da-f]{40}$/i.test(head.sha)
         || await branchTip(get, head.ref) !== head.sha) return;
-    base = merge.parents[0].sha;
+    const commit = await get(`commits/${base}`);
+    const parents = commit?.parents;
+    if (!Array.isArray(parents)) return;
+    if (linear) {
+      if (base !== head.sha || commit.sha !== base || parents.length !== 1
+          || parents[0]?.sha !== lower.base?.sha || !/^[\da-f]{40}$/i.test(parents[0]?.sha)) return;
+    } else if (parents.length !== 2 || parents[1]?.sha !== head.sha) return;
+    base = parents[0]?.sha;
   }
   if (layers[0].base?.ref === ref && layers[0].base.sha === base && meta.base.sha === base) return base;
 }

@@ -12,6 +12,7 @@ mod container;
 use storage::database;
 mod endpoint_projection;
 mod environment;
+pub(crate) use environment::memory_assignment_ids;
 pub(crate) mod execution;
 use identity::lease_key;
 pub use identity::lease_key::LeaseCredential;
@@ -34,6 +35,7 @@ pub use maintenance::{
 use mutation::{mutation_access, prepare, LeaseGeneration, Plan};
 // Identity's names stay reachable under `apply` so sibling modules keep compiling
 // unchanged.
+pub(crate) use endpoint_projection::project_endpoint_aliases;
 pub use identity::validate_setup_note;
 use identity::{check, check_watch, identify, project_member_name, Identity, Target};
 
@@ -461,6 +463,14 @@ pub enum Record {
 pub trait Reader {
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>>;
 
+    /// At most `limit` ephemeral lease assignment IDs in ascending UUID order,
+    /// strictly after `after` if supplied. This reads only the assignment index.
+    fn ephemeral_assignment_ids(
+        &self,
+        after: Option<Uuid>,
+        limit: usize,
+    ) -> StorageResult<Vec<Uuid>>;
+
     /// Applied roster evidence supplied by the consensus adapter for this
     /// renewal. Standalone callers continue to use the admission's roster.
     fn renewal_roster(&self) -> Option<crate::persistence::RenewalRosterEvidence> {
@@ -505,6 +515,14 @@ impl<T: Reader + ?Sized> Reader for &T {
 
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>> {
         T::get(self, key)
+    }
+
+    fn ephemeral_assignment_ids(
+        &self,
+        after: Option<Uuid>,
+        limit: usize,
+    ) -> StorageResult<Vec<Uuid>> {
+        T::ephemeral_assignment_ids(self, after, limit)
     }
 
     fn renewal_roster(&self) -> Option<crate::persistence::RenewalRosterEvidence> {
@@ -1590,6 +1608,10 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             scheduler_control(reader, identity)?;
             View::EphemeralAdmission(environment::choose(reader, at)?)
         }
+        QueryKind::ScanEphemeralExpiry(cursor) => {
+            scheduler_control(reader, identity)?;
+            View::EphemeralExpiry(environment::scan_expiry(reader, at, cursor)?)
+        }
         QueryKind::RecoveryKey => {
             check(
                 reader,
@@ -1640,6 +1662,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
         QueryKind::PlanVolume { object } => storage::plan_volume(reader, identity, object)?,
         QueryKind::VolumeRecovery { object } => storage::recovery(reader, identity, object)?,
         QueryKind::VolumeCopy { object } => storage::copy_view(reader, identity, object)?,
+        QueryKind::VolumeScan { after } => storage::volume_scan(reader, identity, after)?,
         QueryKind::VolumeEngineFloor { volume_id } => {
             storage::engine_floor(reader, identity, volume_id)?
         }

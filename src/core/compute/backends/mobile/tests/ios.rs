@@ -406,6 +406,84 @@ fn memory_admission_waits_before_provisioning_but_never_blocks_cleanup() {
 }
 
 #[test]
+fn workers_take_a_new_memory_sample_only_after_the_previous_boot_is_ready() {
+    let lab = lab();
+    let (first, first_lease) = leased();
+    let (next, next_lease) = leased();
+    let (ended, _) = leased();
+    let next_grant = grant(next_lease, 1, 240.0);
+    lab.world.during(" create ", {
+        let world = lab.world.clone();
+        let next = next.clone();
+        move || {
+            let worker = Lab {
+                driver: driver(&world, true),
+                world,
+            };
+            // The first worker has sampled memory but has not written a launch yet.
+            let error = worker.run(&next, next_grant).unwrap_err();
+            assert_eq!(error.code, Code::Busy);
+            assert!(error.retryable());
+            assert_eq!(worker.world.calls("vm_stat"), 1);
+            assert!(worker.driver.stop(&ended).unwrap().fenced);
+            worker.remove(&ended).unwrap();
+        }
+    });
+    let first_grant = grant(first_lease, 1, 240.0);
+    assert_eq!(lab.run(&first, first_grant).unwrap().phase, Phase::Starting);
+
+    // The supervisor returned and the starting worker can go away.
+    let lab = Lab {
+        driver: driver(&lab.world, true),
+        ..lab
+    };
+    assert_eq!(code(lab.run(&next, next_grant)), Code::Busy);
+    assert_eq!(lab.world.calls("vm_stat"), 1);
+    assert!(!lab.world.storage(next.machine_id).exists());
+    assert_eq!(lab.world.boots(), 1);
+
+    lab.world.set_simulator_state(first.machine_id, "Booted");
+    assert_eq!(lab.run(&first, first_grant).unwrap().phase, Phase::Ready);
+    lab.world.state().vm_stat = memory_pages(0, 0, 0);
+    assert_eq!(code(lab.run(&next, next_grant)), Code::NoMemory);
+    assert_eq!(lab.world.calls("vm_stat"), 2);
+    assert_eq!(lab.world.boots(), 1);
+    lab.world.state().vm_stat = memory_pages(524_288, 0, 0);
+    assert_eq!(lab.run(&next, next_grant).unwrap().phase, Phase::Starting);
+    assert_eq!(lab.world.boots(), 2);
+}
+
+#[test]
+fn an_uncertain_boot_holds_off_new_starts_until_stop_is_proven() {
+    let lab = lab();
+    let (first, first_lease) = leased();
+    let (next, next_lease) = leased();
+    lab.world.state().launching = Launching::Vanishes;
+    assert_eq!(
+        code(lab.run(&first, grant(first_lease, 1, 240.0))),
+        Code::LaunchUnknown
+    );
+    let lab = Lab {
+        driver: driver(&lab.world, true),
+        ..lab
+    };
+    let next_grant = grant(next_lease, 1, 240.0);
+    assert_eq!(code(lab.run(&next, next_grant)), Code::Busy);
+    assert_eq!(lab.world.calls("vm_stat"), 1);
+    assert_eq!(lab.phase(&first), Phase::Stopping);
+    assert_eq!(code(lab.run(&next, next_grant)), Code::Busy);
+    lab.world.state().tree = TreeState::Absent;
+    lab.world.state().tree_observed = false;
+    lab.settle(&first);
+    // Stop proof suffices while the old storage still exists.
+    assert!(lab.world.storage(first.machine_id).exists());
+    lab.world.state().launching = Launching::Works;
+    assert_eq!(lab.run(&next, next_grant).unwrap().phase, Phase::Starting);
+    assert_eq!(lab.world.calls("vm_stat"), 2);
+    lab.remove(&first).unwrap();
+}
+
+#[test]
 fn configuration_that_cannot_work_is_refused() {
     let world = World::new();
     let build = |change: fn(&mut IosConfig)| {

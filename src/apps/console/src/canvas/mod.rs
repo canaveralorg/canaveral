@@ -6,12 +6,15 @@ mod graph;
 mod provider;
 
 pub use graph::{
-    BlockView, Canvas, Connection, ConnectionId, ConnectionState, Endpoint, SubmissionId,
+    BlockPosition, BlockView, Canvas, Connection, ConnectionId, ConnectionState, Endpoint,
+    SubmissionId,
 };
 pub use provider::{
     Action, BlockId, BlockKind, BlockVisual, ConnectionRequest, Direction, Port, PortType,
     Provider, Refusal, RegistrationError, Registry, Zoom,
 };
+
+pub use graph::{DisplayConnection, DisplayEndpoint, DisplayNode, GroupId};
 
 #[cfg(test)]
 mod tests;

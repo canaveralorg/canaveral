@@ -845,6 +845,39 @@ impl SqliteStore {
         caller: canaveral_domain::NodeActor,
         consumer: canaveral_domain::PermanentWork,
     ) -> canaveral_domain::ReadResult<canaveral_domain::network::ProjectEndpointSnapshot> {
+        self.read_project_endpoints_scoped(expected, caller, consumer, |_, snapshot| Ok(snapshot))
+            .await
+    }
+
+    /// The opt-in node read, with aliases derived inside the same snapshot.
+    pub async fn read_project_endpoints_with_aliases(
+        &self,
+        expected: Revision,
+        caller: canaveral_domain::NodeActor,
+        consumer: canaveral_domain::PermanentWork,
+    ) -> canaveral_domain::ReadResult<(
+        canaveral_domain::network::ProjectEndpointSnapshot,
+        canaveral_domain::network::ProjectEndpointAliases,
+    )> {
+        self.read_project_endpoints_scoped(expected, caller, consumer, |rows, snapshot| {
+            let aliases = canaveral_domain::network::project_endpoint_aliases(rows, &snapshot)?;
+            Ok((snapshot, aliases))
+        })
+        .await
+    }
+
+    async fn read_project_endpoints_scoped<T: Send + 'static>(
+        &self,
+        expected: Revision,
+        caller: canaveral_domain::NodeActor,
+        consumer: canaveral_domain::PermanentWork,
+        project: impl FnOnce(
+                &crate::records::Rows<'_>,
+                canaveral_domain::network::ProjectEndpointSnapshot,
+            ) -> StorageResult<T>
+            + Send
+            + 'static,
+    ) -> canaveral_domain::ReadResult<T> {
         use canaveral_domain::ErrorCode;
         let unavailable = ErrorCode::ServiceClockUnavailable;
         let Some(lane) = &self.replication else {
@@ -888,7 +921,7 @@ impl SqliteStore {
                     },
                 )? {
                     Ok(page) => match page.value {
-                        View::ProjectEndpoints(snapshot) => Ok(Ok(snapshot)),
+                        View::ProjectEndpoints(snapshot) => project(rows, snapshot).map(Ok),
                         _ => Err(StoreError::Corrupt),
                     },
                     Err(error) => Ok(Err(error)),

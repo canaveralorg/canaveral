@@ -2523,6 +2523,14 @@ impl Reader for AdmissionReads<'_> {
         self.inner.get(key)
     }
 
+    fn ephemeral_assignment_ids(
+        &self,
+        after: Option<Uuid>,
+        limit: usize,
+    ) -> StorageResult<Vec<Uuid>> {
+        self.inner.ephemeral_assignment_ids(after, limit)
+    }
+
     fn objects(
         &self,
         collection: Collection,

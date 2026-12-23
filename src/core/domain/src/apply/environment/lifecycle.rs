@@ -723,7 +723,7 @@ fn charge_refusal(
 
 /// Whether the lease deadline has passed at `at`, the committed clock at
 /// apply. Every deadline is inclusive: at the deadline itself it has passed.
-fn lease_lapsed(value: &EphemeralRequest, at: Timestamp) -> Decision<bool> {
+pub(super) fn lease_lapsed(value: &EphemeralRequest, at: Timestamp) -> Decision<bool> {
     Ok(at >= value.lease.ok_or(StoreError::Corrupt)?.deadline)
 }
 

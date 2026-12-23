@@ -1060,8 +1060,8 @@ jobs:
       - run: sudo grep -qx passed /root/trial/result
 
   # Canaveral Console is its own workspace: rustup installs the toolchain that
-  # src/apps/console/rust-toolchain.toml pins. The Console builds against src/sdk/rust,
-  # so core/console carries the sdk area in tools/ci/ci-areas.json.
+  # src/apps/console/rust-toolchain.toml pins. This job also builds the daemon
+  # with the root toolchain for the Console's loopback integration test.
   console:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['console'] == true
     name: Canaveral Console (${{ matrix.os }})
@@ -1101,9 +1101,12 @@ jobs:
       - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
       - run: cargo fmt --check
         working-directory: src/apps/console
-      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo clippy --all-targets --locked --features daemon-integration -- -D warnings
         working-directory: src/apps/console
-      - run: cargo test --locked
+      - run: cargo build --locked -p canaverald --bin canaverald
+      - run: cargo test --locked --features daemon-integration
+        env:
+          CANAVERAL_CONSOLE_TEST_DAEMON: ${{ github.workspace }}/target/debug/canaverald
         working-directory: src/apps/console
       - name: Install checksum-pinned cargo-deny
         env:

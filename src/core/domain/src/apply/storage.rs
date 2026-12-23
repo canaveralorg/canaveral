@@ -202,6 +202,53 @@ fn floor_collection(node_id: Uuid) -> Collection {
     Collection::VolumeEngineFloors { node_id }
 }
 
+/// Walk one floor at a time, even across a long run of retired copies. A
+/// floor survives deletion and changes of node incarnation. Only the current
+/// owner's live copy can disclose its project and public volume ID.
+pub(super) fn volume_scan(
+    reader: &impl Reader,
+    identity: Identity,
+    after: Option<Uuid>,
+) -> Decision<View> {
+    let node = host(reader, identity)?;
+    let Some((index, record)) = reader
+        .objects(floor_collection(node.node_id), after, 1)?
+        .pop()
+    else {
+        return Ok(View::VolumeScan {
+            object: None,
+            next_after: None,
+        });
+    };
+    let Record::VolumeEngineFloor(floor) = record else {
+        return Err(StoreError::Corrupt.into());
+    };
+    if floor.volume_id != index.id {
+        return Err(StoreError::Corrupt.into());
+    }
+    let object = if floor.deleted {
+        None
+    } else {
+        let Some(CopyOwner::Live(object)) =
+            view(reader).get(&CopyIdentityKey::new(floor.copy_id))?
+        else {
+            return Err(StoreError::Corrupt.into());
+        };
+        let copy = copy(reader, object)?.ok_or(StoreError::Corrupt)?;
+        if volume_engine_id(object) != floor.volume_id
+            || copy.id != floor.copy_id
+            || copy.node.node_id != node.node_id
+        {
+            return Err(StoreError::Corrupt.into());
+        }
+        (!copy.stale && copy.node == node).then_some(object)
+    };
+    Ok(View::VolumeScan {
+        object,
+        next_after: Some(index.id),
+    })
+}
+
 pub(super) fn engine_floor(
     reader: &impl Reader,
     identity: Identity,

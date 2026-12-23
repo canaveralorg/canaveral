@@ -1192,6 +1192,79 @@ fn path_attachment_replay_and_detach_use_the_exact_committed_identity() {
 }
 
 #[test]
+fn volume_scan_only_names_live_copies_on_the_calling_node() {
+    let mut f = Volumes::new();
+    let mut local = [f.create(300, 4096).0, f.create(301, 4096).0];
+    local.sort_by_key(|object| volume_engine_id(*object));
+    let [retired, live] = local;
+    let (remote, _) = f.create(302, 4096);
+    for (object, copy, node) in [
+        (retired, 400, HOST),
+        (live, 401, HOST),
+        (remote, 402, SECOND),
+    ] {
+        assert!(matches!(
+            f.allocate(object, id(copy), node),
+            Applied::Resource(_)
+        ));
+    }
+    assert_eq!(
+        f.send(
+            f.owner,
+            Some(f.volume(retired).version),
+            Mutation::DeleteVolume { object: retired }
+        ),
+        Applied::Empty
+    );
+    let scan = |actor, after| read_as(&f.tx, actor, QueryKind::VolumeScan { after });
+    for actor in [
+        f.owner,
+        Actor::Node(NodeActor {
+            incarnation: HOST.incarnation + 1,
+            ..HOST
+        }),
+    ] {
+        assert_eq!(scan(actor, None), Err(ErrorCode::VolumeReportAuthority));
+    }
+    let first = Some(volume_engine_id(retired));
+    let second = Some(volume_engine_id(live));
+    for (after, object, next_after) in [
+        (None, None, first),
+        (first, Some(live), second),
+        (second, None, None),
+    ] {
+        assert_eq!(
+            scan(Actor::Node(HOST), after),
+            Ok(View::VolumeScan { object, next_after })
+        );
+    }
+    assert_eq!(
+        scan(Actor::Node(SECOND), None),
+        Ok(View::VolumeScan {
+            object: Some(remote),
+            next_after: Some(volume_engine_id(remote)),
+        })
+    );
+    // A broken reverse index must never redirect work to another copy.
+    f.tx.put(
+        storage_keys::copy_identity(id(401)),
+        Record::VolumeCopyOwner(remote),
+    )
+    .unwrap();
+    assert!(matches!(
+        read_view(
+            &f.tx,
+            Query {
+                actor: Actor::Node(HOST),
+                at: AT,
+                kind: QueryKind::VolumeScan { after: first },
+            }
+        ),
+        Err(StoreError::Corrupt)
+    ));
+}
+
+#[test]
 fn engine_floors_are_scoped_paginated_and_keep_deleted_ids() {
     let mut f = Volumes::new();
     let (volume, _) = f.create(300, 4096);

@@ -17,6 +17,7 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 use serde_json::{json, Value};
 
 const WORKS: &str = "7e000000-0000-4000-8000-000000000002";
+const ADA_IN_PROJECT: &str = "8c000000-0000-4000-8000-000000000001";
 
 /// Ada Example, signed in, on the Projects screen, which shows Example Lab.
 async fn on_projects(
@@ -157,6 +158,7 @@ async fn an_owner_creates_a_project(cx: &mut TestAppContext) {
     fixture.answer_me();
     let (window, shell) = on_projects(cx, &fixture).await;
     click(cx, window, "new-project");
+    assert!(spoken(cx, window).contains("first admin of the new project"));
     let dialog = cx.update(|cx| {
         let screen = shell.read(cx).screens().projects().unwrap().read(cx);
         screen.dialog().expect("the dialog is open")
@@ -172,7 +174,7 @@ async fn an_owner_creates_a_project(cx: &mut TestAppContext) {
     click(cx, window, "submit");
     let create = request(&fixture, "createProject");
     assert_eq!(create.body["name"], "Example Shop");
-    // The first owner's access gets an ID of its own, not the account's.
+    // The first admin's access gets an ID of its own.
     let first_owner: Id = create.body["firstOwnerId"]
         .as_str()
         .unwrap()
@@ -195,7 +197,7 @@ async fn a_project_opens_and_back_and_forward_work(cx: &mut TestAppContext) {
         r#""label": "Project""#,
         "Example Website",
         PROJECT,
-        "Ada Example, Owner",
+        "Ada Example, Admin",
         "Grace Example, Member",
         "Deploy, Created 15 December 2025, Read the project, Change permanent workloads",
         words::GRANT,
@@ -292,11 +294,13 @@ async fn access_is_granted_to_a_candidate(cx: &mut TestAppContext) {
     let tree = spoken(cx, window);
     for expected in [
         r#""label": "Lin Example""#,
-        r#""label": "Viewer""#,
-        words::GRANT_INTRO,
+        r#""label": "Admin""#,
+        r#""label": "Member""#,
+        words::ROLE_INTRO,
     ] {
         assert!(tree.contains(expected), "lacks {expected}: {tree}");
     }
+    assert!(!tree.contains(r#""label": "Viewer""#), "{tree}");
     // A member and a role are both needed.
     click(cx, window, format!("candidate-{LIN}"));
     click(cx, window, "submit");
@@ -304,7 +308,8 @@ async fn access_is_granted_to_a_candidate(cx: &mut TestAppContext) {
         stage(cx, &shell),
         Stage::Editing(Some(errors::CHOICE_MISSING))
     );
-    click(cx, window, "project-role-viewer");
+    click(cx, window, "project-role-member");
+    assert_eq!(count(&fixture, "createProjectMember"), 0);
     fixture.api.reply(
         "createProjectMember",
         FakeResponse::new(
@@ -313,7 +318,7 @@ async fn access_is_granted_to_a_candidate(cx: &mut TestAppContext) {
                 "8c000000-0000-4000-8000-000000000003",
                 LIN,
                 "Lin Example",
-                "viewer",
+                "member",
                 1,
             ),
         ),
@@ -323,7 +328,7 @@ async fn access_is_granted_to_a_candidate(cx: &mut TestAppContext) {
         "8c000000-0000-4000-8000-000000000003",
         LIN,
         "Lin Example",
-        "viewer",
+        "member",
         1,
     ));
     fixture
@@ -337,12 +342,12 @@ async fn access_is_granted_to_a_candidate(cx: &mut TestAppContext) {
     let grant = request(&fixture, "createProjectMember");
     assert_eq!(
         grant.body,
-        json!({ "organisationMemberId": LIN, "role": "viewer" })
+        json!({ "organisationMemberId": LIN, "role": "member" })
     );
     assert!(grant.operation_id.is_some());
     assert!(!dialog_open(cx, window));
     let tree = spoken(cx, window);
-    assert!(tree.contains("Lin Example, Viewer"), "{tree}");
+    assert!(tree.contains("Lin Example, Member"), "{tree}");
     // Nobody is left to grant access to.
     assert!(tree.contains(words::CANDIDATES_EMPTY), "{tree}");
     let candidates = request(&fixture, "listGrantCandidates");
@@ -357,7 +362,12 @@ async fn a_role_is_changed_and_access_removed(cx: &mut TestAppContext) {
     fixture.answer_me();
     let (window, _) = on_website(cx, &fixture).await;
     click(cx, window, format!("grant-role-{GRACE_IN_PROJECT}"));
+    let tree = spoken(cx, window);
+    assert!(tree.contains(words::ROLE_INTRO), "{tree}");
+    assert!(tree.contains(r#""label": "Admin""#), "{tree}");
+    assert!(!tree.contains(r#""label": "Viewer""#), "{tree}");
     click(cx, window, "project-role-owner");
+    assert_eq!(count(&fixture, "editProjectMember"), 0);
     fixture.api.reply(
         "editProjectMember",
         FakeResponse::new(
@@ -383,6 +393,68 @@ async fn a_role_is_changed_and_access_removed(cx: &mut TestAppContext) {
     assert!(delete.path.ends_with(GRACE_IN_PROJECT));
     assert!(!dialog_open(cx, window));
     assert_eq!(count(&fixture, "listProjectMembers"), 3);
+}
+
+#[gpui_kit::test]
+async fn existing_viewer_and_unknown_roles_require_an_explicit_choice(cx: &mut TestAppContext) {
+    let fixture = Fixture::signed_in();
+    fixture.answer_me();
+    let unknown = "8c000000-0000-4000-8000-000000000003";
+    let mut members = common::project_members();
+    members["items"][1]["role"] = json!("viewer");
+    members["items"].as_array_mut().unwrap().push(member(
+        unknown,
+        LIN,
+        "Lin Example",
+        "auditor",
+        1,
+    ));
+    fixture
+        .api
+        .reply("listProjectMembers", FakeResponse::new(200, members));
+    let (window, shell) = on_website(cx, &fixture).await;
+    let tree = spoken(cx, window);
+    assert!(tree.contains("Grace Example, Viewer"), "{tree}");
+    assert!(tree.contains("Lin Example, Unknown role"), "{tree}");
+
+    for id in [GRACE_IN_PROJECT, unknown] {
+        click(cx, window, format!("grant-role-{id}"));
+        click(cx, window, "submit");
+        assert_eq!(
+            stage(cx, &shell),
+            Stage::Editing(Some(errors::CHOICE_MISSING))
+        );
+        click(cx, window, "cancel");
+    }
+    assert_eq!(count(&fixture, "editProjectMember"), 0);
+}
+
+#[gpui_kit::test]
+async fn last_admin_refusals_name_the_project_role(cx: &mut TestAppContext) {
+    let fixture = Fixture::signed_in();
+    fixture.answer_me();
+    let (window, shell) = on_website(cx, &fixture).await;
+    for (action, operation) in [
+        ("role", "editProjectMember"),
+        ("remove", "deleteProjectMember"),
+    ] {
+        click(cx, window, format!("grant-{action}-{ADA_IN_PROJECT}"));
+        if action == "role" {
+            click(cx, window, "project-role-member");
+        }
+        fixture
+            .api
+            .reply(operation, FakeResponse::problem(409, "last_owner"));
+        click(cx, window, "submit");
+        assert_eq!(
+            stage(cx, &shell),
+            Stage::Editing(Some(errors::LAST_PROJECT_ADMIN))
+        );
+        let tree = spoken(cx, window);
+        assert!(tree.contains("last admin"), "{tree}");
+        assert!(tree.contains("Make someone else an admin first."), "{tree}");
+        click(cx, window, "cancel");
+    }
 }
 
 #[gpui_kit::test]

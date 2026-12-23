@@ -1,5 +1,7 @@
 use super::*;
-use canaveral_domain::network::{HostProjectNetwork, ProjectEndpointSnapshot};
+use canaveral_domain::network::{
+    HostProjectNetwork, ProjectEndpointAliases, ProjectEndpointSnapshot,
+};
 use canaverald::control_renewal::AuthorityEpoch;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -97,6 +99,10 @@ pub(super) enum Request {
         member: Option<PermanentWork>,
     },
     ProjectEndpoints {
+        nonce: Uuid,
+        consumer: PermanentWork,
+    },
+    ProjectEndpointsV2 {
         nonce: Uuid,
         consumer: PermanentWork,
     },
@@ -219,6 +225,13 @@ pub(super) enum Reply {
         controller: NodeActor,
         recipient: SubjectId,
         snapshot: ProjectEndpointSnapshot,
+    },
+    ProjectEndpointsV2 {
+        nonce: Uuid,
+        controller: NodeActor,
+        recipient: SubjectId,
+        snapshot: ProjectEndpointSnapshot,
+        aliases: ProjectEndpointAliases,
     },
     Endpoints {
         nonce: Uuid,
@@ -1270,6 +1283,7 @@ mod tests {
                 | Request::FenceFloor { .. }
                 | Request::ServiceEndpoints { .. }
                 | Request::ProjectEndpoints { .. }
+                | Request::ProjectEndpointsV2 { .. }
                 | Request::NetworkSync { .. } => {
                     panic!("unexpected lease request")
                 }
@@ -1348,6 +1362,7 @@ mod tests {
                     | Request::FenceFloor { .. }
                     | Request::ServiceEndpoints { .. }
                     | Request::ProjectEndpoints { .. }
+                    | Request::ProjectEndpointsV2 { .. }
                     | Request::NetworkSync { .. } => {
                         panic!("placement journal fixture received an executor request")
                     }
@@ -1509,6 +1524,7 @@ mod tests {
                 | Request::FenceFloor { .. }
                 | Request::ServiceEndpoints { .. }
                 | Request::ProjectEndpoints { .. }
+                | Request::ProjectEndpointsV2 { .. }
                 | Request::NetworkSync { .. } => {
                     panic!("placement journal fixture received an executor request")
                 }
@@ -1730,6 +1746,7 @@ mod tests {
                 | Request::FenceFloor { .. }
                 | Request::ServiceEndpoints { .. }
                 | Request::ProjectEndpoints { .. }
+                | Request::ProjectEndpointsV2 { .. }
                 | Request::NetworkSync { .. } => {
                     panic!("placement journal fixture received an executor request")
                 }

@@ -151,6 +151,41 @@ impl Reader for Rows<'_> {
             .transpose()
     }
 
+    fn ephemeral_assignment_ids(
+        &self,
+        after: Option<Uuid>,
+        limit: usize,
+    ) -> StorageResult<Vec<Uuid>> {
+        // The stored JSON keys share this prefix and use fixed-width UUID
+        // strings. Seek on the existing primary key, including on resume.
+        let lower = match after {
+            Some(id) => encode(&RecordKey::EphemeralAssignment(id))?,
+            None => br#"{"kind":"ephemeral_assignment","#.to_vec(),
+        };
+        let upper = encode(&RecordKey::EphemeralAssignment(Uuid::from_u128(u128::MAX)))?;
+        let mut statement = self
+            .connection
+            .prepare("SELECT key FROM records WHERE key > ?1 AND key <= ?2 ORDER BY key LIMIT ?3")
+            .map_err(sql_error)?;
+        let mut rows = statement
+            .query(params![
+                lower,
+                upper,
+                i64::try_from(limit).unwrap_or(i64::MAX)
+            ])
+            .map_err(sql_error)?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next().map_err(sql_error)? {
+            let RecordKey::EphemeralAssignment(id) =
+                decode(&row.get::<_, Vec<u8>>(0).map_err(sql_error)?)?
+            else {
+                return Err(StoreError::Corrupt);
+            };
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
     fn objects(
         &self,
         collection: Collection,

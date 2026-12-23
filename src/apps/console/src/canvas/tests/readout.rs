@@ -4,7 +4,11 @@ use super::super::{
     Action, BlockId, BlockKind, BlockVisual, ConnectionRequest, Direction, Port, PortType,
     Provider, Refusal, Registry, SubmissionId, Zoom,
 };
-use std::{cell::RefCell, num::NonZeroUsize, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    num::NonZeroUsize,
+    rc::Rc,
+};
 
 pub(super) const KIND: &str = "readout";
 pub(super) const INPUT: &str = "value";
@@ -31,6 +35,7 @@ pub(super) struct ReadoutState {
     pub(super) rule_override: RefCell<Option<Answer>>,
     pub(super) action_override: RefCell<Option<(Action, Answer)>>,
     pub(super) submission: RefCell<Option<SubmissionId>>,
+    pub(super) panic_in_overview: Cell<bool>,
 }
 
 struct Readout(Rc<ReadoutState>);
@@ -50,7 +55,11 @@ pub(super) fn register(registry: &mut Registry) -> Rc<ReadoutState> {
 }
 
 impl Provider for Readout {
-    fn visual(&self, _: BlockId, _: Zoom) -> BlockVisual {
+    fn visual(&self, _: BlockId, zoom: Zoom) -> BlockVisual {
+        assert!(
+            zoom != Zoom::Overview || !self.0.panic_in_overview.get(),
+            "readout visual failed at overview zoom"
+        );
         BlockVisual {
             label: "Readout".into(),
             detail: None,

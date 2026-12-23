@@ -1,6 +1,6 @@
 //! What the tests of the window share: a fake API, a session file of their
-//! own and a way to wait for the SDK's runtime. No test reaches a network or
-//! the session file in the home folder.
+//! own and a way to wait for the SDK's runtime. The fake API uses no network
+//! or session file in the home folder.
 
 #![allow(dead_code)]
 

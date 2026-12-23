@@ -93,6 +93,28 @@ pub struct Query {
     pub kind: QueryKind,
 }
 
+/// In-memory continuation over the waiting and lease-assignment indexes.
+/// Either index can wrap independently. A restart can start at the beginning.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct EphemeralExpiryCursor {
+    pub(crate) waiting: Option<Uuid>,
+    pub(crate) assigned: Option<Uuid>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EphemeralExpiryTarget {
+    pub project: ProjectScope,
+    pub request_id: Uuid,
+    pub generation: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EphemeralExpiryPage {
+    pub examined: usize,
+    pub due: Vec<EphemeralExpiryTarget>,
+    pub next: EphemeralExpiryCursor,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum QueryKind {
     Ingress(crate::IngressQuery),
@@ -116,6 +138,10 @@ pub enum QueryKind {
     },
     VolumeCopy {
         object: Object,
+    },
+    /// One entry in the calling node's committed volume index.
+    VolumeScan {
+        after: Option<Uuid>,
     },
     VolumeEngineFloor {
         volume_id: Uuid,
@@ -205,6 +231,7 @@ pub enum QueryKind {
         request_id: Uuid,
     },
     PlanEphemeralAdmission,
+    ScanEphemeralExpiry(EphemeralExpiryCursor),
     NodeDefaults,
     /// The registered installation recovery key's fingerprint.
     RecoveryKey,
@@ -318,6 +345,10 @@ pub enum View {
         next_after: Option<Uuid>,
     },
     VolumeAllocation(Option<crate::VolumeAllocation>),
+    VolumeScan {
+        object: Option<Object>,
+        next_after: Option<Uuid>,
+    },
     VolumeRecovery(crate::VolumeRecovery),
     VolumeEngineFloor(Option<crate::VolumeEngineFloor>),
     VolumeEngineFloors(crate::VolumeEngineFloorPage),
@@ -365,6 +396,7 @@ pub enum View {
     EphemeralQueue(crate::EphemeralQueueSummary),
     EphemeralPlacement(crate::EphemeralPlacement),
     EphemeralAdmission(Option<crate::EphemeralAdmission>),
+    EphemeralExpiry(EphemeralExpiryPage),
     Placement(crate::PlacementExplanation),
     PlacementDecision(crate::PlacementDecision),
     AssignmentNode(Option<crate::NodeActor>),
@@ -489,6 +521,14 @@ impl Reader for MemoryTransaction {
 
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>> {
         Ok(self.rows.get(key).cloned())
+    }
+
+    fn ephemeral_assignment_ids(
+        &self,
+        after: Option<Uuid>,
+        limit: usize,
+    ) -> StorageResult<Vec<Uuid>> {
+        crate::apply::memory_assignment_ids(&self.rows, after, limit)
     }
 
     fn objects(

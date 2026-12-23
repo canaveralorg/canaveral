@@ -22,9 +22,21 @@ pub(crate) use canaveral_domain_network::project::{
     ingress_address_conflicts, Slice, ENDPOINT_OFFSETS, HOST_SLOTS,
 };
 pub(crate) use endpoints::endpoint_snapshot;
-pub use endpoints::{EndpointCandidate, ProjectEndpoint, ProjectEndpointSnapshot};
+pub use endpoints::{
+    EndpointCandidate, ProjectEndpoint, ProjectEndpointAliases, ProjectEndpointSnapshot,
+    MAX_PROJECT_ENDPOINTS,
+};
 pub use mesh::MeshPlacementAdmission;
 pub use route::admit_hostnames;
+
+/// Read aliases only after authorizing `snapshot`, from the same committed
+/// store transaction that produced it.
+pub fn project_endpoint_aliases(
+    reader: &impl Reader,
+    snapshot: &ProjectEndpointSnapshot,
+) -> StorageResult<ProjectEndpointAliases> {
+    crate::apply::project_endpoint_aliases(reader, snapshot)
+}
 
 /// Prefixes visible to one host: routed, nonempty slices of the projects in
 /// which that exact incarnation has an active slice.

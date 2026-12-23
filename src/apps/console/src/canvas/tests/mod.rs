@@ -249,6 +249,123 @@ fn every_action_has_its_own_answer_and_missing_answers_disable_it() {
 }
 
 #[test]
+fn committed_moves_undo_in_order_without_changing_connections() {
+    let (mut canvas, counter, _) = fixture();
+    let (start, end) = points();
+    let line = canvas.draft_connection(start.clone(), end.clone()).unwrap();
+    canvas.submit_connection(line).unwrap();
+    canvas
+        .finish_connection(counter.submissions.borrow()[0].0, Ok(()))
+        .unwrap();
+    let initial = BlockPosition { x: 10.0, y: -2.0 };
+    let placed_readout = BlockId(4);
+    canvas
+        .observe_block_at(placed_readout, readout::KIND, initial)
+        .unwrap();
+    let destination = BlockPosition { x: -12.5, y: 30.0 };
+
+    assert_eq!(canvas.undo_move(), Ok(None));
+    canvas.move_block(COUNTER, destination).unwrap();
+    canvas.move_block(placed_readout, destination).unwrap();
+    canvas.move_block(COUNTER, destination).unwrap();
+    assert_eq!(canvas.block_position(COUNTER), Some(destination));
+    assert_eq!(canvas.block_position(placed_readout), Some(destination));
+
+    assert_eq!(canvas.undo_move(), Ok(Some(placed_readout)));
+    assert_eq!(canvas.block_position(placed_readout), Some(initial));
+    assert_eq!(canvas.undo_move(), Ok(Some(COUNTER)));
+    assert_eq!(
+        canvas.block_position(COUNTER),
+        Some(BlockPosition::default())
+    );
+    assert_eq!(canvas.undo_move(), Ok(None));
+    assert_eq!(
+        canvas.visible_connections().next(),
+        Some((
+            line,
+            &Connection {
+                start,
+                end,
+                state: ConnectionState::Real,
+            }
+        ))
+    );
+    assert_eq!(counter.submissions.borrow().len(), 1);
+}
+
+#[test]
+fn denied_or_invalid_moves_preserve_position_and_undo_history() {
+    let (mut canvas, counter, _) = fixture();
+    let destination = BlockPosition { x: 8.0, y: 4.0 };
+    let invalid = BlockPosition {
+        x: f32::NAN,
+        y: 0.0,
+    };
+    let unknown = BlockId(9);
+    assert!(canvas.move_block(unknown, destination).is_err());
+    assert!(canvas
+        .observe_block_at(unknown, "unknown", invalid)
+        .is_err());
+    assert_eq!(canvas.block_position(unknown), None);
+    canvas.observe_block(unknown, "unknown").unwrap();
+    assert!(canvas.move_block(unknown, destination).is_err());
+    counter.action_override.replace(Some((Action::Move, None)));
+    assert!(canvas.move_block(COUNTER, destination).is_err());
+    assert_eq!(
+        canvas.block_position(COUNTER),
+        Some(BlockPosition::default())
+    );
+    assert_eq!(canvas.undo_move(), Ok(None));
+
+    counter.action_override.replace(None);
+    canvas.move_block(COUNTER, destination).unwrap();
+    assert!(canvas.move_block(COUNTER, invalid).is_err());
+    let refusal = Refusal {
+        reason: "Movement was disabled.".into(),
+        requirement: Some("Ask for access.".into()),
+    };
+    counter
+        .action_override
+        .replace(Some((Action::Move, Some(Err(refusal.clone())))));
+    assert_eq!(canvas.undo_move(), Err(refusal));
+    assert_eq!(canvas.block_position(COUNTER), Some(destination));
+    counter.action_override.replace(None);
+    assert_eq!(canvas.undo_move(), Ok(Some(COUNTER)));
+    assert_eq!(
+        canvas.block_position(COUNTER),
+        Some(BlockPosition::default())
+    );
+    assert_eq!(canvas.undo_move(), Ok(None));
+}
+
+#[test]
+fn revoking_look_blocks_move_and_undo_until_access_returns() {
+    let (mut canvas, counter, _) = fixture();
+    let destination = BlockPosition { x: 8.0, y: 4.0 };
+    canvas.move_block(COUNTER, destination).unwrap();
+
+    let refusal = Refusal::new("This block is no longer visible.");
+    counter
+        .action_override
+        .replace(Some((Action::Look, Some(Err(refusal.clone())))));
+    assert_eq!(canvas.action(COUNTER, Action::Move), Ok(()));
+    assert_eq!(
+        canvas.move_block(COUNTER, BlockPosition::default()),
+        Err(refusal.clone())
+    );
+    assert_eq!(canvas.undo_move(), Err(refusal));
+    assert_eq!(canvas.block_position(COUNTER), Some(destination));
+
+    counter.action_override.replace(None);
+    assert_eq!(canvas.undo_move(), Ok(Some(COUNTER)));
+    assert_eq!(
+        canvas.block_position(COUNTER),
+        Some(BlockPosition::default())
+    );
+    assert_eq!(canvas.undo_move(), Ok(None));
+}
+
+#[test]
 fn changed_answers_take_effect_during_a_gesture_and_before_submission() {
     let (mut canvas, counter, readout) = fixture();
     let (start, end) = points();
@@ -370,4 +487,172 @@ fn engine_sources_do_not_name_application_features() {
             assert!(!banned.contains(&word), "{} names {word}", path.display());
         }
     }
+}
+
+#[test]
+fn collapsing_groups_projects_lines_and_preserves_original_endpoints() {
+    let (mut canvas, counter, _) = fixture();
+    let left = GroupId(1);
+    let right = GroupId(2);
+    let local_readout = BlockId(4);
+    canvas.observe_block(local_readout, readout::KIND).unwrap();
+    canvas.create_group(left, "Source").unwrap();
+    canvas.create_group(right, "Destination").unwrap();
+    canvas.set_block_group(COUNTER, Some(left)).unwrap();
+    canvas.set_block_group(local_readout, Some(left)).unwrap();
+    canvas.set_block_group(READOUT, Some(right)).unwrap();
+    assert!(canvas.display_nodes(Zoom::Normal).any(|node| matches!(
+        node,
+        DisplayNode::Block { id: COUNTER, group: Some(id), .. } if id == left
+    )));
+
+    let (start, end) = points();
+    let local_end = endpoint(local_readout, readout::INPUT);
+    let internal = canvas
+        .draft_connection(start.clone(), local_end.clone())
+        .unwrap();
+    let crossing = canvas.draft_connection(start.clone(), end.clone()).unwrap();
+    canvas.submit_connection(crossing).unwrap();
+    canvas.set_group_collapsed(left, true).unwrap();
+    assert_eq!(
+        canvas.display_connections().collect::<Vec<_>>(),
+        [DisplayConnection {
+            id: crossing,
+            start: DisplayEndpoint::Group(left),
+            end: DisplayEndpoint::Port(&end),
+            state: &ConnectionState::Busy,
+        }]
+    );
+    canvas.set_group_collapsed(right, true).unwrap();
+    let nodes: Vec<_> = canvas.display_nodes(Zoom::Normal).collect();
+    assert_eq!(nodes.len(), 3);
+    assert!(nodes.contains(&DisplayNode::Group {
+        id: left,
+        label: "Source"
+    }));
+    assert!(nodes.contains(&DisplayNode::Group {
+        id: right,
+        label: "Destination"
+    }));
+    assert_eq!(
+        canvas.display_connections().collect::<Vec<_>>(),
+        [DisplayConnection {
+            id: crossing,
+            start: DisplayEndpoint::Group(left),
+            end: DisplayEndpoint::Group(right),
+            state: &ConnectionState::Busy,
+        }]
+    );
+    let submission = counter.submissions.borrow()[0].0;
+    canvas.finish_connection(submission, Ok(())).unwrap();
+    canvas.set_group_collapsed(left, false).unwrap();
+    canvas.set_group_collapsed(right, false).unwrap();
+    assert_eq!(
+        canvas.display_connections().collect::<Vec<_>>(),
+        [
+            DisplayConnection {
+                id: internal,
+                start: DisplayEndpoint::Port(&start),
+                end: DisplayEndpoint::Port(&local_end),
+                state: &ConnectionState::Draft,
+            },
+            DisplayConnection {
+                id: crossing,
+                start: DisplayEndpoint::Port(&start),
+                end: DisplayEndpoint::Port(&end),
+                state: &ConnectionState::Real,
+            },
+        ]
+    );
+}
+
+#[test]
+fn group_projection_respects_live_member_visibility() {
+    let (mut canvas, _, readout) = fixture();
+    let group = GroupId(1);
+    let missing = GroupId(2);
+    canvas.create_group(group, "Targets").unwrap();
+    assert!(canvas.create_group(group, "Duplicate").is_err());
+    assert!(canvas.set_group_collapsed(missing, true).is_err());
+    assert!(canvas.set_block_group(BlockId(99), Some(group)).is_err());
+    canvas.set_block_group(READOUT, Some(group)).unwrap();
+    assert!(canvas.set_block_group(READOUT, Some(missing)).is_err());
+    let (start, end) = points();
+    let line = canvas.draft_connection(start, end).unwrap();
+    canvas.set_group_collapsed(group, true).unwrap();
+    assert!(canvas.display_nodes(Zoom::Normal).any(|node| node
+        == DisplayNode::Group {
+            id: group,
+            label: "Targets"
+        }));
+
+    readout.action_override.replace(Some((Action::Look, None)));
+    assert!(!canvas
+        .display_nodes(Zoom::Normal)
+        .any(|node| matches!(node, DisplayNode::Group { .. })));
+    assert_eq!(canvas.display_connections().count(), 0);
+
+    // Another visible member can represent the group, but the hidden
+    // endpoint must still suppress its line.
+    canvas.set_block_group(OTHER_COUNTER, Some(group)).unwrap();
+    assert!(canvas
+        .display_nodes(Zoom::Normal)
+        .any(|node| matches!(node, DisplayNode::Group { .. })));
+    assert_eq!(canvas.display_connections().count(), 0);
+    readout.action_override.replace(None);
+    assert_eq!(
+        canvas.display_connections().next().unwrap().end,
+        DisplayEndpoint::Group(group)
+    );
+    assert_eq!(canvas.connection_state(line), Some(&ConnectionState::Draft));
+    canvas.set_block_group(READOUT, None).unwrap();
+    assert!(
+        matches!(canvas.display_connections().next().unwrap().end, DisplayEndpoint::Port(end) if end.block == READOUT)
+    );
+}
+
+#[test]
+fn collapsed_group_preserves_crossing_line_without_calling_member_visual() {
+    let (mut canvas, _, readout) = fixture();
+    let group = GroupId(1);
+    canvas.create_group(group, "Targets").unwrap();
+    canvas.set_block_group(READOUT, Some(group)).unwrap();
+    let (start, end) = points();
+    let line = canvas.draft_connection(start.clone(), end.clone()).unwrap();
+
+    readout.panic_in_overview.set(true);
+    canvas.set_group_collapsed(group, true).unwrap();
+    assert!(canvas.display_nodes(Zoom::Overview).any(|node| node
+        == DisplayNode::Group {
+            id: group,
+            label: "Targets"
+        }));
+    assert_eq!(
+        canvas.display_connections().collect::<Vec<_>>(),
+        [DisplayConnection {
+            id: line,
+            start: DisplayEndpoint::Port(&start),
+            end: DisplayEndpoint::Group(group),
+            state: &ConnectionState::Draft,
+        }]
+    );
+
+    canvas.set_group_collapsed(group, false).unwrap();
+    assert!(canvas.display_nodes(Zoom::Normal).any(|node| matches!(
+        node,
+        DisplayNode::Block {
+            id: READOUT,
+            view: BlockView::Known(_),
+            ..
+        }
+    )));
+    assert_eq!(
+        canvas.display_connections().collect::<Vec<_>>(),
+        [DisplayConnection {
+            id: line,
+            start: DisplayEndpoint::Port(&start),
+            end: DisplayEndpoint::Port(&end),
+            state: &ConnectionState::Draft,
+        }]
+    );
 }

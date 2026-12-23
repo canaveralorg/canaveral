@@ -25,6 +25,7 @@ mod policy;
 mod preemption;
 mod queue;
 mod records;
+pub(crate) use records::memory_assignment_ids;
 
 use hold::*;
 // Shadows the Identity `grant` that `super::*` brings in.
@@ -40,7 +41,7 @@ use records::{
 
 // Foundation coordinator: the apply loop, receipts, queries and the
 // maintenance clock.
-pub(super) use cleanup::{maintain, record_terminal};
+pub(super) use cleanup::{maintain, record_terminal, scan_expiry};
 #[cfg(any(test, feature = "testing"))]
 pub(super) use invariants::check_invariants;
 pub(super) use lifecycle::{bind, guard, internal_command};

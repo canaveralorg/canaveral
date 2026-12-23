@@ -2192,6 +2192,8 @@ coverage:
       - job: core/foundation
         tests:
           - http::cli_end_to_end
+          - canaveral-bin::cli::resources::tests::project_creation_names_the_first_admin
+          - exchanges::the_cli_replays_the_first_release_corpus
   - capabilities:
       - cli:logout
       - cli:whoami
@@ -2212,6 +2214,8 @@ coverage:
       - job: core/foundation
         tests:
           - http::cli_edits_and_reads_resources
+          - canaveral-bin::cli::resources::tests::member_role_options_keep_scope_and_compatible_spellings
+          - exchanges::project_admin_and_member_commands_keep_the_existing_wire_roles
   - capabilities:
       - config-limit:max_connections
       - config-limit:max_connections_per_prefix
@@ -7540,6 +7544,8 @@ coverage:
           - ios::a_lease_needs_a_mac_and_the_operators_opt_in
           - ios::unavailable_selection_lists_usable_pairs_before_provisioning
           - ios::memory_admission_waits_before_provisioning_but_never_blocks_cleanup
+          - ios::workers_take_a_new_memory_sample_only_after_the_previous_boot_is_ready
+          - ios::an_uncertain_boot_holds_off_new_starts_until_stop_is_proven
           - ios::a_foreign_simulator_in_the_set_is_never_deleted
   - capabilities:
       - feature:swift-package-build
@@ -7841,6 +7847,7 @@ coverage:
       - job: core/console
         tests:
           - installation::an_operator_sees_the_settings_and_the_diagnostics
+          - installation::installed::loads_installation_and_recovers_after_daemon_restart
           - installation::only_an_operator_reads_the_installation
           - installation::a_refused_read_says_why_and_reads_again
           - installation::an_operator_renames_the_installation
@@ -7955,6 +7962,8 @@ coverage:
         tests:
           - projects::access_is_granted_to_a_candidate
           - projects::a_role_is_changed_and_access_removed
+          - projects::existing_viewer_and_unknown_roles_require_an_explicit_choice
+          - projects::last_admin_refusals_name_the_project_role
           - canaveral_console::model::text::projects::tests::roles_and_actions_read_well
   - capabilities:
       - feature:console-project-keys
@@ -8519,6 +8528,7 @@ coverage:
           - agent_conformance::terminal_close_cleans_platform_process_groups
           - canaveral_agent::processes::tests::cleanup_rejects_nonpositive_process_ids
           - canaveral_agent::processes::tests::cleanup_accepts_a_leader_it_collected
+          - canaveral_agent::processes::tests::command_inspection_reports_exit_status_before_collection
           - canaveral_agent::processes::tests::unexpected_wait_error_signals_nothing_and_is_unresolved
           - canaveral_agent::processes::tests::post_spawn_setup_failure_is_tracked_and_reported
           - canaveral_agent::processes::tests::shutdown_returns_unresolved_cleanup
@@ -8996,14 +9006,24 @@ coverage:
   - capabilities:
       - feature:ephemeral-daemon-admission-step
       - feature:ephemeral-daemon-expiry-step
+      - query:ScanEphemeralExpiry
+      - trait:Reader.ephemeral_assignment_ids
     checks:
       - job: core/foundation
         tests:
           - canaverald::ephemeral_scheduler::tests::one_admission_per_step_follows_the_committed_fair_order
           - canaverald::ephemeral_scheduler::tests::changed_candidate_is_replanned_on_the_next_step
           - canaverald::ephemeral_scheduler::tests::expiry_is_bounded_and_capacity_waits_for_confirmed_cleanup
+          - canaverald::ephemeral_scheduler::tests::expiry_pages_resume_and_rescan_committed_leases_after_restart
           - canaverald::ephemeral_scheduler::tests::expires_a_waiting_generation_beyond_clock_maintenance_batch
           - canaverald::ephemeral_scheduler::tests::unavailable_clock_or_stale_control_refuses_scheduler_writes
+
+  - capabilities:
+      - feature:ios-simulator-daemon-cleanup
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::ephemeral_scheduler::tests::expired_ios_lease_holds_capacity_until_native_removal_is_confirmed
 
   - capabilities:
       - command:AdvanceClock
@@ -11802,6 +11822,7 @@ coverage:
       - job: core/foundation
         tests:
           - http::volume_cli_uses_project_versions_and_watch
+          - http::service_cli_keeps_the_local_volume_reference_across_edits
   - capabilities:
       - command:CreateVolume
       - command:GrowVolume
@@ -11931,11 +11952,13 @@ coverage:
   - capabilities:
       - query:VolumeEngineFloor
       - query:VolumeEngineFloors
+      - query:VolumeScan
       - feature:volume-engine-floors
     checks:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::storage_tests::engine_floors_are_scoped_paginated_and_keep_deleted_ids
+          - canaveral_domain::apply::cluster_tests::storage_tests::volume_scan_only_names_live_copies_on_the_calling_node
           - canaveral_store::snapshot::volume_dispatch_and_ledger_survive_restart_and_snapshot
 
   - capabilities:
@@ -11996,6 +12019,8 @@ coverage:
           - canaverald::storage_host::tests::the_host_never_chooses_attachment_work_and_holds_final_refusals
           - canaverald::storage_compose::substitution::fake::provision_grow_restart_and_delete
           - canaverald::storage_compose::substitution::local::provision_grow_restart_and_delete
+          - canaverald::storage_compose::substitution::fake::restart_discovers_the_copy_and_replays_its_dispatch
+          - canaverald::storage_compose::substitution::local::restart_discovers_the_copy_and_replays_its_dispatch
           - canaverald::storage_compose::substitution::fake::superseded_incarnation_cannot_step
           - canaverald::storage_compose::substitution::local::superseded_incarnation_cannot_step
           - canaverald::storage_compose::substitution::fake::out_of_date_dispatch_is_refused_before_the_engine
@@ -12929,6 +12954,16 @@ coverage:
           - canaveral_image_cache::tests::unsafe_ancestor_refuses_create_and_open
           - canaveral_image_cache::tests::origin_must_return_eof_after_the_last_byte
   - capabilities:
+      - feature:local-install-media-import
+    checks:
+      - job: core/storage-image
+        tests:
+          - canaveral_image_cache::cache::install_media::tests::local_install_media_requires_a_regular_file_with_exact_nonempty_bytes
+          - canaveral_image_cache::cache::install_media::tests::local_install_media_checks_the_cache_limit_and_cancellation_before_import
+          - canaveral_image_cache::cache::install_media::tests::local_install_media_rechecks_each_source_on_deduplication_and_replay
+          - canaveral_image_cache::cache::install_media::tests::local_install_media_replay_requires_a_current_verified_install_revision
+
+  - capabilities:
       - image-error:RecoveryRequired
       - image-error:DiskFull
       - feature:image-recovery-space-reserve
@@ -12961,7 +12996,9 @@ coverage:
       - job: core/storage-image
         tests:
           - canaveral_image_cache::catalog::tests::selects_pinned_ubuntu_versions_and_architectures
+          - canaveral_image_cache::catalog::tests::selects_pinned_debian_and_fedora_versions_and_architectures
           - canaveral_image_cache::catalog::tests::publisher_response_must_match_the_selected_pin_before_publication
+          - canaveral_image_cache::catalog::tests::publisher_cache_rejects_tampering_and_other_architecture_media
 
   - capabilities:
       - network-command:Ensure
@@ -15153,6 +15190,19 @@ coverage:
           - canaveral_domain::apply::endpoint_projection::tests::a_reservation_on_another_node_is_corrupt
           - canaveral_store::replication::tests::project_endpoint_read_checks_applied_single_voter_and_refuses_a_learner
   - capabilities:
+      - membership-op:read_project_endpoints_with_aliases
+      - feature:project-endpoint-alias-opt-in
+      - feature:project-endpoint-aliases-unique-and-bounded
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::endpoints_control::tests::aliases_are_carried_only_by_the_separate_opt_in_exchange
+          - canaverald-bin::node_enrolment::control::endpoints_control::tests::a_full_alias_reply_fits_the_existing_project_frame_limit
+          - canaverald-bin::node_enrolment::control::renewal_tests::project_endpoint_reads_run_as_the_authenticated_host
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::endpoint_projection::tests::project_endpoint_aliases_keep_only_unique_serving_labels_within_the_read_budget
+  - capabilities:
       - feature:project-dns-local-first-rotation
       - feature:project-dns-bounded-tcp-fallback
     checks:
@@ -15160,6 +15210,12 @@ coverage:
         tests:
           - canaveral_network::resolver::rotation::rotates_groups_independently_per_querier_and_name
           - canaveral_network::resolver::tests::large_service_answers_use_tcp_for_all_32_addresses
+  - capabilities:
+      - feature:project-dns-remote-addresses-stay-in-the-routed-project
+    checks:
+      - job: core/project-network
+        tests:
+          - canaveral_network::tests::project_answers_keep_possible_names_unavailable_and_impossible_ones_absent
   - capabilities:
       - feature:control-names-a-moved-mesh-plan-position-and-its-own-mesh-fetch
     checks:
@@ -15834,6 +15890,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald::acme::worker::tests::leader_resumes_known_orders_and_reconciles_a_lost_finalise_reply
+          - canaverald::acme::worker::tests::worker_waits_for_the_same_renewal_certificate_to_become_valid
           - canaverald::acme::worker::tests::worker_rechecks_dns_and_reconciles_an_unknown_order_after_restart
           - canaverald::acme::worker::tests::worker_releases_a_withdrawing_claim_during_unknown_creation_hold
           - canaverald::acme::worker::tests::worker_skips_orders_for_nodes_without_port_80
@@ -15876,6 +15933,13 @@ coverage:
           - canaverald-bin::service_secrets::tests::exact_record_and_envelope_are_authenticated
           - canaverald-bin::service_secrets::tests::missing_or_mismatched_key_fails_closed
           - canaverald-bin::service_secrets::tests::key_file_requires_exact_purpose_length_and_permissions
+  - capabilities:
+      - feature:service-secret-files
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::service_secrets::tests::materialized_secret_is_anonymous_read_only_and_redacted
+          - canaverald-bin::service_secrets::tests::file_materialization_refuses_a_mismatched_project_or_nonprivate_directory
   - capabilities:
       - feature:ingress-http01-challenge-projection
     checks:
@@ -16011,6 +16075,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald::compute::microvm::tests::validates_project_image_resources_and_kvm_before_provisioning
+          - canaverald::compute::microvm::tests::retry_refuses_saved_network_attachments_and_allows_cleanup
           - canaverald::compute::microvm::tests::restart_adopts_one_run_and_watchdog_enforces_the_committed_deadline
           - canaverald::compute::microvm::tests::renewal_changes_the_watchdog_deadline_and_a_stale_lease_cannot_release_it
           - canaverald::compute::microvm::tests::restart_recovers_paused_start_and_lost_resume_reply_without_repeating_either
@@ -16025,6 +16090,12 @@ coverage:
         tests:
           - canaveral_image_cache::models::tests::local_import_rejects_unpinned_unsupported_and_changed_files
           - canaveral_image_cache::models::tests::model_bytes_are_shared_and_collection_respects_recovered_pins
+  - capabilities:
+      - feature:model-disk-admission
+    checks:
+      - job: core/storage-image
+        tests:
+          - canaveral_image_cache::models::tests::model_staging_refuses_insufficient_disk_space_and_can_retry
   - capabilities:
       - feature:project-owners-build
       - query:ServiceOutput
@@ -16045,6 +16116,7 @@ coverage:
           - http::openapi_conformance
           - http::tenant_matrix
           - http::members_use_a_project_and_only_its_owners_build
+          - http::project_permissions::project_membership_scopes_administration_and_borrowing
           - http::service_output_queries_share_project_scope_and_use_named_missing_state
           - http::ingress_cases::publication_rechecks_permission_before_replay
 
@@ -16058,9 +16130,15 @@ coverage:
           - canaveral_console::canvas::tests::invalid_endpoints_and_port_capacity_are_checked_before_drafting
           - canaveral_console::canvas::tests::the_first_provider_refusal_is_preserved_and_absence_refuses_either_end
           - canaveral_console::canvas::tests::every_action_has_its_own_answer_and_missing_answers_disable_it
+          - canaveral_console::canvas::tests::committed_moves_undo_in_order_without_changing_connections
+          - canaveral_console::canvas::tests::denied_or_invalid_moves_preserve_position_and_undo_history
+          - canaveral_console::canvas::tests::revoking_look_blocks_move_and_undo_until_access_returns
           - canaveral_console::canvas::tests::changed_answers_take_effect_during_a_gesture_and_before_submission
           - canaveral_console::canvas::tests::missing_and_failing_providers_do_not_break_other_blocks
           - canaveral_console::canvas::tests::engine_sources_do_not_name_application_features
+          - canaveral_console::canvas::tests::collapsing_groups_projects_lines_and_preserves_original_endpoints
+          - canaveral_console::canvas::tests::group_projection_respects_live_member_visibility
+          - canaveral_console::canvas::tests::collapsed_group_preserves_crossing_line_without_calling_member_visual
 
   - capabilities:
       - feature:service-local-volume-writer-lifecycle
