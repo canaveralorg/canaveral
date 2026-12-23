@@ -16080,6 +16080,17 @@ coverage:
         tests:
           - canaveral_container::launch::tests::a_replica_uses_exactly_one_writable_binding_per_declared_volume
 
+  - capabilities:
+      - feature:service-volume-committed-writer-reconciliation
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::storage_host::service::tests::lost_attach_and_detach_reports_replay_without_repeating_mount_effects
+          - canaverald::storage_host::service::tests::restart_after_lost_attach_report_cannot_remount_or_release_the_writer
+          - canaverald::storage_host::service::tests::a_volume_mount_error_keeps_the_writer_until_committed_stop
+          - canaverald::storage_host::service::tests::a_volume_copy_on_another_incarnation_has_no_mount_effect
+          - canaverald::storage_host::service::tests::replay_holds_an_unverifiable_mount_without_mounting_again
+
 unhosted:
   - capability: local-volume-native-writer-handoff
     reason: Requires production VM disk wiring and approved Linux and Apple guest I/O trials

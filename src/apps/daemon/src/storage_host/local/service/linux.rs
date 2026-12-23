@@ -4,7 +4,7 @@ use super::{
 };
 use crate::storage_host::{
     local::{diverged, fault, floors, nonzero, LocalVolumeDriver},
-    VolumeFault,
+    ServiceVolumeDriver, VolumeFault,
 };
 use canaveral_container::{
     registry::RegistryProject, MemberName, Runtime, VerifiedTool, VolumeMount,
@@ -28,6 +28,52 @@ use std::{
 use uuid::Uuid;
 
 const GUEST_ID: u32 = 65534;
+
+/// A private mount tree visible to containerd and the formatter pinned by
+/// the executor's installation. The API daemon does not install this port.
+pub struct ServiceMount {
+    pub root: PathBuf,
+    pub mkfs: VerifiedTool,
+}
+
+impl ServiceVolumeDriver for LocalVolumeDriver {
+    type Holder = ServiceVolume;
+    type Mount = ServiceMount;
+
+    fn acquire_writer(
+        &self,
+        node: NodeActor,
+        work: PermanentWork,
+        object: Object,
+        copy: &VolumeCopy,
+        floor: VolumeEngineFloor,
+    ) -> Result<Self::Holder, VolumeFault> {
+        self.attach_service_volume(node, work, object, copy, floor)
+    }
+
+    fn mount_writer(
+        &self,
+        holder: &mut Self::Holder,
+        mount: &Self::Mount,
+    ) -> Result<(), VolumeFault> {
+        holder.mount(&mount.root, &mount.mkfs).map(|_| ())
+    }
+
+    fn verify_mount(&self, holder: &Self::Holder) -> Result<(), VolumeFault> {
+        holder.mounted_path().map(|_| ()).map_err(io_fault)
+    }
+
+    fn release_writer(
+        &self,
+        node: NodeActor,
+        holder: &mut Self::Holder,
+        copy: &VolumeCopy,
+        floor: VolumeEngineFloor,
+    ) -> Result<(), VolumeFault> {
+        self.detach_service_volume(node, holder, copy, floor)
+            .map(|_| ())
+    }
+}
 
 /// An exclusive path attachment held by the service executor. The engine
 /// journal retains the writer after a crash. A surviving loop mount retains
