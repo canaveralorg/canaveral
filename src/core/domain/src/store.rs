@@ -117,6 +117,10 @@ pub enum QueryKind {
     VolumeCopy {
         object: Object,
     },
+    /// One entry in the calling node's committed volume index.
+    VolumeScan {
+        after: Option<Uuid>,
+    },
     VolumeEngineFloor {
         volume_id: Uuid,
     },
@@ -318,6 +322,10 @@ pub enum View {
         next_after: Option<Uuid>,
     },
     VolumeAllocation(Option<crate::VolumeAllocation>),
+    VolumeScan {
+        object: Option<Object>,
+        next_after: Option<Uuid>,
+    },
     VolumeRecovery(crate::VolumeRecovery),
     VolumeEngineFloor(Option<crate::VolumeEngineFloor>),
     VolumeEngineFloors(crate::VolumeEngineFloorPage),

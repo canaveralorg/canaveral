@@ -11931,11 +11931,13 @@ coverage:
   - capabilities:
       - query:VolumeEngineFloor
       - query:VolumeEngineFloors
+      - query:VolumeScan
       - feature:volume-engine-floors
     checks:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::storage_tests::engine_floors_are_scoped_paginated_and_keep_deleted_ids
+          - canaveral_domain::apply::cluster_tests::storage_tests::volume_scan_only_names_live_copies_on_the_calling_node
           - canaveral_store::snapshot::volume_dispatch_and_ledger_survive_restart_and_snapshot
 
   - capabilities:
@@ -11996,6 +11998,8 @@ coverage:
           - canaverald::storage_host::tests::the_host_never_chooses_attachment_work_and_holds_final_refusals
           - canaverald::storage_compose::substitution::fake::provision_grow_restart_and_delete
           - canaverald::storage_compose::substitution::local::provision_grow_restart_and_delete
+          - canaverald::storage_compose::substitution::fake::restart_discovers_the_copy_and_replays_its_dispatch
+          - canaverald::storage_compose::substitution::local::restart_discovers_the_copy_and_replays_its_dispatch
           - canaverald::storage_compose::substitution::fake::superseded_incarnation_cannot_step
           - canaverald::storage_compose::substitution::local::superseded_incarnation_cannot_step
           - canaverald::storage_compose::substitution::fake::out_of_date_dispatch_is_refused_before_the_engine
