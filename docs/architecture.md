@@ -37,7 +37,7 @@ It offers two buckets of compute:
 | Bucket | What it is for | Lifetime | Defined by |
 | --- | --- | --- | --- |
 | **Permanent** | Virtual machines, containers, services, models and storage that stay until someone removes them | Indefinite; kept running and restarted or failed over when something breaks | Desired state that Canaveral reconciles |
-| **Ephemeral** | Disposable environments for agents and CI/CD | Bounded; requested, queued, leased, used and destroyed | A request with a size and a deadline |
+| **Ephemeral** | Environments on loan, for agents and automation | Bounded; requested, queued, leased, used and destroyed | A request with a size and a deadline |
 
 Canaveral is open source and built for anyone to self-host (D2). The owner's
 own installation is one installation among others, so nothing site-specific
@@ -112,7 +112,7 @@ resource) are 0.9 terms and are not part of this design.
 ```text
  Separately deployed clients (all reach the one API through the one SDK)
  ┌───────────┬─────────┬──────────┬─────────────┬───────────────────┬──────────┐
- │ Console   │   CLI   │   MCP    │ Your code   │ GitOps            │ CI hooks │
+ │ Console   │   CLI   │   MCP    │ Your code   │ GitOps            │ Scripts  │
  └─────┬─────┴────┬────┴────┬─────┴──────┬──────┴─────────┬─────────┴────┬─────┘
        └──────────┴─────────┴──── SDK ───┴────────────────┴──────────────┘
                                    │ API
@@ -125,7 +125,7 @@ resource) are 0.9 terms and are not part of this design.
  │  │ replicated cluster state     │ ───▶ │ drivers: VMs, containers,        │  │
  │  │ scheduler · queue · quotas   │      │   devices, browsers              │  │
  │  │ reconcilers · failover       │ ◀─── │ engines: storage, databases,     │  │
- │  │ pipelines · ingress config   │      │   models, ingress                │  │
+ │  │ ingress config               │      │   models, ingress                │  │
  │  └──────────────────────────────┘      │ guest channel to each target     │  │
  │                                        └──────────────────────────────────┘  │
  └──────────────────────────────────────────────────────────────────────────────┘
@@ -817,14 +817,26 @@ request ──▶ waiting ──▶ admitted ──▶ ready ──▶ released 
    capacity returns to the budget. If the node cannot confirm the destruction,
    it keeps trying, and a sweep removes anything that outlives its lease.
 
+A sandbox can also leave and re-enter `ready`:
+
+```text
+ready ──▶ paused ──▶ waiting ──▶ ready
+             └─ released | retention ended ──▶ destroyed
+```
+
 **Pausing.** A Linux sandbox can be paused and resumed, from its first version
-(D137). Pausing stops the machine and gives its CPU and memory back to the
-budget; its disk stays and still counts. Resuming brings the files back as they
-were, on the node where it was paused, and waits in the queue when there is no
-room. Keeping running programs in memory is not promised. A paused sandbox is
-still a lease: only its holder can resume it, and it is destroyed when its
-retention ends. How long that is, is an [open decision](#open-decisions). None
-of this is built yet, and the other kinds are not paused.
+(D137). How it works is the lead's default: pausing stops the machine and gives
+its CPU and memory back to the budget, while its disk stays and still counts.
+Resuming brings the files back as they were, on the node where it was paused,
+and waits in the queue when there is no room. Keeping running programs in
+memory is not promised. Only the holder can resume.
+
+While a sandbox is paused, its lease deadline and maximum lifetime do not run;
+a separate retention deadline does, and the sandbox is destroyed when that
+passes. Resuming sets a new lease deadline. How long the retention is, is an
+[open decision](#open-decisions). The VM drivers can pause a machine, but
+holders cannot: no request, state or deadline for it exists yet. The other
+kinds are not paused.
 
 ### Saying what you want
 
@@ -986,7 +998,7 @@ Installation
 | --- | --- | --- |
 | **Operator** | A person who runs the installation | Nodes, roles, budgets, engines, organisations. No access to an organisation's data by default. |
 | **Member** | A person in an organisation | A role per project: owner, member or viewer |
-| **Project key** | A credential for an automation: an agent, a CI job | Scoped to one project and to named actions |
+| **Project key** | A credential for an automation, such as an agent or a script | Scoped to one project and to named actions |
 | **Lease key** | Issued with a lease | That one environment, until the lease ends |
 | **Node identity** | Issued when a node joins | Lets the node take part in the cluster; grants nothing in the API |
 | **Client** | An enrolled device of a member, or of a project key with `client:connect` (D126 to D131) | Proves who connects to a port marked `clients: true`; grants nothing by itself |
@@ -996,7 +1008,7 @@ organisation can use its own identity provider (A7). An operator who needs to
 read an organisation's data takes a break-glass grant that is recorded and
 visible to that organisation (A9).
 
-Workloads and pipelines get their secrets from a **secret** resource that
+Workloads get their secrets from a **secret** resource that
 belongs to a project. Secrets are encrypted in the cluster state and injected
 when the workload starts, and no external secret manager is required (A8).
 
@@ -1071,9 +1083,9 @@ under `docs/`. Build, CI, rehearsal and release tools live under `tools/`
 
 | Client | Language | Notes |
 | --- | --- | --- |
-| **Console** | Rust and GPUI (D73) | `src/apps/console`, shown as Canaveral Console. A native desktop application that talks only to the API, through the SDK. Its supported platforms are set when it is built and run on each (principle 8). Covers both buckets, storage, nodes and budgets, the queue, live screens, pipelines (the block editor) and administration. |
+| **Console** | Rust and GPUI (D73) | `src/apps/console`, shown as Canaveral Console. A native desktop application that talks only to the API, through the SDK. Its supported platforms are set when it is built and run on each (principle 8). Covers both buckets, storage, nodes and budgets, the queue, live screens and administration. |
 | **SDK** | Rust (D72) | `src/sdk/rust`. Checked against the API description, with helpers for streams. The only way a first-party client reaches the API. |
-| **CLI** | Rust, separate program (D50) | `src/apps/cli`. `canaveral`, for operators, scripts and CI. Built on the SDK. |
+| **CLI** | Rust, separate program (D50) | `src/apps/cli`. `canaveral`, for operators and scripts. Built on the SDK. |
 | **MCP server** | Rust, separate program (D50) | Lets coding agents request and drive environments through the public API. Built on the SDK; it ships inside the `canaveral` program today. |
 
 ## Implementation
@@ -1164,12 +1176,31 @@ that was tested is the build that is installed.
 **Nodes pull; nothing pushes to them.** The repository is public, so no
 workflow, pull request or outside service gets a way in to a node. A node looks
 for builds itself and accepts only one that is signed and belongs to its track.
-Signed builds come from merged code only: a pull request or a fork cannot reach
-the signing key or publish to a track. Builds are public downloads and hold no
-keys, host names or other private data.
+Builds are public downloads and hold no keys, host names or other private data.
 
-This is the design. Builds are still made by hand and unsigned, and no node
-follows a track yet.
+What a node trusts (lead's default):
+
+- **Signing happens after the merge,** in a protected workflow that runs only
+  for `main`. A pull request or a fork cannot start it, reach the signing key or
+  publish to a track.
+- **The image carries the public keys** it accepts. Replacing a key takes an
+  update signed with one the node already trusts.
+- **Each track has a signed index** that names the platform, version and digest
+  of its newest build and has an expiry date. A node refuses an index that is
+  expired, older than the last one it accepted or meant for another track, and a
+  build whose digest differs.
+- **Going back stays local.** When a new build fails its health check, the node
+  returns to the slot it came from without asking anyone. That is not an older
+  build offered from outside, which it refuses.
+
+A track decides which build is offered. The node, or the cluster it belongs to,
+decides when to install it, and drains the node first as described above. Track
+builds are not public releases: dev and nightly need no approval, stable needs
+the owner's, and a public release still needs the tag of D93.
+
+This is the design. OS prototype images are still built by hand and unsigned,
+and no node follows a track yet. The two-slot update and rollback have been
+shown in the lab; see [Canaveral OS](../src/os/README.md).
 
 ## Existing code
 
@@ -1199,7 +1230,7 @@ up to commit `740d1e6d`.
 | **Deleted 2026-12-14** | Both model job APIs (`/v1/jobs` and `/v1/model-jobs`); Hyper-V provider; runner enrollment; the two-ledger mapping; legacy migration fixtures (`fixtures/`) | Duplicates, leftovers or out of scope |
 | **Deleted 2026-12-14** | Kubernetes node deployment and the other manifests in `deploy/`; the built dashboard copy in `canaveral/web`, with the 0.9 schemas and Android transfer helper beside it; `examples/` | Duplicates, leftovers or out of scope |
 | **Deleted 2026-12-14, not ported now** | Qualification records and tooling (`qualification/`, `script/qualification.mjs`); warm pools; recording, live view and tunnels; events, usage and alerts | Set aside by the owner in favour of working VMs, containers, simulators and browsers (D33). See the note below the table. |
-| **Subsumed** | Cold storage, device baselines, private previews, dashboard builds | Become volume moves and backups, snapshots, routes and pipelines |
+| **Subsumed** | Cold storage, device baselines, private previews, dashboard builds | Become volume moves and backups, snapshots and routes |
 
 D33 sets aside the four 0.9 features as built. It does not remove what the
 target design defines in its own terms: the display, tunnel, snapshot and
@@ -1230,10 +1261,10 @@ Projects may overlap where one does not wait for the other.
 
 | Project | Result | Proven by |
 | --- | --- | --- |
-| 1. Canaveral OS | A small Debian image that updates itself from the dev, nightly or stable track, is controlled through the API and gets its runtimes from an operator | A real machine that installs without a login, runs a container and a VM, updates itself and returns after a power cut |
+| 1. Canaveral OS | A small image that updates itself from the dev, nightly or stable track, is controlled through the API and gets its runtimes from an operator | A real machine that installs without a login, runs a container and a VM, updates itself and returns after a power cut |
 | 2. Containers and services | Private networks and names, egress, volumes on the node's own disk, secrets, stack files, releases and rollback, ingress, tunnels and client mode, cold start and rolling updates | A multi-container app with saved data on a real machine, reachable at a public hostname |
 | 3. Managed databases | PostgreSQL, SQLite, Valkey and MariaDB with backup, restore and upgrades; volumes served to and copied between nodes; stateful failover for databases; buckets and shares | Every database kind created, backed up and restored on a real machine |
-| 4. Virtual machines | Linux, macOS and Windows VMs with disks, networks, images, automatic setup and access to screen, terminal and files; desktops on loan; stateful failover for VMs | Linux and Windows on a real Linux machine, macOS on a real Mac |
+| 4. Virtual machines | Linux, macOS and Windows VMs with disks, networks, images, automatic setup and access to screen, terminal and files; desktops on loan; stateful failover for VMs | Linux and Windows on a real Linux machine, macOS on a real Mac. Access to a permanent VM first needs its own API change (D102), and failover beyond stateless Linux VMs first needs D116 to be extended and writer exclusion to be shown |
 | 5. Agent sandboxes | Leased microVMs that pause and resume, with controlled egress and secrets, on Linux and Macs; browsers | An agent finishes a coding task on a real Linux machine and a real Mac, with a pause in between |
 | 6. Device simulators | Every device type of D136, with control of screen, input and apps, and a choice of OS version | Every Apple type on a real Mac, every Android type on a real Mac and a real Linux machine |
 | 7. GitOps | Projects and whole installations that follow a repository | A wiped lab installation rebuilt from its repository, and a real machine that follows one |
@@ -1243,7 +1274,8 @@ A project is complete when it works on one real machine of each kind it needs.
 What needs several nodes, such as stateful failover, is proven in the lab with
 virtual nodes. Checks across several physical machines follow separately and do
 not hold a project open, and until they have run, such a feature is not called
-supported on real hardware (D18).
+supported on real hardware (D18). That includes the phase 1 items that D106
+leaves to real machines, such as the home-network soak.
 
 Older documents and decisions name the replaced phases. They map as follows:
 
@@ -1251,7 +1283,7 @@ Older documents and decisions name the replaced phases. They map as follows:
 | --- | --- |
 | 2. Ephemeral | Agent sandboxes, device simulators, and the desktops in virtual machines |
 | 3. Permanent | Containers and services, virtual machines |
-| 4. Storage | Local volumes in containers and services; VM images and failover of VMs in virtual machines; everything else in managed databases |
+| 4. Storage | Local volumes in containers and services; failover of VMs in virtual machines; images in the project that uses them (VM images, container images, device versions, models); everything else in managed databases |
 | 5. Models | AI models |
 | 6. CI/CD | Canceled (D134) |
 | 7. Declarative | GitOps and Canaveral OS; the Terraform provider is canceled (D134) |
@@ -1322,7 +1354,7 @@ stays possible.
 **Viewing a lease you did not submit (D73).** The API lets only the submitter
 of an ephemeral request claim its lease key, once, and capability routes accept
 nothing else. The Console therefore cannot show an operator the screen,
-terminal or logs of an environment that an agent or a CI job requested, which
+terminal or logs of an environment that an agent or a script requested, which
 the dashboard is meant to do. Deciding this needs an authority (which role may
 watch), whether watching is view-only or allows control, and an audit record
 of each use. The recommendation is a view-only grant for organisation and
@@ -1409,7 +1441,7 @@ the offered options.
 
 | # | Topic | Decision |
 | --- | --- | --- |
-| D1 | Purpose | "A one stop shop to link all your compute together" with two buckets, "permanent virtual machines and containers" and "ephemeral compute for things like agents and ci/cd". Works "with one machine or many", handles "the clustering and distributing of storage and other resources", and "you need to be able to set what each host provides and how much". |
+| D1 | Purpose | "A one stop shop to link all your compute together" with two buckets, "permanent virtual machines and containers" and "ephemeral compute for things like agents and ci/cd". Works "with one machine or many", handles "the clustering and distributing of storage and other resources", and "you need to be able to set what each host provides and how much". The CI/CD part is dropped by D134. |
 | D2 | Audience | Open source for anyone to self-host. |
 | D3 | Permanent kinds | Linux VMs, macOS and Windows VMs, containers and services, model serving. |
 | D4 | Ephemeral kinds | Linux sandboxes, full desktops, mobile devices, browser sessions. |
@@ -1477,10 +1509,10 @@ the offered options.
 | D66 | Managed certificate worker | Enable ordering through explicit acceptance of the selected ACME directory terms. Only the leader with the existing committed ingress clock dispatches authority requests. Use the certificate lifetime and retry bounds from D62. Expose certificate state, expiry, last attempt and named failure through hostname status. |
 | D67 | Release 0.9 leaves `main` (14 December 2026) | "We should have switched over fully." Release 0.9 is removed from `main` now instead of staying until its replacement exists. The kept parts are ported into the new core and the rest is deleted. The reference copy is tag `v0.9.0`; later fixes are in the history of `main` up to commit `740d1e6d`. See [existing code](#existing-code). |
 | D68 | Validation during the port (14 December 2026) | "Remove the CI if you need to get it done quickly and fix failing tests after." CI validation is suspended while 0.9 is removed and ported, then rebuilt for the new core only. Nothing runs on a schedule: "get the nightlies out, those are useless at our speed." Pull requests of this work merge when their local checks pass, and each names the tests it leaves failing. The suspension ended on 15 December 2026, when validation for the new core was turned back on; the [core testing guide](testing.md) describes it. Still nothing runs on a schedule. |
-| D69 | First release of the new core (14 December 2026) | Version `0.10.0`, with `0.10.0-rc.1` first. It ships `canaverald` and the CLI as archives for Linux x86-64, Linux arm64 and macOS on Apple silicon, with an install script, checksums, an SBOM and build provenance. Canaveral OS images and node self-update follow in a later release; D22 stands. Releases are signed keyless with Sigstore under the identity of the release workflow at the release tag. macOS binaries are signed with a Developer ID and notarised once the owner has added the credentials. Published releases are immutable. Amended 15 December 2026: candidates may carry ad-hoc signed macOS binaries and a final release is refused until Developer ID signing is in place (D92); the platform floors are glibc 2.36 and macOS 15.0 (D104); what supported means for 0.10.0 is D91. |
+| D69 | First release of the new core (14 December 2026) | Version `0.10.0`, with `0.10.0-rc.1` first. It ships `canaverald` and the CLI as archives for Linux x86-64, Linux arm64 and macOS on Apple silicon, with an install script, checksums, an SBOM and build provenance. Canaveral OS images and node self-update follow in a later release; D22 stands. The public launch is deferred by D134, and builds for the OS tracks follow D138 instead. Releases are signed keyless with Sigstore under the identity of the release workflow at the release tag. macOS binaries are signed with a Developer ID and notarised once the owner has added the credentials. Published releases are immutable. Amended 15 December 2026: candidates may carry ad-hoc signed macOS binaries and a final release is refused until Developer ID signing is in place (D92); the platform floors are glibc 2.36 and macOS 15.0 (D104); what supported means for 0.10.0 is D91. |
 | D70 | Mobile capability operations (14 December 2026) | The operations release 0.9 offered on leased emulators and simulators and D15's contract lacks (app uninstall, open-url, permission, logs and inspect-install; rotate and location; the raw view hierarchy) return as contract operations when the mobile drivers are bound to the core. See [capability contracts](../src/core/access/capabilities/contracts.md#decided-for-later-changes). |
 | D71 | Accessibility contract version 2 (14 December 2026) | Accessibility nodes gain bounds, states and actions, and an action is checked against the snapshot it was read from, in a version 2 of the contract that lands before the first accessibility adapter. |
-| D72 | One SDK for every client (15 December 2026) | "I want a single SDK to be what all the apps (dashboard, CLI, MCP, Terraform, etc.) go through." "Most SDKs should use Rust." There is one SDK, written in Rust at `sdk/rust`, and no first-party client builds its own requests. The first wording named Rust and TypeScript; the same day the owner removed the TypeScript SDK ("perhaps we can leave the TypeScript SDK for now, remove it"). An SDK for another language is a binding over the Rust SDK, not a second implementation. The Terraform provider is written in Rust on the SDK and speaks Terraform's plugin protocol directly, which replaces the Go provider of the first design. Amended 15 December 2026: no Go product code remains. Go is used only as an independent tar test oracle (`crates/canaveral-container/tests/fixtures/tar_header.go`, built by the container fixture script) and to install actionlint in CI. See [clients and the API](#clients-and-the-api). |
+| D72 | One SDK for every client (15 December 2026) | "I want a single SDK to be what all the apps (dashboard, CLI, MCP, Terraform, etc.) go through." "Most SDKs should use Rust." There is one SDK, written in Rust at `sdk/rust`, and no first-party client builds its own requests. The first wording named Rust and TypeScript; the same day the owner removed the TypeScript SDK ("perhaps we can leave the TypeScript SDK for now, remove it"). An SDK for another language is a binding over the Rust SDK, not a second implementation. The Terraform provider (dropped by D134) was to be written in Rust on the SDK and speak Terraform's plugin protocol directly, which replaces the Go provider of the first design. Amended 15 December 2026: no Go product code remains. Go is used only as an independent tar test oracle (`crates/canaveral-container/tests/fixtures/tar_header.go`, built by the container fixture script) and to install actionlint in CI. See [clients and the API](#clients-and-the-api). |
 | D73 | The Console replaces the web dashboard (15 December 2026) | "Dashboard should become full Rust + GPUI", "using that same Rust SDK". The dashboard is a native application written in Rust with GPUI, named Canaveral Console. The TypeScript web dashboard and the TypeScript SDK are deleted now, before the Console exists ("delete both now"), as release 0.9 was in D67; the last commit with both is `16062282`. This supersedes the TypeScript part of D14 and closes the open dashboard deployment question of D50. Browser access to the dashboard ends with this change; whether the Console can run in a browser is an [open decision](#open-decisions). |
 | D74 | Repository layout (15 December 2026) | "Create proper folders in the repo, so `apps/cli`, `apps/dash`." Programs a person or agent runs live under `apps/`: the CLI at `apps/cli` and the Console at `apps/console` (the owner chose the name Console). The SDK lives under `sdk/`. The daemon and its libraries stay under `crates/`. Package and binary names do not change with the move. Amended 15 December 2026: the remaining Swift package moves to `crates/canaveral-vm/apple-helper/` (D78), and `script/core` and `docs/core` are flattened last (D79). |
 | D75 | Reservations per node (10 December 2026) | Each node holds at most 1,024 ordinary reservations: every reservation that is not a failover claim, preemptible or not. Failover claims do not count toward that number and are never refused for lack of a slot. See the [capacity ledger](../src/core/cluster/README.md#capacity-ledger). |
@@ -1501,14 +1533,14 @@ the offered options.
 | D90 | State migration promise (15 December 2026) | Forward state migration is promised from 0.10.0. The state goldens are frozen at the `0.10.0-rc.1` tag. |
 | D91 | Supported in 0.10.0 (15 December 2026) | "Supported" in 0.10.0 means a single-node install on Linux x86-64 and on macOS on Apple silicon that passed the release trial. Linux arm64 gets one trial run or is listed as "builds, not trialled". Everything else is "preview: fixture evidence only". See principle 8 and [releasing](releasing.md). |
 | D92 | macOS signing of candidates (15 December 2026) | Release candidates may carry ad-hoc signed macOS binaries. A final release is refused until Developer ID signing is in place. This amends D69. |
-| D93 | Publish approval (15 December 2026) | An administrator's annotated release tag is the only approval to publish. |
+| D93 | Publish approval (15 December 2026) | An administrator's annotated release tag is the only approval to publish a public release. Builds on the OS tracks follow D138. |
 | D94 | Quarantine at release (15 December 2026) | The quarantine list must be empty for first-release acceptance. |
 | D95 | Code-owner review (15 December 2026) | Code-owner review stays advisory for now. |
 | D96 | Failure alerts on main (15 December 2026) | Failures on `main` are reported through GitHub's own notifications: no notifier workflow and no secret. |
 | D97 | Restructuring order (15 December 2026, taken by the lead, awaiting owner confirmation) | Behaviour-preserving extractions may land before record-access scoping and the boundary checks finish. |
 | D98 | Generated SDK surface (15 December 2026, taken by the lead, awaiting owner confirmation) | The SDK route table and methods are generated from `src/core/api/openapi.yaml`; the hand-written helpers stay. The SDK owns its generated types, and `canaveral-api` is server-only. |
 | D99 | First-release formats and goldens (15 December 2026, taken by the lead, awaiting owner confirmation) | The D60 formats ship unchanged. Replay goldens pin current behaviour as the first-release contract: a re-proposed Initialise returns Empty, RedeemSetup returns `invalid_credentials` and an internal SignIn returns `already_exists` or `invalid_credentials`, and those commands gain no receipts. A committed operation is still refused, before its receipt is read, once the actor's own access is revoked. Goldens are regenerated with `CANAVERAL_UPDATE_GOLDEN=1`, and format constants are edited by hand when a format is rebased on purpose. |
-| D100 | Deferred evidence and kept rules (15 December 2026, taken by the lead, awaiting owner confirmation) | Failover exclusion evidence, service DNS across several voters and the Storage host adapters (phase 4) are deferred. Ingress permission keeps D46. Virtual machines keep local self-placement, as amended by D116. |
+| D100 | Deferred evidence and kept rules (15 December 2026, taken by the lead, awaiting owner confirmation) | Failover exclusion evidence, service DNS across several voters and the Storage host adapters (then phase 4, now [managed databases and virtual machines](#build-order)) are deferred. Ingress permission keeps D46. Virtual machines keep local self-placement, as amended by D116. |
 | D101 | Where bindings belong (15 December 2026, taken by the lead, awaiting owner confirmation) | Binding the mobile drivers belongs with the Environment work, and binding the Identity operations to their contract with the daemon composition work. |
 | D102 | Capability targets (15 December 2026, taken by the lead, awaiting owner confirmation) | Capability targets are lease-only for 0.10. See [reaching into a target](#reaching-into-a-target). |
 | D103 | First-release scope (15 December 2026, taken by the lead, awaiting owner confirmation) | No Windows client in the first release. The Apple ownership helper (`src/core/compute/backends/vm/providers/apple/ownership`) stays until a real-hardware Apple trial. The daemon's `dashboard_config_removed` error is dropped. The workspace carries one shared version. |
@@ -1541,10 +1573,10 @@ the offered options.
 | D130 | First client transport (22 December 2026, owner decision) | The first release streams client connections through the API (`cvl connect`). The access gateway tunnel follows later. |
 | D131 | Client device validity (22 December 2026, owner decision) | A client stays valid for 30 days after its last use, and use renews it. After it lapses, its person signs in again. |
 | D133 | Projects instead of phases (23 December 2026, owner decision) | Eight projects replace phases 2 to 7: Canaveral OS, containers and services, managed databases, virtual machines, agent sandboxes, device simulators, GitOps and AI models. Canaveral OS comes first: "we first get an os working that can be easily updated". A project is finished on one real machine of each kind it needs; checks across several physical machines follow separately. The order after Canaveral OS is the lead's. See [build order](#build-order). |
-| D134 | Work that is dropped (23 December 2026, owner decision) | CI/CD (runners for GitHub, Canaveral pipelines and the block editor) and the Terraform provider are canceled. A public release is not planned for now. This replaces D21 and the Terraform parts of D12 and D72. |
+| D134 | Work that is dropped (23 December 2026, owner decision) | CI/CD (runners for GitHub, Canaveral pipelines and the block editor) and the Terraform provider are canceled. The public launch of 0.10.0 (D69) is deferred until the owner plans it again. This replaces D21 and the Terraform parts of D12 and D72. |
 | D135 | Database kinds (23 December 2026, owner decision) | PostgreSQL, SQLite, Valkey, and MySQL or MariaDB. That MariaDB comes first is the lead's default. |
 | D136 | Device types (23 December 2026, owner decision) | iPhone, iPad, Apple Watch, Apple TV and Vision Pro simulators, and Android phone, tablet, Wear OS and Android TV emulators. |
-| D137 | Pausing sandboxes (23 December 2026, owner decision) | A sandbox can be paused and resumed from the first version, so it is not always destroyed when its holder stops working. The holder's files must return; the rest of the [design](#lifecycle) is the lead's. |
+| D137 | Pausing sandboxes (23 December 2026, owner decision) | A sandbox can be paused and resumed from the first version, so it is not always destroyed when its holder stops working. The [design](#lifecycle), including that files return and running programs may not, is the lead's. |
 | D138 | Update tracks (23 December 2026, owner decision) | Canaveral OS has a dev, a nightly and a stable track, because development moves too fast for nightly builds alone. "this project is public so nothing should be directly pushed to the nodes": nodes fetch signed builds of merged code themselves. When each track installs is the lead's default. See [update tracks](#update-tracks). |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.
