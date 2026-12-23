@@ -15819,6 +15819,15 @@ coverage:
           - canaveral_domain::apply::network::hostname::order::tests::challenge_requires_current_acknowledgements_from_every_advertised_node
           - canaveral_store::tests::sealed_hostname_keys_survive_snapshot_without_plaintext
   - capabilities:
+      - feature:service-secret-value-custody
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::service_secrets::tests::sealed_values_round_trip_after_key_reload
+          - canaverald-bin::service_secrets::tests::exact_record_and_envelope_are_authenticated
+          - canaverald-bin::service_secrets::tests::missing_or_mismatched_key_fails_closed
+          - canaverald-bin::service_secrets::tests::key_file_requires_exact_purpose_length_and_permissions
+  - capabilities:
       - feature:ingress-http01-challenge-projection
     checks:
       - job: core/foundation
@@ -15947,6 +15956,15 @@ coverage:
       - job: core/foundation
         tests:
           - canaveral-bin::cli::ingress_client::tests::hostname_client_uses_only_public_http_resources
+
+  - capabilities:
+      - feature:model-local-verified-import
+      - feature:model-shared-file-lifecycle
+    checks:
+      - job: core/storage-image
+        tests:
+          - canaveral_image_cache::models::tests::local_import_rejects_unpinned_unsupported_and_changed_files
+          - canaveral_image_cache::models::tests::model_bytes_are_shared_and_collection_respects_recovered_pins
 
   - capabilities:
       - feature:service-local-volume-writer-lifecycle
