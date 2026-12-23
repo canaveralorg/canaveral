@@ -13,6 +13,9 @@
 pub mod fake;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod local;
+mod service;
+
+pub use service::{ServiceVolumeAction, ServiceVolumeDriver, ServiceVolumeSlot, ServiceVolumeStep};
 
 use canaveral_domain::{
     volume_engine_id, volume_object, Actor, Applied, Command, CommandV2, ErrorCode, Fingerprint,
@@ -87,7 +90,7 @@ pub trait VolumeDriver {
 /// Why the host could not complete a step for this volume.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VolumeHold {
-    /// The copy has an attachment grant. This host cannot attach.
+    /// The copy has attachment work that this step cannot complete.
     Attachment,
     /// The engine's final refusal stands until an operator acts.
     Refused(VolumeRefusal),
