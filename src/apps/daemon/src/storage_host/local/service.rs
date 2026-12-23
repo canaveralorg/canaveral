@@ -14,7 +14,7 @@ use canaveral_volume::{
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::ServiceVolume;
+pub use linux::{ServiceMount, ServiceVolume};
 
 /// Match a node-scoped committed floor and dispatch before handing a service
 /// any disk capability. The operation must belong to this exact execution.
