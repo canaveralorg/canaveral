@@ -458,9 +458,14 @@ test('unchanged-input events neither cancel the full run nor leave the head with
     ['ready body edit', pr(false, 'edited', { changes: { body: { from: 'old' } } }), false, 'ci-required'],
     ['ready label', pr(false, 'labeled', { label: { name: 'documentation' } }), false, 'ci-required'],
     ['ready full label', pr(false, 'labeled', { label: { name: 'ci:full' } }), true, 'ci-required'],
-    ['draft label', pr(true, 'labeled', { label: { name: 'documentation' } }), true, 'ci-draft'],
+    ['draft push', pr(true, 'synchronize'), true, 'ci-draft'],
+    ['draft reopen', pr(true, 'reopened'), true, 'ci-draft'],
+    ['converted to draft', pr(true, 'converted_to_draft'), true, 'ci-draft'],
+    ['draft label', pr(true, 'labeled', { label: { name: 'documentation' } }), false, 'ci-unchanged'],
     ['draft full label', pr(true, 'labeled', { label: { name: 'ci:full' } }), true, 'ci-draft'],
-    ['draft edit', pr(true, 'edited', { changes: { title: { from: 'old' } } }), true, 'ci-draft'],
+    ['draft title edit', pr(true, 'edited', { changes: { title: { from: 'old' } } }), false, 'ci-unchanged'],
+    ['draft body edit', pr(true, 'edited', { changes: { body: { from: 'old' } } }), false, 'ci-unchanged'],
+    ['draft retarget', pr(true, 'edited', { changes: { base: { ref: { from: 'old' } } } }), true, 'ci-draft'],
   ]) {
     assert.equal(!!evaluate(activeEvent, context), active, label);
     assert.equal(render(validate.jobs['ci-required'].name, context), gate, label);
@@ -469,12 +474,22 @@ test('unchanged-input events neither cancel the full run nor leave the head with
     assert.equal(render(String(validate.jobs['ci-required']['timeout-minutes']), context), active ? 5 : 120, label);
     const group = render(validate.concurrency.group, context);
     assert.equal(group, context.github.event_name === 'pull_request' ? `validate-7-${active ? 'run' : 'unchanged'}` : 'validate-99', label);
-    if (context.github.event.pull_request?.draft) continue;
+    if (context.github.event.pull_request?.draft) {
+      assert.equal(!!evaluate(planEvent, context), active, label);
+      assert.equal(!!evaluate(validate.jobs.validate.if, context), active, label);
+      assert.equal(!!evaluate(validate.jobs['workflow-lint'].if, context), active, label);
+      continue;
+    }
     for (const [id, job] of Object.entries(validate.jobs)) {
       if (['detect', 'smoke', 'ci-required'].includes(id)) continue;
       assert.equal(!!evaluate(job.if, context), active, `${label}: ${id}`);
     }
   }
+  const unchanged = await runGate({ UNCHANGED_INPUT: 'true', DRAFT_FEEDBACK: 'true',
+    GITHUB_EVENT_NAME: 'pull_request', GATE_TOKEN: '' });
+  assert.equal(unchanged.status, 0, unchanged.output);
+  assert.match(unchanged.output, /No validation ran/);
+  assert.throws(() => readFileSync(join(gateDirectory, 'ci-required-proof.json')), { code: 'ENOENT' });
   // The carried run's gate reports the newest full run's ci-required for the
   // same head. The fixture repeats PR #217: a synchronize run (10) and a body
   // edit's run (11) one second apart, the edit's run carrying forward.
@@ -525,6 +540,10 @@ test('unchanged-input events neither cancel the full run nor leave the head with
   assert.match(carried.output, /Full run 10 for this head and base passed ci-required/);
   live.jobs[10][2].conclusion = 'failure';
   live.proofs[10] = proof(10, 7, 'main', false);
+  // A newer draft metadata run cannot hide a failed check for this head.
+  live.runs.push(run(12, carryTitle, 'success'));
+  live.jobs[12] = [{ name: 'validate', status: 'completed', conclusion: 'skipped' },
+    { name: 'ci-unchanged', status: 'completed', conclusion: 'success' }];
   assert.match((await runGate(env)).output, /concluded failure/);
   assert.equal((await runGate(env)).status, 1);
   // A stacked pull request's passing run for the same commit is not carried.
@@ -960,7 +979,7 @@ test('ready-scoped jobs read only inputs inside their areas', () => {
 function stagedResults(plan) {
   const results = plan ? readyResults(plan) : fullResults();
   results.validate.outputs.inventory = plan ? 'sources' : 'full';
-  const products = plan?.smoke ?? smokeTargets;
+  const products = plan?.smoke ?? [];
   results.smoke = { result: products.length ? 'success' : 'skipped' };
   if (products.length) results.detect.outputs.smoke = JSON.stringify(products);
   return JSON.stringify(results);
@@ -976,7 +995,12 @@ test('PR stages select affected builds and defer every expensive suite to the qu
   assert.deepEqual(plan(['src/core/api/openapi.yaml']).smoke, ['rust']);
   assert.deepEqual(plan(null, true).smoke, []);
   assert.deepEqual(plan(['.github/workflows/validate.yaml']).smoke, smokeTargets);
-  assert.ok(workflows.validate.jobs.detect.outputs.smoke.includes(JSON.stringify(smokeTargets)));
+  assert.equal(workflows.validate.jobs.detect.outputs.smoke, '${{ steps.scope.outputs.smoke }}');
+  // The queue and ci:full build the CLI with the complete Foundation suite.
+  const { foundation } = workflows.core.jobs;
+  assert.deepEqual(foundation.strategy.matrix.os.toSorted(), ['macos-15', 'ubuntu-24.04']);
+  assert.ok(foundation.steps.some(step => !step.if &&
+    step.run === 'cargo test -p canaverald -p canaveral-domain-access -p canaveral-cli --locked'));
 });
 
 test('queue rejects incomplete results and cannot use a PR stage or a stale plan', async () => {
@@ -995,7 +1019,12 @@ test('queue rejects incomplete results and cannot use a PR stage or a stale plan
   const full = stagedResults();
   assert.equal((await check('full', full, 'merge_group')).status, 0);
   for (const mutate of [
-    r => { r.smoke.result = 'skipped'; },
+    r => { r.smoke.result = 'failure'; },
+    r => {
+      const jobs = JSON.parse(r.core.outputs.results);
+      delete jobs.foundation;
+      r.core.outputs.results = JSON.stringify(jobs);
+    },
     r => { r.core.result = 'failure'; },
     r => { r.validate.outputs.inventory = 'sources'; },
     r => { r.detect.outputs.smoke = '["other"]'; },
@@ -1017,7 +1046,7 @@ test('documents, one crate and shared inputs select their own checks', () => {
     assert.deepEqual([selected(docs), docs.smoke], [['validate', 'workflow-lint'], []]);
     assert.deepEqual(selectedCore(docs.impact), []);
     const crate = stage(['src/core/storage/volumes/src/lib.rs'], draft);
-    assert.deepEqual([selected(crate), crate.smoke], [['validate', 'workflow-lint'], draft ? [] : ['rust']]);
+    assert.deepEqual([selected(crate), crate.smoke], [['validate', 'workflow-lint'], []]);
     assert.deepEqual(selectedCore(crate.impact), ['storage-local']);
     for (const path of ['rust-toolchain.toml', '.github/workflows/core.yaml', 'tools/ci/ci-areas.json']) {
       const shared = stage([path], draft);
@@ -1044,6 +1073,7 @@ test('a lockfile change selects the crates that use the changed package and the 
   assert.equal(plan.core['mobile-native'], true);
   assert.equal(plan.core['foundation-store'], true, 'cargo deny reads the whole lockfile');
   for (const id of ['apple-native', 'storage-local', 'container', 'swift-package']) assert.equal(plan.core[id], false, id);
+  assert.equal(plan.core.foundation, true, 'workspace lockfile validation reaches Foundation');
   assert.deepEqual(pullRequestPlan(plan, '3'.repeat(40), false).smoke, smokeTargets);
 });
 

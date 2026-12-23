@@ -8,10 +8,12 @@ import { fileURLToPath } from 'node:url';
 // values literal: they are never derived from user-supplied filenames.
 export const smokeTargets = ['rust'];
 
-// A pull request smoke-tests the built client when its diff reaches a crate.
-export function matrices({ areas: affected, full }, stage) {
-  const rust = full || affected.core || Object.keys(areas.cargo).some(area => affected[area]);
-  return { smoke: stage === 'draft' ? [] : smokeTargets.filter(id => ({ rust })[id]) };
+// CLI dependencies are included in the Foundation impact through Cargo's
+// reverse dependency graph. Full runs already execute client_binary inside
+// Foundation on both Linux and macOS. Only a ready PR needs a separate build.
+export function matrices({ core, full }, stage) {
+  const rust = full || core?.foundation !== false;
+  return { smoke: stage === 'ready' ? smokeTargets.filter(id => ({ rust })[id]) : [] };
 }
 
 export function stageErrors(results, { stage, sha, draft, pullRequest }) {
@@ -21,7 +23,7 @@ export function stageErrors(results, { stage, sha, draft, pullRequest }) {
   if (detect?.result !== 'success') return ['Change detection did not succeed.'];
   const coverage = stage === 'full' ? 'full' : 'sources';
   if (validate?.outputs?.inventory !== coverage) errors.push('Wrong coverage inventory for this stage.');
-  let expected = { smoke: smokeTargets };
+  let expected = { smoke: [] };
   if (stage !== 'full') {
     let plan;
     try { plan = JSON.parse(detect.outputs.plan); } catch { return ['Missing PR plan.']; }
@@ -47,8 +49,8 @@ export const stepConditions = Object.freeze([
 ]);
 // Diagnostics may upload after a failure; they cannot turn it into success.
 export const failureUpload = 'failure()';
-// The top-level jobs a full run must succeed in, beside the smoke matrix that
-// stageErrors checks. The core caller has no independent inputs: its children
+// The top-level jobs a full run must succeed in. The core caller has no
+// independent inputs. Its children
 // decide whether it must run. Validation, coverage and workflow lint are
 // unconditional.
 export const requiredJobs = Object.freeze(['core', 'validate', 'workflow-lint']);
@@ -271,7 +273,7 @@ export async function readFreshness({ api, token, repository, sha, pr, ref, requ
 // head commit and base branch, waiting while that run is still in progress.
 // carryTitle only labels the run for people; carryVerdict reads it in one
 // case only, where selecting on it can only fail closed.
-export const carryTitle = 'Carry forward ci-required (unchanged input)';
+export const carryTitle = 'Unchanged validation inputs';
 
 // Every full ready pull request run's gate records whose run it is, success
 // or failure, in an artifact named for the run attempt. GitHub's own record of
@@ -304,8 +306,8 @@ export function carryCandidates(runs, { self, head, repo, branch }) {
 // a full run and another carried run alike: a newer carried run cancels an
 // older one, which then finishes and is judged here. A finished run is judged
 // by its jobs, not by its author-controlled title: every full run, draft or
-// ready, runs `validate`, and a carried run or a run from before carried runs
-// existed (`ci-unchanged`) skips it. A finished run with no jobs was cancelled
+// ready, runs `validate`. A carried run or unchanged draft skips it.
+// A finished run with no jobs was cancelled
 // before it started; it is passed over only if it is titled as a carried run
 // (a newer edit replaced it while it was pending), and fails closed otherwise.
 // A full run needs its proof; a draft run reports `ci-draft` and fails.
@@ -313,7 +315,7 @@ export function carryVerdict(run, jobs) {
   if (run?.status !== 'completed') return { state: 'wait', message: `Waiting for run ${run?.id} to finish.` };
   if (!Array.isArray(jobs)) return { state: 'fail', message: `Could not read the jobs of run ${run.id}.` };
   if (!jobs.length) {
-    return run.display_title === carryTitle ? { state: 'skip' }
+    return [carryTitle, 'Carry forward ci-required (unchanged input)'].includes(run.display_title) ? { state: 'skip' }
       : { state: 'fail', message: `Run ${run.id} for this head was cancelled before any job started. Push a commit or add the ci:full label.` };
   }
   const validate = jobs.filter(job => job?.name === 'validate');
@@ -572,6 +574,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exit(0);
   }
   if (process.env.UNCHANGED_INPUT === 'true') {
+    if (process.env.GITHUB_EVENT_NAME === 'pull_request' && process.env.DRAFT_FEEDBACK === 'true') {
+      // This job is named ci-unchanged. It cannot provide a ready PR proof.
+      console.log('Draft metadata changed. No validation ran.');
+      process.exit(0);
+    }
     // Label and title or body events on a ready pull request validate nothing
     // themselves. This run's suite is now the newest for the head, so it must
     // report the full run's ci-required conclusion. See carryTitle.
