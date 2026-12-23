@@ -15877,6 +15877,13 @@ coverage:
           - canaverald-bin::service_secrets::tests::missing_or_mismatched_key_fails_closed
           - canaverald-bin::service_secrets::tests::key_file_requires_exact_purpose_length_and_permissions
   - capabilities:
+      - feature:service-secret-files
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::service_secrets::tests::materialized_secret_is_anonymous_read_only_and_redacted
+          - canaverald-bin::service_secrets::tests::file_materialization_refuses_a_mismatched_project_or_nonprivate_directory
+  - capabilities:
       - feature:ingress-http01-challenge-projection
     checks:
       - job: core/foundation
