@@ -1259,3 +1259,5 @@ async fn download<O: Origin>(
     out.flush().await?;
     Ok(out.into_std().await)
 }
+
+mod install_media;

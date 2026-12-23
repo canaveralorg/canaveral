@@ -12954,6 +12954,16 @@ coverage:
           - canaveral_image_cache::tests::unsafe_ancestor_refuses_create_and_open
           - canaveral_image_cache::tests::origin_must_return_eof_after_the_last_byte
   - capabilities:
+      - feature:local-install-media-import
+    checks:
+      - job: core/storage-image
+        tests:
+          - canaveral_image_cache::cache::install_media::tests::local_install_media_requires_a_regular_file_with_exact_nonempty_bytes
+          - canaveral_image_cache::cache::install_media::tests::local_install_media_checks_the_cache_limit_and_cancellation_before_import
+          - canaveral_image_cache::cache::install_media::tests::local_install_media_rechecks_each_source_on_deduplication_and_replay
+          - canaveral_image_cache::cache::install_media::tests::local_install_media_replay_requires_a_current_verified_install_revision
+
+  - capabilities:
       - image-error:RecoveryRequired
       - image-error:DiskFull
       - feature:image-recovery-space-reserve
