@@ -23,7 +23,7 @@ export const trialTerm = 'trial record';
 // full commit, or a Linear issue or one of its comments. No check here can read
 // Linear, so an issue alone never meets a mandatory proof.
 const pinnedUrl = /^https:\/\/github\.com\/seventwo-studio\/canaveral\/blob\/([\da-f]{40})\/([^)\s#]+)(?:#([^)\s]+))?$/;
-const linearUrl = /^https:\/\/linear\.app\/seventwo\/issue\/CVRL-[1-9]\d*(?:\/[\w-]+)?(?:#comment-[\da-f]+)?$/;
+const linearUrl = /^https:\/\/linear\.app\/seventwo\/issue\/CVRL-[1-9]\d*(?:\/[\w-]+)?(?:#comment-[\da-f]{8})?$/;
 
 // The inline link destinations of a text, each matched whole.
 const destinations = text => inlineLinks(text).targets;

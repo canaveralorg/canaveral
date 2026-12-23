@@ -15,10 +15,10 @@ longer changes.
 Do not write documentation in this repository (the owner, 23 December 2026).
 Record a decision with its reason, and evidence such as a trial record, on the
 Linear issue it belongs to, in the same task as the change. The Linear pages hold
-only specs, how to operate Canaveral, and higher-level planning: when a decision
-changes one, update the page and link the issue. The repository keeps only the
-usual files such as the README, how to install and use each program, generated
-lists and the tables that checks read. `allowedDocs` in
+only specs and higher-level planning: when a decision changes one, update the
+page and link the issue. The repository keeps only the usual files such as the
+README, how to install and use each program, generated lists and the tables that
+checks read. `allowedDocs` in
 [`tools/ci/check-links.mjs`](tools/ci/check-links.mjs) names them, and CI refuses
 any other. The repository is public: do not copy private details from Linear
 into code, commits or pull requests.
