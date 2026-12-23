@@ -1,5 +1,6 @@
 mod counter;
 mod readout;
+mod removal;
 
 use super::*;
 use std::{fs, path::Path};

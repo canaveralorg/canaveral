@@ -7,7 +7,7 @@ mod provider;
 
 pub use graph::{
     BlockPosition, BlockView, Canvas, Connection, ConnectionId, ConnectionState, Endpoint,
-    SubmissionId,
+    RemovalDraftId, RemovalState, RemovalSubmissionId, SubmissionId,
 };
 pub use provider::{
     Action, BlockId, BlockKind, BlockVisual, ConnectionRequest, Direction, Port, PortType,

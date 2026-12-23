@@ -2,7 +2,7 @@
 
 use super::super::{
     Action, BlockId, BlockKind, BlockVisual, ConnectionRequest, Direction, Port, PortType,
-    Provider, Refusal, Registry, SubmissionId, Zoom,
+    Provider, Refusal, Registry, RemovalSubmissionId, SubmissionId, Zoom,
 };
 use std::{cell::RefCell, num::NonZeroUsize, rc::Rc};
 
@@ -30,6 +30,7 @@ type Answer = Option<Result<(), Refusal>>;
 pub(super) struct ReadoutState {
     pub(super) rule_override: RefCell<Option<Answer>>,
     pub(super) action_override: RefCell<Option<(Action, Answer)>>,
+    pub(super) removal: RefCell<Option<(RemovalSubmissionId, SubmissionId)>>,
     pub(super) submission: RefCell<Option<SubmissionId>>,
 }
 
@@ -74,6 +75,15 @@ impl Provider for Readout {
 
     fn submit_connection(&self, request: ConnectionRequest<'_>) -> Result<(), Refusal> {
         self.0.submission.replace(Some(request.id));
+        Ok(())
+    }
+
+    fn submit_removal(
+        &self,
+        id: RemovalSubmissionId,
+        original: SubmissionId,
+    ) -> Result<(), Refusal> {
+        self.0.removal.replace(Some((id, original)));
         Ok(())
     }
 }
