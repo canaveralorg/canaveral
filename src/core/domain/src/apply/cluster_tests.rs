@@ -1363,6 +1363,112 @@ fn token(tx: &mut MemoryTransaction, mark: u8, state: JoinTokenState, expires_at
 }
 
 #[test]
+fn joining_machines_keep_shipped_defaults_overrides_and_bound_values() {
+    let (mut tx, operator) = fixture();
+    let defaults = mutation::node_defaults(&tx).unwrap();
+    assert_eq!(defaults.roles, NodeRoles::default());
+    assert_eq!(defaults.budgets, NodeBudgets::default());
+    assert_eq!(defaults.version, 1);
+    let wire = serde_json::to_value(&defaults).unwrap();
+    assert_eq!(
+        wire["roles"],
+        serde_json::json!({"control": false, "host": []})
+    );
+    assert_eq!(wire["budgets"]["failoverReserve"], serde_json::Value::Null);
+    assert!(wire["budgets"].get("volumeBytes").is_none());
+    assert_eq!(
+        serde_json::from_value::<NodeDefaults>(wire).unwrap(),
+        defaults
+    );
+
+    let actor = token(&mut tx, 40, JoinTokenState::Available, 1000);
+    let request = join_claim(id(41), "shipped-defaults-key");
+    let original = command(actor, 1, None, request.clone());
+    let Applied::Resource(Resource::Node(joined)) = run(&mut tx, original.clone()) else {
+        panic!("join with shipped defaults failed");
+    };
+    assert_eq!(joined.cluster.roles, defaults.roles);
+    assert_eq!(joined.cluster.budgets, defaults.budgets);
+
+    let cluster_roles = NodeRoles {
+        control: false,
+        host: BTreeSet::from([HostRole::Vm]),
+    };
+    let cluster_budgets = budgets();
+    let Applied::Resource(Resource::NodeDefaults(stored)) = run(
+        &mut tx,
+        command(
+            operator,
+            2,
+            Some(defaults.version),
+            Mutation::SetNodeDefaults {
+                roles: cluster_roles.clone(),
+                budgets: cluster_budgets,
+            },
+        ),
+    ) else {
+        panic!("setting cluster join defaults failed");
+    };
+    assert_eq!(mutation::node_defaults(&tx).unwrap(), stored);
+    assert_eq!(
+        run(&mut tx, original),
+        Applied::Resource(Resource::Node(joined.clone()))
+    );
+    assert_eq!(
+        run(&mut tx, command(actor, 3, None, request)),
+        Applied::Resource(Resource::Node(joined))
+    );
+
+    for (mark, override_roles) in [
+        (50, None),
+        (
+            60,
+            Some(NodeRoles {
+                control: false,
+                host: BTreeSet::from([HostRole::Browser]),
+            }),
+        ),
+    ] {
+        let verifier = verifier(mark);
+        assert!(matches!(
+            run(
+                &mut tx,
+                command(
+                    operator,
+                    u64::from(mark),
+                    None,
+                    Mutation::CreateJoinToken {
+                        id: id(u128::from(mark)),
+                        verifier,
+                        ttl_seconds: None,
+                        name: None,
+                        roles: override_roles.clone(),
+                    }
+                )
+            ),
+            Applied::Resource(Resource::JoinToken(_))
+        ));
+        let seq = u64::from(mark) + 1;
+        let Applied::Resource(Resource::Node(joined)) = run(
+            &mut tx,
+            command(
+                Actor::Join(verifier),
+                seq,
+                None,
+                join_claim(id(u128::from(seq)), &format!("join-key-{seq}")),
+            ),
+        ) else {
+            panic!("join with stored defaults failed");
+        };
+        assert_eq!(
+            joined.cluster.roles,
+            override_roles.unwrap_or_else(|| cluster_roles.clone())
+        );
+        assert_eq!(joined.cluster.budgets, cluster_budgets);
+    }
+}
+
+#[test]
 fn enrolment_replays_only_matching_receipts_and_bindings() {
     let (mut tx, _) = fixture();
     let actor = token(&mut tx, 40, JoinTokenState::Available, 1000);

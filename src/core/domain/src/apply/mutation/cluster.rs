@@ -448,15 +448,6 @@ fn write_node(mut node: Node, at: Timestamp) -> Decision<Plan> {
     ))
 }
 
-fn wire_budget_limit() -> Resources {
-    Resources {
-        cpu_millicores: MAX_API_INTEGER,
-        memory_bytes: MAX_API_INTEGER,
-        disk_bytes: MAX_API_INTEGER,
-        gpu_memory_bytes: MAX_API_INTEGER,
-    }
-}
-
 fn report_inventory(
     reader: &impl Reader,
     node_id: Uuid,
@@ -616,7 +607,9 @@ pub(in crate::apply) fn prepare(
         Mutation::SetNodeDefaults { roles, budgets } => {
             let previous = node_defaults(reader)?;
             expect_version(previous.version, version)?;
-            budgets.validate(wire_budget_limit())?;
+            crate::cluster::settings::JOIN_BUDGETS
+                .allowed
+                .validate(*budgets)?;
             let resource = bumped(Resource::NodeDefaults(NodeDefaults {
                 roles: roles.clone(),
                 budgets: *budgets,

@@ -4449,6 +4449,19 @@ coverage:
         tests:
           - mesh::random_plans_and_fault_schedules_never_admit_a_partial_plan_or_absent_peer
   - capabilities:
+      - feature:typed-settings-definitions
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain_cluster::settings::tests::all_settings_have_valid_definitions
+          - canaveral_domain_cluster::settings::tests::invalid_definitions_are_refused
+  - capabilities:
+      - feature:machine-join-registry-defaults
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::joining_machines_keep_shipped_defaults_overrides_and_bound_values
+  - capabilities:
       - command:ConfigureNode
       - command:SetNodeDefaults
       - command:CreateJoinToken
