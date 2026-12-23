@@ -30,6 +30,11 @@ test('escaped brackets are text, and an escaped backslash is not an escape', () 
   assert.deepEqual(links(text).map(link => link.target), ['b.md', 'c.md', 'e.md']);
 });
 
+test('a destination ends where Markdown ends it', () => {
+  const text = '[a](<a.md)\n[b](b.md>) [![i](i.png)](c.md) [d](d.md (title)) [e [f](f.md)](e.md)';
+  assert.deepEqual(links(text).map(link => link.target), ['b.md>', 'c.md', 'd.md', 'f.md']);
+});
+
 test('inline links, images, reference definitions and href attributes are collected', () => {
   const text = '[a](a.md "title") ![i](img.png)\n[ref]: b.md\n<a href="c.md">c</a>\n[p](<d e.md>) [q](f(1).md)\n';
   assert.deepEqual(links(text).map(link => link.target), ['a.md', 'img.png', 'b.md', 'c.md', 'd e.md', 'f(1).md']);

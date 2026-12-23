@@ -10,7 +10,7 @@ import { dirname, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Blank out fenced code blocks and inline code spans, keeping line numbers.
-export function stripCode(text) {
+export function stripCode(text, mask = ' ') {
   const lines = text.split('\n');
   let fence = null;
   const out = lines.map(line => {
@@ -23,7 +23,7 @@ export function stripCode(text) {
       fence = opening[1];
       return '';
     }
-    return line.replace(/(`+)(?:(?!\1)[\s\S])+?\1/g, match => ' '.repeat(match.length));
+    return line.replace(/(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g, match => mask.repeat(match.length));
   });
   return out.join('\n');
 }
@@ -59,15 +59,23 @@ export function anchors(text) {
 }
 
 // An inline link or image whose text, destination and title are on one line. A
-// bracket behind an odd number of backslashes is plain text.
-const inline = /(?<!(?<!\\)(?:\\\\)*\\)!?\[(?:\\.|[^\\\][]|\[(?:\\.|[^\\\]])*\])*\]\(\s*(<[^>]*>|(?:[^\s()]|\([^\s()]*\))*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)/g;
+// bracket behind an odd number of backslashes is plain text, a link cannot hold
+// another link, and NUL stands for code that inlineLinks masks.
+const label = /\[(?:\\.|[^\\\][!]|!(?!\[)|!\[(?:\\.|[^\\\]])*\]|\[(?:\\.|[^\\\]])*\](?!\())*\]/.source;
+const destination = /(<(?:\\.|[^\\<>\0])*>|(?!<)(?:\\[^\0-\x20\x7f]|[^\0-\x20\x7f()\\]|\((?:\\[^\0-\x20\x7f]|[^\0-\x20\x7f()\\])*\))*)/.source;
+const title = /(?:"(?:\\.|[^\\"\0])*"|'(?:\\.|[^\\'\0])*'|\((?:\\.|[^\\()\0])*\))/.source;
+const unescaped = /(?<!(?<!\\)(?:\\\\)*\\)/.source;
+const inline = new RegExp(`${unescaped}!?${label}\\([ \\t]*${destination}(?:[ \\t]+${title})?[ \\t]*\\)`, 'g');
+const unwrap = target => target.replace(/^<(.*)>$/, '$1');
 
 // The destinations of the inline links, and `rest`, the text without them and
-// without code, so a caller can refuse links written in any other way.
+// without code, so a caller can refuse links written in any other way. Images
+// and links with code in the destination or title stay in `rest`.
 export function inlineLinks(text) {
   const targets = [];
-  const rest = stripCode(text).split('\n').map(line => line.replace(inline, (link, target) => {
-    targets.push(target.replace(/^<|>$/g, ''));
+  const rest = stripCode(text, '\0').split('\n').map(line => line.replace(inline, (link, target) => {
+    if (link.startsWith('!')) return link;
+    targets.push(unwrap(target));
     return '';
   })).join('\n');
   return { targets: targets.filter(target => target !== ''), rest };
@@ -79,9 +87,9 @@ export function links(text) {
   const found = [];
   stripCode(text).split('\n').forEach((line, index) => {
     const add = target => found.push({ line: index + 1, target });
-    for (const match of line.matchAll(inline)) add(match[1].replace(/^<|>$/g, ''));
+    for (const match of line.matchAll(inline)) add(unwrap(match[1]));
     const definition = /^ {0,3}\[[^\]]+\]:\s*(<[^>]*>|\S+)/.exec(line);
-    if (definition) add(definition[1].replace(/^<|>$/g, ''));
+    if (definition) add(unwrap(definition[1]));
     for (const match of line.matchAll(/\bhref\s*=\s*["']([^"']*)["']/gi)) add(match[1]);
   });
   return found.filter(link => link.target !== '');

@@ -276,11 +276,15 @@ test('the command reports blockers to the job summary and fails only a final rel
 test('a link in a form the check cannot follow is refused and is no record', () => {
   const url = `https://github.com/seventwo-studio/canaveral/blob/${'a'.repeat(40)}/docs/gone.md`;
   for (const link of [`<a href="${url}">run</a>`, 'href="../README.md"', url, `<${url}>`, '[run][record]', '\\[run](../README.md (A run))', '\\\\\\[run](../README.md)', '[run\\](../README.md)', '<!-- [run](../README.md) -->',
+    '[run](../README.md `noise`)', '[run](`noise`../README.md)', '[run](../README.md "a `noise`")', '[run](<../README.md)', '![run](../README.md)', '\\``[a](``[run](../README.md)) "t"', '[<!--](../README.md)-->', '`` `[run](../README.md)`', '[a [b](x.md) c](../README.md)',
     `[run](${url} "a" "b")`]) {
     const issues = checkEvidence(page({ daemon: `\`fixture only\` (${link})` }), map, { exists, pinned: () => null });
     assert.equal(issues.filter(issue => issue.startsWith('Write links as [text](address)')).length, 1, link);
-    if (!link.startsWith('<!--')) assert.deepEqual(recordLinks(link), { files: [], linear: [] }, link);
+    assert.deepEqual(recordLinks(link), { files: [], linear: [] }, link);
   }
+  // These are links, but to another address than the file they resemble.
+  for (const link of ['[run](../README.md>)', '[x](\\)[run](../README.md))', '[run](../README.md\u00a0"title")']) assert.ok(!recordLinks(link).files.includes('../README.md'), link);
+  for (const link of ['[run](<../README.md>)', '[`run` 1](../README.md)', '[run [1]](../README.md "title")']) assert.deepEqual(recordLinks(link).files, ['../README.md'], link);
   assert.equal(checkEvidence(page() + `\n[record]: ${url}\n`, map, { exists, pinned: () => null }).length, 1);
   assert.equal(checkEvidence(page() + `\n[run](${url}\n"title")\n`, map, { exists, pinned: () => null }).length, 1);
 });

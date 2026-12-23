@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { anchors, inlineLinks } from './check-links.mjs';
+import { anchors, inlineLinks, stripCode } from './check-links.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 export const evidencePath = 'docs/evidence.md';
@@ -28,15 +28,21 @@ const linearUrl = /^https:\/\/linear\.app\/seventwo\/document\/[\w-]+$/;
 // The inline link destinations of a text, each matched whole.
 const destinations = text => inlineLinks(text).targets;
 
-// The first line that holds a link of any other form: a reference, HTML, a bare
-// address, an escaped bracket or one split over lines. The page may not use those, because this
-// check would not follow them.
-const unreadLink = text => inlineLinks(text).rest.split('\n').find(line => /\]\(|\]\[|^ {0,3}\[[^\]]+\]:|:\/\/|\bwww\.|\bhref\b|<[a-z\/!?]/i.test(line));
+// The first line that holds HTML, a backtick that is escaped or has no pair, or
+// a link of any form but [text](address): a reference, an image, a bare address,
+// an escaped bracket, or one split over lines or by code. The page may not use
+// those, because this check could read them differently than Markdown does.
+const html = /(?<!\]\()<[a-z\/!?]/i;
+const otherLink = /\]\(|\]\[|^ {0,3}\[[^\]]+\]:|:\/\/|\bwww\.|\bhref\b|`/i;
+const unreadLink = text => text.split('\n').find(line => line.includes('\\`'))
+  ?? stripCode(text).split('\n').find(line => html.test(line))
+  ?? inlineLinks(text).rest.split('\n').find(line => otherLink.test(line));
 
 // The records a trial record's detail links: `files` are tracked or pinned and
-// this check can find them, `linear` are documents it cannot read.
+// this check can find them, `linear` are documents it cannot read. A detail with
+// a link this check cannot follow has none.
 export function recordLinks(detail) {
-  const links = destinations(detail);
+  const links = unreadLink(detail) === undefined ? destinations(detail) : [];
   return {
     files: links.filter(link => pinnedUrl.test(link) || !/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(link)),
     linear: links.filter(link => linearUrl.test(link)),
