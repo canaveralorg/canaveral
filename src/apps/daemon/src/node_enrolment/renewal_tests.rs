@@ -2365,6 +2365,9 @@ async fn ingress_snapshot_uses_authenticated_ingress_node_over_mtls() {
 #[path = "hostname_challenge_tests.rs"]
 mod hostname_challenge_tests;
 
+#[path = "project_endpoint_tests.rs"]
+mod project_endpoint_tests;
+
 #[path = "vm_placement_tests.rs"]
 pub(in crate::node_enrolment) mod vm_placement_tests;
 
