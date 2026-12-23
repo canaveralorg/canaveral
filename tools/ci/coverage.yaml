@@ -15819,6 +15819,15 @@ coverage:
           - canaveral_domain::apply::network::hostname::order::tests::challenge_requires_current_acknowledgements_from_every_advertised_node
           - canaveral_store::tests::sealed_hostname_keys_survive_snapshot_without_plaintext
   - capabilities:
+      - feature:service-secret-value-custody
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::service_secrets::tests::sealed_values_round_trip_after_key_reload
+          - canaverald-bin::service_secrets::tests::exact_record_and_envelope_are_authenticated
+          - canaverald-bin::service_secrets::tests::missing_or_mismatched_key_fails_closed
+          - canaverald-bin::service_secrets::tests::key_file_requires_exact_purpose_length_and_permissions
+  - capabilities:
       - feature:ingress-http01-challenge-projection
     checks:
       - job: core/foundation
