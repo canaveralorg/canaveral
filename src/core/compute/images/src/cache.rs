@@ -5,7 +5,8 @@ use crate::{
     Cancellation, Classification, Digest, Error, Exposure, Floors, ImageId, Limits, Observation,
     OperationId, Origin, ProjectUsage, Recovery, Revision,
 };
-use rustix::fs::FlockOperation;
+use rustix::fs::{self, FallocateFlags, FlockOperation};
+use rustix::io::Errno;
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -543,6 +544,19 @@ impl Cache {
         origin: Arc<O>,
         cancellation: &Cancellation,
     ) -> Result<(), Error> {
+        self.fetch_with_allocation(id, revision, op, origin, cancellation, false)
+            .await
+    }
+
+    pub(crate) async fn fetch_with_allocation<O: Origin>(
+        &self,
+        id: ImageId,
+        revision: Revision,
+        op: OperationId,
+        origin: Arc<O>,
+        cancellation: &Cancellation,
+        preallocate: bool,
+    ) -> Result<(), Error> {
         check_id(id)?;
         if revision.digest != id.digest {
             return Err(Error::Invalid);
@@ -557,7 +571,7 @@ impl Cache {
         let drop_guard = CancelOnDrop(Cancellation::default());
         let dropped = drop_guard.0.clone();
         let flight = tokio::task::spawn_blocking(move || {
-            let result = cache.begin(id, revision, op, origin, [&source, &dropped]);
+            let result = cache.begin(id, revision, op, origin, [&source, &dropped], preallocate);
             #[cfg(test)]
             cache.boundary("fetch-waiter");
             result
@@ -585,7 +599,7 @@ impl Cache {
         origin: Arc<O>,
     ) -> Result<(), Error> {
         let cancellation = Cancellation::default();
-        self.begin(id, revision, op, origin, [&cancellation; 2])
+        self.begin(id, revision, op, origin, [&cancellation; 2], false)
             .map(|_| ())
     }
 
@@ -623,6 +637,7 @@ impl Cache {
         op: OperationId,
         origin: Arc<O>,
         cancellations: [&Cancellation; 2],
+        preallocate: bool,
     ) -> Result<Option<Arc<Flight>>, Error> {
         let mut state = self.lock()?;
         if cancellations.iter().any(|source| source.is_cancelled()) {
@@ -732,7 +747,13 @@ impl Cache {
             }
             boundary("repair-unlinked");
         }
-        let (file, binding) = match self.0.disk.make_stage(stage) {
+        let staging = self.0.disk.make_stage(stage).and_then(|(file, binding)| {
+            if preallocate {
+                allocate_stage(&file, revision.size)?;
+            }
+            Ok((file, binding))
+        });
+        let (file, binding) = match staging {
             Ok(staging) => staging,
             Err(error) => {
                 let mut next = state.journal.clone();
@@ -751,7 +772,7 @@ impl Cache {
                 return Err(error);
             }
         };
-        boundary("fetch-stage");
+        self.boundary("fetch-stage");
         let flight = Arc::new(Flight {
             done: watch::Sender::new(None),
             cancel: Arc::new(Publication::default()),
@@ -1176,6 +1197,25 @@ impl Cache {
         state.checked.remove(&id);
         boundary("collect-complete");
         Ok(())
+    }
+}
+
+fn allocate_stage(file: &File, size: u64) -> Result<(), Error> {
+    // Both supported platforms use a signed file length for allocation.
+    i64::try_from(size).map_err(|_| Error::Oversize)?;
+    let mount = fs::fstatvfs(file)?;
+    if mount.f_frsize == 0 {
+        return Err(Error::Io);
+    }
+    // Keep room for the next checkpoint without spending the emergency reserve.
+    let journal_blocks = (disk::CHECKPOINT_BYTES as u64).div_ceil(mount.f_frsize);
+    if size.div_ceil(mount.f_frsize) > mount.f_bavail.saturating_sub(journal_blocks) {
+        return Err(Error::DiskFull);
+    }
+    match fs::fallocate(file, FallocateFlags::empty(), 0, size) {
+        Ok(()) => Ok(()),
+        Err(Errno::OPNOTSUPP | Errno::NOSYS) => Err(Error::UnsupportedFilesystem),
+        Err(error) => Err(error.into()),
     }
 }
 

@@ -107,12 +107,13 @@ impl ModelCache {
         // Verify the source even on deduplication hits. On a miss, the cache
         // hashes the same open file again as it stages and publishes the bytes.
         self.cache
-            .fetch(
+            .fetch_with_allocation(
                 model.image(),
                 revision,
                 op,
                 Arc::new(LocalOrigin(Mutex::new(Some(file)))),
                 cancellation,
+                true,
             )
             .await?;
         let cache = self.cache.clone();

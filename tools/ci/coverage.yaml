@@ -16066,6 +16066,12 @@ coverage:
           - canaveral_image_cache::models::tests::local_import_rejects_unpinned_unsupported_and_changed_files
           - canaveral_image_cache::models::tests::model_bytes_are_shared_and_collection_respects_recovered_pins
   - capabilities:
+      - feature:model-disk-admission
+    checks:
+      - job: core/storage-image
+        tests:
+          - canaveral_image_cache::models::tests::model_staging_refuses_insufficient_disk_space_and_can_retry
+  - capabilities:
       - feature:project-owners-build
       - query:ServiceOutput
     checks:
