@@ -9,8 +9,9 @@ const usage = `Usage:
   node tools/build/debian-os.mjs measure ROOT_SLOT.raw BOOT.efi [--pack NAME=FILE ...] [--policy POLICY.json]
 
 Capture inventory before pruning Debian's package database and kernel modules.
-Measure uses fsck.erofs and lsinitramfs on the Linux build host. Pass a reviewed
-policy to enforce root/initrd allowlists and core/initrd/per-pack byte limits.
+Measure uses fsck.erofs on the Linux build host and supports plain and zstd
+cpio initrds. Pass a reviewed policy to enforce root/initrd allowlists and
+core/initrd/per-pack byte limits.
 Use a separate policy for each architecture and daemon variant.`;
 
 try {

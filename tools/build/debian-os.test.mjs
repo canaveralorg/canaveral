@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { constants, zstdCompressSync } from 'node:zlib';
 import { measureErofs, measureUki, validateImage } from './debian-os/image.mjs';
 import { readInventory, rootAllowlist, rootEntries } from './debian-os/inventory.mjs';
 
-const cli = fileURLToPath(new URL('./debian-os.mjs', import.meta.url));
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'debian-os-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -29,8 +29,9 @@ function rootSlot() {
   return raw;
 }
 
-function bootFile(machine) {
-  const uki = Buffer.alloc(1024);
+function bootFile(machine, initrd = Buffer.from('fixture')) {
+  const initrdRawBytes = Math.ceil(initrd.length / 256) * 256;
+  const uki = Buffer.alloc(768 + initrdRawBytes);
   uki.write('MZ');
   uki.writeUInt32LE(64, 60);
   uki.writeUInt32LE(0x4550, 64);
@@ -39,15 +40,43 @@ function bootFile(machine) {
   uki.writeUInt16LE(240, 84);
   uki.writeUInt16LE(0x20b, 88);
   uki.writeUInt16LE(10, 156);
-  for (const [index, name, size, offset] of [[0, '.linux', 13, 512], [1, '.initrd', 7, 768]]) {
+  for (const [index, name, size, rawSize, offset] of [
+    [0, '.linux', 13, 256, 512], [1, '.initrd', initrd.length, initrdRawBytes, 768],
+  ]) {
     const entry = 328 + index * 40;
     uki.write(name, entry);
     uki.writeUInt32LE(size, entry + 8);
-    uki.writeUInt32LE(256, entry + 16);
+    uki.writeUInt32LE(rawSize, entry + 16);
     uki.writeUInt32LE(offset, entry + 20);
   }
-  uki.write('fixture', 768);
+  initrd.copy(uki, 768);
   return uki;
+}
+
+function pad4(bytes) {
+  return Buffer.concat([bytes, Buffer.alloc((4 - bytes.length % 4) % 4)]);
+}
+
+function cpio(files) {
+  return Buffer.concat([...files, ['TRAILER!!!', Buffer.alloc(0)]].flatMap(([path, data], index) => {
+    const name = Buffer.from(`${path}\0`);
+    const fields = [index + 1, 0o100644, 0, 0, 1, 0, data.length, 0, 0, 0, 0, name.length, 0];
+    const header = Buffer.from(`070701${fields.map(field => field.toString(16).padStart(8, '0')).join('')}`);
+    return [pad4(Buffer.concat([header, name])), pad4(data)];
+  }));
+}
+
+function compress(cpio) {
+  return zstdCompressSync(cpio, { params: { [constants.ZSTD_c_checksumFlag]: 1 } });
+}
+
+function initrdFrame(path, needsPadding) {
+  for (let length = 1; length <= 32; length++) {
+    const data = Buffer.from('abcdefghijklmnopqrstuvwxyz012345'.slice(0, length));
+    const frame = compress(cpio([[path, data]]));
+    if ((frame.length % 4 !== 0) === needsPadding) return frame;
+  }
+  throw new Error('Could not generate an initrd frame with the requested alignment');
 }
 
 function packageRecord(name, status = 'install ok installed') {
@@ -107,43 +136,79 @@ test('rejects truncated images, impossible EROFS geometry, and out-of-bounds UKI
   assert.throws(() => measureUki(write('overlapping-uki', uki)), /Overlapping UKI kernel and initrd/);
 });
 
-test('the CLI measures fixture artifacts and enforces a reviewed policy', t => {
+function measureFixture(t) {
   const { dir, write } = fixture(t);
   const root = write('slot.raw', rootSlot());
-  const uki = write('boot.efi', bootFile(0xaa64));
   const pack = write('wifi.raw', 'pack');
   const binary = write('tree/usr/bin/example', 'example', 0o755);
   write('tree/etc/config', 'config');
   symlinkSync('example', join(dirname(binary), 'alias'));
   const allowlist = rootAllowlist(rootEntries(join(dir, 'tree')));
-  // Use host-tool stand-ins. They check the CLI passes the intended slot and
-  // the exact embedded initrd payload, without building any OS image.
+  // Only EROFS extraction uses a host-tool stand-in. The UKI parser and
+  // initrd listing read the fixture bytes written by the test.
   write('bin/fsck.erofs', `#!/bin/sh
 [ "$5" = "$FIXTURE_DIR/slot.raw" ] || exit 3
 cp -R "$FIXTURE_DIR/tree" "\${1#--extract=}"
 `, 0o755);
-  write('bin/lsinitramfs', `#!/bin/sh
-[ "$(cat "$1")" = fixture ] || exit 3
-printf '.\\n./init\\nusr/lib/modules\\n'
-`, 0o755);
-  const policy = { architecture: 'arm64', maxCoreBytes: 13312, maxInitrdBytes: 7, maxPackBytes: { wifi: 4 },
-    rootAllowlist: allowlist, initrdAllowlist: ['init', 'usr/lib/modules'] };
-  const policyFile = write('policy.json', JSON.stringify(policy));
-  function run() {
-    return spawnSync(process.execPath, [cli, 'measure', root, uki, '--pack', `wifi=${pack}`, '--policy', policyFile],
+  function run(initrd, allowedInitrd) {
+    const boot = bootFile(0xaa64, initrd);
+    const uki = write('boot.efi', boot);
+    const policy = { architecture: 'arm64', maxCoreBytes: 12288 + boot.length, maxInitrdBytes: initrd.length,
+      maxPackBytes: { wifi: 4 }, rootAllowlist: allowlist, initrdAllowlist: allowedInitrd };
+    const policyFile = write('policy.json', JSON.stringify(policy));
+    return spawnSync(process.execPath, [fileURLToPath(new URL('./debian-os.mjs', import.meta.url)),
+      'measure', root, uki, '--pack', `wifi=${pack}`, '--policy', policyFile],
       { encoding: 'utf8', env: { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, FIXTURE_DIR: dir } });
   }
-  const accepted = run();
+  return { write, run };
+}
+
+test('the CLI measures fixture artifacts and enforces a reviewed policy', t => {
+  const { write, run } = measureFixture(t);
+  const initrd = compress(cpio([['./init', Buffer.from('fixture')]]));
+  const accepted = run(initrd, ['init']);
   assert.equal(accepted.status, 0, accepted.stderr);
   assert.equal(JSON.parse(accepted.stdout).coreBytes, 13312);
   assert.deepEqual(JSON.parse(accepted.stdout).packBytes, { wifi: 4 });
   write('tree/usr/bin/ssh', 'unexpected', 0o755);
   write('tree/usr/lib/modules/6.12/vmlinuz', 'kernel');
-  const rejected = run();
+  const rejected = run(initrd, ['init']);
   assert.equal(rejected.status, 1);
   assert.match(rejected.stderr, /Unlisted root path: \/usr\/bin\/ssh/);
   assert.match(rejected.stderr, /Kernel copy in root: \/usr\/lib\/modules\/6.12\/vmlinuz/);
   assert.equal(JSON.parse(rejected.stdout).coreBytes, 13312);
+});
+
+test('the CLI rejects an unlisted path in later aligned or padded zstd archives', t => {
+  const { run } = measureFixture(t);
+  const secondPath = 'usr/lib/modules/unexpected.ko';
+  const second = compress(cpio([[secondPath, Buffer.from('module')]]));
+  for (const needsPadding of [false, true]) {
+    const first = initrdFrame('./init', needsPadding);
+    const joined = Buffer.concat([pad4(first), pad4(second)]);
+    const result = run(joined, ['init']);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Unlisted initrd path: usr\/lib\/modules\/unexpected\.ko/);
+    assert.deepEqual(JSON.parse(result.stdout).initrdAllowlist, ['init', secondPath]);
+  }
+});
+
+test('the CLI lists early uncompressed microcode and rejects malformed trailing data', t => {
+  const { run } = measureFixture(t);
+  const microcodePath = 'kernel/x86/microcode/GenuineIntel.bin';
+  const paths = ['init', microcodePath, 'usr/lib/modules/module.ko'];
+  const initrd = Buffer.concat([
+    cpio([[microcodePath, Buffer.from('microcode')]]),
+    pad4(initrdFrame('init', true)),
+    pad4(compress(cpio([[paths[2], Buffer.from('module')]]))),
+  ]);
+  const result = run(initrd, paths);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).initrdAllowlist, paths);
+  const malformed = run(Buffer.concat([initrd, Buffer.from('garbage')]), paths);
+  assert.equal(malformed.status, 1);
+  assert.match(malformed.stderr, /Unrecognized initrd data/);
+  assert.equal(malformed.stdout, '');
 });
 
 test('rejects size growth, changed entry types or links, missing entries, and wrong architecture', () => {

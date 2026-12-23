@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { closeSync, fstatSync, mkdtempSync, openSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, mkdtempSync, openSync, readSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { listInitrdPaths } from './initrd.mjs';
 import { kernelCopies, rootAllowlist, rootEntries } from './inventory.mjs';
 
 function fileBytes(stat, path) {
@@ -87,16 +88,13 @@ export function measureUki(path, copyInitrd) {
 
 export function measureImage(rootImage, ukiPath, packs) {
   const root = measureErofs(rootImage);
+  let initrdAllowlist;
+  const uki = measureUki(ukiPath, initrd => { initrdAllowlist = listInitrdPaths(initrd); });
   const dir = mkdtempSync(join(tmpdir(), 'debian-os-image-'));
   try {
-    const initrdPath = join(dir, 'initrd');
-    const uki = measureUki(ukiPath, initrd => writeFileSync(initrdPath, initrd));
     const extracted = join(dir, 'root');
     execFileSync('fsck.erofs', [`--extract=${extracted}`, '--no-preserve-owner', '--preserve-perms', '--', rootImage]);
     const entries = rootEntries(extracted);
-    const initrdList = execFileSync('lsinitramfs', [initrdPath], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
-    const initrdAllowlist = [...new Set(initrdList.split('\n').map(path => path.replace(/^\.\//, '')).filter(path => path && path !== '.'))].sort();
-    if (!initrdAllowlist.length) throw new Error('Empty initrd listing');
     const packBytes = Object.fromEntries([...packs].map(([name, path]) => [name, fileBytes(statSync(path), path)]));
     return { architecture: uki.architecture,
       root, uki, coreBytes: root.filesystemBytes + uki.bytes, packBytes,
