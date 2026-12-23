@@ -50,7 +50,7 @@ use crate::{
 use canaveral_capability::*;
 use rustix::fd::AsFd;
 use rustix::fs::{self, Mode, OFlags};
-use rustix::process::{self, Pid, Signal, WaitId, WaitIdOptions};
+use rustix::process::{self, Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus};
 use rustix::pty::{self, OpenptFlags};
 use rustix::termios::{self, Winsize};
 use std::collections::{BTreeMap, VecDeque};
@@ -465,7 +465,7 @@ impl Running {
             note(first, Err(os_error(error)));
             first.map_or(Ok(()), Err)
         };
-        if let Err(error) = self.exited(Probe::Round, pid) {
+        if let Err(error) = self.exit_status(Probe::Round, pid) {
             return lost(self, &mut first, error);
         }
         #[cfg(target_os = "linux")]
@@ -478,32 +478,32 @@ impl Running {
         let group = signal_leader_group(pid);
         match self.injected_group_refusal(group) {
             // Seatbelt can refuse a group that holds only its exited leader.
-            Err(Error::PermissionDenied) => match self.exited(Probe::GroupRefused, pid) {
-                Ok(true) if only_exited_leader(pid) => {}
+            Err(Error::PermissionDenied) => match self.exit_status(Probe::GroupRefused, pid) {
+                Ok(Some(_)) if only_exited_leader(pid) => {}
                 Ok(_) => note(&mut first, Err(Error::PermissionDenied)),
                 Err(error) => return lost(self, &mut first, error),
             },
             result => note(&mut first, result),
         }
-        match self.exited(Probe::AfterGroup, pid) {
-            Ok(false) => {
+        match self.exit_status(Probe::AfterGroup, pid) {
+            Ok(None) => {
                 self.count_signal();
                 note(&mut first, self.child.kill().map_err(io_error));
             }
-            Ok(true) => {}
+            Ok(Some(_)) => {}
             Err(error) => return lost(self, &mut first, error),
         }
         first.map_or(Ok(()), Err)
     }
 
-    /// Whether the unreaped leader has exited, leaving it waitable. Every
-    /// caller hands an error to `lose`.
-    fn exited(&mut self, _at: Probe, pid: Pid) -> rustix::io::Result<bool> {
+    /// Read the leader's exit status while leaving it waitable. Every caller
+    /// hands an error to `lose`.
+    fn exit_status(&mut self, _at: Probe, pid: Pid) -> rustix::io::Result<Option<WaitIdStatus>> {
         #[cfg(test)]
         if let Some(error) = self.injected_wait_error(_at) {
             return Err(error);
         }
-        child_exited(pid)
+        child_exit_status(pid)
     }
 
     #[cfg(test)]
@@ -623,9 +623,14 @@ impl Running {
         let Some(pid) = self.leader() else {
             return self.finish(ProcessState::Exited);
         };
-        match self.exited(Probe::Running, pid) {
-            Ok(true) => self.finish(ProcessState::Exited),
-            Ok(false) => Ok(()),
+        match self.exit_status(Probe::Running, pid) {
+            Ok(Some(status)) => {
+                // Output can reach EOF before cleanup collects the leader.
+                self.code = status.exit_status();
+                self.signal = status.terminating_signal();
+                self.finish(ProcessState::Exited)
+            }
+            Ok(None) => Ok(()),
             Err(error) => {
                 self.lose(error);
                 Ok(())
@@ -726,13 +731,12 @@ enum Probe {
     Collect,
 }
 
-fn child_exited(pid: Pid) -> rustix::io::Result<bool> {
+fn child_exit_status(pid: Pid) -> rustix::io::Result<Option<WaitIdStatus>> {
     let flags = WaitIdOptions::NOHANG | WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
     loop {
         match process::waitid(WaitId::Pid(pid), flags) {
-            Ok(status) => return Ok(status.is_some()),
             Err(rustix::io::Errno::INTR) => continue,
-            Err(error) => return Err(error),
+            result => return result,
         }
     }
 }
@@ -1507,6 +1511,49 @@ mod tests {
         assert!(running.leader().is_none(), "nothing more is signalled");
     }
 
+    #[test]
+    fn command_inspection_reports_exit_status_before_collection() {
+        let limits = Limits::default();
+        let mut processes = Processes::default();
+        for (command, script, code, signal) in [
+            (1, "exit 7", Some(7), None),
+            (2, "kill -TERM $$", None, Some(libc::SIGTERM)),
+        ] {
+            processes
+                .run(
+                    fixture("/bin/sh", &["-c", script]),
+                    directory(),
+                    &limits,
+                    command,
+                )
+                .unwrap();
+            processes.commands.get_mut(&command).unwrap().process.hold = true;
+            tick_until(&mut processes, |processes| {
+                let job = &processes.commands[&command];
+                job.process.state == ProcessState::Exited && job.output.end && job.errors.end
+            });
+            let status = processes
+                .inspect(
+                    Inspect {
+                        command,
+                        stdout: 0,
+                        stderr: 0,
+                    },
+                    &limits,
+                )
+                .unwrap();
+            let process = &mut processes.commands.get_mut(&command).unwrap().process;
+            assert!(!process.reaped);
+            process.hold = false;
+            settle_by_ticks(process);
+
+            assert!(status.stdout.eof && status.stderr.eof);
+            assert_eq!(status.state, ProcessState::Exited);
+            assert_eq!((status.code, status.signal), (code, signal));
+            assert_eq!((process.code, process.signal), (code, signal));
+        }
+    }
+
     /// Invariant 1 rests on exclusive reaping. A leader collected by
     /// something else (`ECHILD`), or any other unexpected wait error at any
     /// probe point of the cleanup, means the agent no longer holds its ID:
@@ -2232,10 +2279,10 @@ mod tests {
         assert_eq!(code.matches("signal_leader_group(").count(), 2);
         assert!(code.contains("let group = signal_leader_group(pid);"));
         assert!(code.contains("match self.injected_group_refusal(group)"));
-        // Every probe of the leader goes through `exited`, whose errors
+        // Every probe of the leader goes through `exit_status`, whose errors
         // each caller hands to `lose`.
-        assert_eq!(code.matches("child_exited(").count(), 2);
-        assert_eq!(code.matches("self.exited(").count(), 4);
+        assert_eq!(code.matches("child_exit_status(").count(), 2);
+        assert_eq!(code.matches("self.exit_status(").count(), 4);
         assert!(code.contains("let Some(pid) = self.leader() else"));
     }
 }
