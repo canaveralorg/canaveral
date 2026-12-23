@@ -76,6 +76,8 @@ mod exchanges;
 mod hostname_cases;
 #[path = "http/ingress.rs"]
 mod ingress_cases;
+#[path = "http/project_permissions.rs"]
+mod project_permissions;
 #[path = "http/recovery_key.rs"]
 mod recovery_key_routes;
 

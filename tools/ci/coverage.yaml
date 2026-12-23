@@ -16067,6 +16067,7 @@ coverage:
           - http::openapi_conformance
           - http::tenant_matrix
           - http::members_use_a_project_and_only_its_owners_build
+          - http::project_permissions::project_membership_scopes_administration_and_borrowing
           - http::service_output_queries_share_project_scope_and_use_named_missing_state
           - http::ingress_cases::publication_rechecks_permission_before_replay
 
