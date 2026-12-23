@@ -2,7 +2,7 @@
 # Canaveral OS dev loop, run inside the lab VM (or any arm64 Debian 13 host with
 # systemd-nspawn, mkosi and a C compiler). It builds canaverald and the canaveral
 # CLI from the source checkout at /src and runs them in the dev image, booted as
-# a systemd-nspawn container. See src/os/README.md#dev-loop.
+# a systemd-nspawn container.
 #
 #   dev.sh build            build canaverald and canaveral (incremental)
 #   dev.sh image            build the dev image (incremental)

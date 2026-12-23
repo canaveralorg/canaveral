@@ -4415,15 +4415,6 @@ fn a_remote_start_hold_names_its_history_and_replaces_the_generic_reason() {
         .conditions
         .iter()
         .any(|condition| condition.reason == PermanentHold::Start.reason()));
-
-    let runbook = include_str!("../../../compute/backends/container/guide.md");
-    for reason in [
-        PermanentHold::LAUNCH_UNCONFIRMED,
-        PermanentHold::SUPERVISION_LOST,
-        PermanentHold::Start.reason(),
-    ] {
-        assert!(runbook.contains(&format!("`{reason}`")), "{reason}");
-    }
 }
 
 /// A host reports executing work without a mesh grant, so control's own

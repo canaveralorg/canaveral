@@ -1,9 +1,8 @@
 # Contributing
 
-Thank you for helping. Canaveral is MIT licensed. Start with the
-[architecture](../docs/architecture.md) and the
-[technical guide](../docs/project-guidance.md), which links the contract for each
-area. Report a vulnerability privately, not in an issue; see
+Thank you for helping. Canaveral is MIT licensed. The
+maintainers keep design documentation in Linear, not in this repository. Open
+a pull request and ask when you need the reasons behind something. Report a vulnerability privately, not in an issue; see
 [security](SECURITY.md).
 
 ## Checks
@@ -23,8 +22,7 @@ actionlint, so the shell in `run:` steps is checked as in CI. Missing optional
 parsers or linters produce a local warning. CI requires the tools and checks
 the committed diff without rewriting it.
 
-Before you push, run the checks for what you changed. CI runs the rest (see
-[the pipeline](../docs/testing.md#the-pipeline)), so a full local run is
+Before you push, run the checks for what you changed. CI runs the rest, so a full local run is
 rarely worth its time. Pull requests get only the fast checks: a crate's tests
 first run in the merge queue, so run them yourself.
 
@@ -37,14 +35,14 @@ first run in the merge queue, so run them yourself.
 | `tools/ci/` or `.github/workflows/` | `npm --prefix tools/ci ci`, `node --test tools/ci/*.test.mjs`, `node tools/ci/check-coverage.mjs` and `actionlint -shellcheck=shellcheck` |
 | `tools/build/linux-guest-builder/` | `node --test tools/build/linux-guest-builder/*.test.mjs` |
 | Other shell tooling under `tools/` | No automated check exists; `bash -n` and `shellcheck` on the changed scripts are optional |
-| `src/apps/console/` | In that directory: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo deny check` (see [Console](../src/apps/console/guide.md#build-run-and-test)) |
-| `src/core/cluster/models/lease/` | `src/core/cluster/models/lease/check.sh fast` (needs Java; see [src/core/cluster/models/lease](../src/core/cluster/models/lease/README.md#run)) |
-| Documentation only | Nothing beyond the hooks |
+| `src/apps/console/` | In that directory: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo deny check` |
+| `src/core/cluster/models/lease/` | `src/core/cluster/models/lease/check.sh fast` (needs Java) |
+| A Markdown file | `node tools/ci/check-links.mjs` |
 
 These checks do not prove that a guest boots, native input works or owned resources are reclaimed.
 Native experiments, signing, installation and deployment need explicit operator
 authorization, and a passing fixture does not establish native acceptance; keep
-acceptance gaps explicit in the contract you change.
+acceptance gaps explicit in the pull request.
 
 ## Component boundaries
 
@@ -81,12 +79,13 @@ subcommands, and that the daemon serves no static assets.
   `[skip ci]`: `ci-required` would never report and the pull request could
   not merge.
 - A push to `main` verifies the full queue result for the landed SHA.
-  See [main after the queue](../docs/testing.md#main-after-the-queue)
-  for fallback rules and how to force a full run.
 - **Description.** The required `pr-description` check enforces the template
   sections when a pull request is opened, edited, reopened, updated or marked
   ready.
   Drafts get the same check. Before creating or editing a pull request, run
   `node tools/ci/pr-description.mjs body.md`, then use
   `gh pr create --body-file body.md` or `gh pr edit --body-file body.md`.
-- Update the contract document with the code it describes.
+- **No new documentation files.** Documentation lives in Linear. The repository
+  keeps the usual files, install and use instructions, generated lists and the
+  tables that checks read. `node tools/ci/check-links.mjs` refuses any other
+  Markdown file. Explain a rule that the code needs in a comment beside it.

@@ -10,8 +10,7 @@
 // records name the grant deadline, sent plus duration, which is later by the
 // host's clock-loss allowance and timer rounding, so a halt on time is
 // confirmed before it. Guests are read only through read-only verbs. The planned
-// maintenance arm and the crash before activation are separate runs. See
-// tools/lab/cluster.md#prove-an-unplanned-control-outage-proof-10.
+// maintenance arm and the crash before activation are separate runs.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';

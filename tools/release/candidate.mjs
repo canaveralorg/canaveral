@@ -2,7 +2,7 @@
 /**
  * Plan, record and resolve release candidates. The release candidate workflow
  * calls `plan` first and `record` last; the release workflow resolves a tag
- * or a pre-tag dry run, then calls `check-record`. See docs/releasing.md.
+ * or a pre-tag dry run, then calls `check-record`.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';

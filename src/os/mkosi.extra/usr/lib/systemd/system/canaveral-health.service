@@ -1,6 +1,6 @@
 [Unit]
 Description=Canaveral OS release health probe
-Documentation=https://github.com/seventwo-studio/canaveral/blob/main/src/os/README.md
+Documentation=https://github.com/seventwo-studio/canaveral
 After=local-fs.target network-online.target
 Wants=network-online.target
 Before=boot-complete.target

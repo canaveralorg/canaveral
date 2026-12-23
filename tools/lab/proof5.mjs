@@ -3,8 +3,7 @@
 // only, and no host keeps a workload that was replaced. Every fault is a
 // `lab fault-group ... raft-requests-one-way` cut ended with `lab fault-heal`;
 // guests are read through read-only verbs, and the only write is a marker
-// organisation created through c1's own operator session. See
-// tools/lab/cluster.md#prove-leader-churn-under-a-one-way-split-proof-5.
+// organisation created through c1's own operator session.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';

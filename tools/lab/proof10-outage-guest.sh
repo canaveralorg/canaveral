@@ -5,8 +5,7 @@
 # journal, each with its journal clocks. The `armed` record carries the
 # deadline the watchdog enforces, which the placement `deadline` and `stop`
 # records do not: they name the later grant deadline. A record with a missing
-# or malformed field is counted, never returned. See
-# docs/vm-dispatch.md#lab-sleep-rehearsal and tools/lab/cluster.md.
+# or malformed field is counted, never returned.
 # shellcheck disable=SC2016 # jq expands its own variables.
 set -euo pipefail
 export LC_ALL=C

@@ -1,6 +1,5 @@
 // Composes a measured-lab loss timing profile for the executions now running
-// on the managed phase1 deployment. See
-// docs/lab.md#compose-a-profile-from-the-running-executions.
+// on the managed phase1 deployment.
 //
 // It only reads guests. It applies nothing. tools/lab/loss-timing.mjs derives
 // and checks every bound; this finds the running executions and the receipts

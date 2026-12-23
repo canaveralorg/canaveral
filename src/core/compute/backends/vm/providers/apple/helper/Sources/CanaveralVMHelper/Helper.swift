@@ -83,7 +83,7 @@ func ownerRefusal(_ verifier: [UInt8]?, token: [UUID]?) -> String? {
     return canaveral_verifier_matches(verifier, Array(digest.finalize())) ? nil : "supervisor_token_mismatch"
 }
 
-/// See "Control ownership" in the Apple driver README.
+/// Who controls the running guest, if anyone.
 enum ControlState: Equatable {
     case launch
     case detached

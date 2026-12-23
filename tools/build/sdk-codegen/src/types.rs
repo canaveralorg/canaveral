@@ -621,8 +621,8 @@ impl Emitter<'_> {
         out.push_str(
             "
 //! The wire types of the API, one per component schema of the contract and
-//! one per inline request or response body. See src/sdk/rust/guide.md for the
-//! rules that map a schema to a type.
+//! one per inline request or response body. tools/build/sdk-codegen
+//! holds the rules that map a schema to a type.
 
 #![cfg_attr(rustfmt, rustfmt::skip)]
 #![allow(clippy::all)]

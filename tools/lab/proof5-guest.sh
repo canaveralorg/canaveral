@@ -5,7 +5,7 @@
 # the guest. `raft-events` reads this boot's lab Raft fault events from the
 # daemon journal. `status` reads the daemon's local status with the guest
 # realtime sampled before it, so the Mac can tell a report made after an
-# earlier sample. See tools/lab/cluster.md.
+# earlier sample.
 # shellcheck disable=SC2016 # jq expands its own variables.
 set -euo pipefail
 export LC_ALL=C

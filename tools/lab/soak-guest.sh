@@ -1,5 +1,5 @@
 #!/bin/bash
-# Streamed to an owned phase1 guest by tools/lab/soak.mjs. See docs/lab.md#netem-soak.
+# Streamed to an owned phase1 guest by tools/lab/soak.mjs.
 # It changes only egress on the guest's user-v2 link: one root prio qdisc
 # with a fixed handle, one netem child and one u32 filter per cluster peer.
 # A transient systemd timer removes them if the Mac never asks.

@@ -10,7 +10,7 @@
 # signature over the release's SHA256SUMS with cosign, checks the archive
 # against SHA256SUMS and runs the archive's own installer, `canaverald
 # install`, as root. It embeds no version: without --version it installs the
-# latest release. See docs/releasing.md.
+# latest release.
 #
 # It then installs the archive's `canaveral` CLI, unchanged, as
 # PREFIX/lib/canaveral-cli/canaveral and links PREFIX/bin/canaveral and the

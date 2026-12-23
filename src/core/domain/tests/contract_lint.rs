@@ -900,17 +900,6 @@ fn permanent_additive_responses_and_architecture_principle() {
     assert!(conforms(&root, schema, &vm));
     vm["spec"]["schemaVersion"] = Value::String("1".into());
     assert!(!conforms(&root, schema, &vm));
-
-    let architecture = include_str!("../../../../docs/architecture.md");
-    assert!(architecture.contains("6. **Declared, then reconciled.** Every permanent resource"));
-    assert!(architecture.contains("| D36 | Service replica"));
-    assert!(architecture.contains("| D37 | Failing health checks"));
-    let permanent = include_str!("../../compute/README.md")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(permanent.contains("names are unique within each project"));
-    assert!(permanent.contains("Networks and ingress key by project and name"));
 }
 
 #[test]

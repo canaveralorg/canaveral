@@ -1,6 +1,6 @@
 # The contract probe's fragment: one test-only operation. The build script
 # assembles it with root.yaml into the probe's own bundle and bindings, never
-# into src/core/api/openapi.yaml. See docs/api-contract.md.
+# into src/core/api/openapi.yaml.
 paths:
   /contract-probe:
     get:

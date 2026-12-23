@@ -1,6 +1,6 @@
 #!/bin/bash
-# Streamed as root into one disposable, exclusive Linux ARM64 lab guest by the
-# steps in tools/lab/service-upgrade.md. It rehearses a 0.10.0-rc.1
+# Streamed as root into one disposable, exclusive Linux ARM64 lab guest. It
+# rehearses a 0.10.0-rc.1
 # single-voter container host upgrading to a newer canaverald: the daemon
 # first, then the host executor. Every step runs the same guard: a Lima VM
 # whose hostname names the guest, the root-owned /etc/canaveral-lab-guest

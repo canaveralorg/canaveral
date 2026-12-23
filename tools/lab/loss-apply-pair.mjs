@@ -1,6 +1,5 @@
 // Applies a qualified measured-lab loss timing profile to the disposable
-// two-voter phase1 pair, for the proof 7 pin experiment. See
-// docs/lab.md#apply-a-profile-to-the-two-voter-pair.
+// two-voter phase1 pair, for the proof 7 pin experiment.
 //
 // Usage: node loss-apply-pair.mjs apply-pair DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
 //

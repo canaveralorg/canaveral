@@ -153,8 +153,24 @@ impl Report {
     }
 }
 
-/// The disposable rehearsal entry. See the module documentation and
-/// `docs/testing.md` for the invocation.
+/// The disposable rehearsal entry. The input directory is
+/// `canaveral-offline-rehearsal`, mode 0700, directly inside a fresh private
+/// `TMPDIR`. It holds, all mode 0600:
+///
+/// - `REHEARSAL`: the line `canaveral disposable offline rehearsal copies v1`;
+/// - `survivor-N.identity.json` and `survivor-N.state.sqlite3`: a cleanly
+///   stopped survivor's `identity.json` and `store/state.sqlite3`, N from 0;
+/// - `approval-N.json` for every stage but `derive`: the output of
+///   `canaveral recovery-key approve` for the manifest with that number;
+/// - `SHA256SUMS`, in `sha256sum` format, for every other file.
+///
+/// ```sh
+/// CANAVERAL_OFFLINE_REHEARSAL=disposable-copies-only \
+/// CANAVERAL_OFFLINE_REHEARSAL_STAGE=derive \
+/// CANAVERAL_OFFLINE_REHEARSAL_SUMS_SHA256="$(sha256sum "$TMPDIR/canaveral-offline-rehearsal/SHA256SUMS" | cut -d' ' -f1)" \
+/// cargo test --locked --offline -p canaveral-store --lib -- --exact --ignored --nocapture \
+///   recovery::tests::publish::deployed_copy::offline_rehearsal_on_detached_copies
+/// ```
 #[tokio::test]
 #[ignore = "disposable offline rehearsal on detached copies; needs an explicit opt-in"]
 async fn offline_rehearsal_on_detached_copies() {

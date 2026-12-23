@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Phase 0 types and deterministic state machine. See src/core/foundation/guide.md.
+//! Phase 0 types and deterministic state machine.
 
 mod apply;
 #[cfg(doctest)]
@@ -39,8 +39,7 @@ pub(crate) use store::*;
 pub use wire::{WatchMessage, WatchRefusal};
 // The coordinator surface. Owner items stay reachable at the crate root through
 // the crate-private globs above; only the items named below are public, at the
-// `canaveral_domain::X` paths callers already use. The inventory is listed in
-// docs/api-contract.md.
+// `canaveral_domain::X` paths callers already use.
 pub use apply::compose::StatelessReplacement;
 pub use canaveral_domain_cluster::{
     control_authority_lost, eligible_control_learner, member_write_needs_membership,

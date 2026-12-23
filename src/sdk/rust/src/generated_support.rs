@@ -1,6 +1,6 @@
 //! What the generated wire types in `generated/types.rs` share: the string
 //! enums with a fallback, the unions and the check that a decoded value fits
-//! the contract. See src/sdk/rust/guide.md.
+//! the contract.
 
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use serde_json::Value;

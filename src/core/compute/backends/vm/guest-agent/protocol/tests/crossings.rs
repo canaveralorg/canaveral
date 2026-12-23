@@ -1,6 +1,6 @@
-//! Every pair of messages that can cross on the wire, from the table in
-//! `src/core/access/capabilities/guide.md`. Each test runs the pair crossed (both sent
-//! before either arrives) and in both sequential orders.
+//! Every pair of messages that can cross on the wire. Each test
+//! runs the pair crossed (both sent before either arrives) and in both
+//! sequential orders.
 
 use canaveral_agent_protocol::*;
 use canaveral_capability::{Advertisement, Bytes, Error, Limits, Operation, Reply, Request};

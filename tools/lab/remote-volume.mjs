@@ -1,5 +1,5 @@
 // NVMe over TCP storage handover rehearsal on three disposable Linux guests of
-// the cluster lab profile (docs/architecture.md, phase 4: a volume served to
+// the cluster lab profile (phase 4: a volume served to
 // another node, with the old writer excluded). Run on the Mac:
 //
 //   CANAVERAL_LAB_HOME=<dedicated home> CANAVERAL_LAB_PROFILE=cluster \

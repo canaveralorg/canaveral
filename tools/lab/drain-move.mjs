@@ -1,5 +1,5 @@
 // Planned drain move of the protected stateless VM from one managed phase1
-// host to the other. See tools/lab/cluster.md#planned-drain-move.
+// host to the other.
 // Usage: node drain-move.mjs DEPLOY_RECEIPT HOST DESCRIPTOR VM_UUID EVIDENCE_DIR
 // A single-Mac VM rehearsal. It changes only the source host's drain hold,
 // through the lab operator session on c1, and undoes only its own drain.

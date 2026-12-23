@@ -1,6 +1,5 @@
 //! The reconciler's workload driver for virtual machines, over any local
-//! `canaveral_vm::Driver`. See src/core/compute/README.md, "VM adapter
-//! specification".
+//! `canaveral_vm::Driver`.
 //!
 //! Every operation ID is written to the execution's journal before its
 //! engine call. Blocking engine calls run on the blocking pool and are

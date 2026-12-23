@@ -1,6 +1,5 @@
 #!/bin/bash
-# Streamed to an owned phase1 guest by tools/lab/loss-timing.mjs. See
-# docs/lab.md#lab-loss-timing-profile. Read-only: it reports the daemon's
+# Streamed to an owned phase1 guest by tools/lab/loss-timing.mjs. Read-only: it reports the daemon's
 # identity and unit, whether any loss timing profile is configured, granted
 # renewal receipts and loss timing conditions on voters, and supervisor
 # records on hosts. It changes no file, unit or process. A reset keeps the

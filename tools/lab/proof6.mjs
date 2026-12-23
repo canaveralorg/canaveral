@@ -4,8 +4,7 @@
 // cvl-lab-c4 is staged as a caught-up learner before the window and promoted
 // to a fourth voter inside it. The leader is then paused through lab fault so
 // the other voters elect a successor. Nothing is removed, and renewal pinning
-// and loss policy stay as the daemon has them. See
-// tools/lab/cluster.md#prove-a-leader-and-membership-change-proof-6.
+// and loss policy stay as the daemon has them.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';

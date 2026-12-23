@@ -6,8 +6,7 @@
 # age at the end of the read. `promises` reads this boot's
 # reserved_promise_signed records on a voter, and `continuations` this boot's
 # supervisor continuation records on a host, for one workload. A record with
-# a missing or malformed field is counted, never returned. See
-# docs/vm-dispatch.md#continuation-evidence and tools/lab/cluster.md.
+# a missing or malformed field is counted, never returned.
 # shellcheck disable=SC2016 # jq expands its own variables.
 set -euo pipefail
 export LC_ALL=C

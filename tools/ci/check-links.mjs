@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// Offline check that every relative link in a tracked Markdown file resolves:
-// the target is a tracked file or a directory with tracked files, and a
-// "#anchor" is a GitHub heading slug (or an explicit anchor) in the target.
+// Offline check of the tracked documentation. Documentation lives in Linear, so
+// the repository holds only the documents that `allowedDocs` names. Every
+// relative link in a tracked Markdown file resolves: the
+// target is a tracked file or a directory with tracked files, and a "#anchor"
+// is a GitHub heading slug (or an explicit anchor) in the target.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, posix } from 'node:path';
@@ -72,6 +74,29 @@ export function links(text) {
   return found.filter(link => link.target !== '');
 }
 
+// The usual repository files, how to install and use each program, generated
+// lists, tables that checks read, and notes on where fixtures came from.
+export const allowedDocs = new Set([
+  '.github/CODE_OF_CONDUCT.md', '.github/CONTRIBUTING.md', '.github/SECURITY.md', '.github/SUPPORT.md',
+  '.github/pull_request_template.md',
+  'AGENTS.md', 'CLAUDE.md', 'README.md', 'THIRD_PARTY_NOTICES.md',
+  'docs/api-reference.md', 'docs/dependency-graph.md', 'docs/evidence.md', 'docs/ownership.md',
+  'src/apps/cli/README.md', 'src/apps/cli/src/mcp/README.md',
+  'src/apps/console/README.md', 'src/apps/console/THIRD_PARTY_NOTICES.md',
+  'src/apps/daemon/README.md', 'src/apps/daemon/install/README.md',
+  'src/core/api/fixtures/README.md',
+  'src/core/cluster/mesh/src/macos/fixtures/README.md',
+  'src/core/cluster/store/README.md',
+  'src/core/cluster/store/src/replication/tests/loss_inventory/legacy-vm/README.md',
+  'src/sdk/rust/README.md',
+]);
+
+// Tracked documents that belong in Linear instead.
+export function unexpectedDocs(tracked, allowed = allowedDocs) {
+  return tracked.filter(path => /\.(?:md|mdx|markdown|rst|adoc)$/i.test(path) && !allowed.has(path))
+    .map(path => path + ': write documentation in Linear, not in the repository; see AGENTS.md');
+}
+
 const scheme = /^[a-z][a-z\d+.-]*:/i;
 
 // Problems with one link, or null. `tracked` is the set of tracked paths and
@@ -131,7 +156,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     if (!cache.has(path)) cache.set(path, readFileSync(root + '/' + path, 'utf8'));
     return cache.get(path);
   };
-  const problems = checkLinks(tracked, read);
+  const problems = [...unexpectedDocs(tracked), ...checkLinks(tracked, read)];
   for (const problem of problems) console.log(problem);
   if (problems.length > 0) process.exit(1);
 }

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Streamed as root into one Linux ARM64 cluster lab guest by
 # `tools/lab/lab run GUEST --root -- bash -s -- ARG... < tools/lab/service-probe-guest.sh`.
-# See tools/lab/service-probe.md. It probes one two-replica Canaveral service
+# It probes one two-replica Canaveral service
 # across hosts from inside a named client task's network namespace, without
 # changing the guest: it reads the disposable guest marker, the private
 # containerd task list, /proc and the task's network namespace, and then runs

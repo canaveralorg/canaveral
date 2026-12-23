@@ -438,7 +438,6 @@
     "src/core/networking/domain/api/network.yaml",
     "src/core/storage/domain/api/storage.yaml",
     "src/core/api/tests/support/fragments.rs",
-    "src/core/compute/backends/container/guide.md",
     ".github/workflows/core.yaml",
     ".github/workflows/release-candidate.yaml",
     ".github/workflows/release.yaml",

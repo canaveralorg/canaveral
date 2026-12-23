@@ -43,8 +43,7 @@ pub use decode::Decoded;
 pub use error::{ApiError, Error, InvalidResponseError, Problem, TransportError};
 pub use error_code::ErrorCode;
 pub use generated::options::*;
-/// The wire types of the API, generated from its contract. See the SDK guide,
-/// `src/sdk/rust/guide.md`.
+/// The wire types of the API, generated from its contract.
 pub use generated::types;
 pub use join::{compose_join_string, ControlAuthority, JoinMaterial, JoinStringError};
 pub use mutation::{

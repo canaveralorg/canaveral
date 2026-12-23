@@ -1,6 +1,5 @@
 #!/bin/bash
-# Streamed to an owned phase1 guest by tools/lab/loss-clock-measure.mjs. See
-# docs/lab.md#lab-loss-clock-measurement. Read-only: it checks the slot,
+# Streamed to an owned phase1 guest by tools/lab/loss-clock-measure.mjs. Read-only: it checks the slot,
 # reads the daemon identity and then, as an unprivileged user, answers clock
 # sample requests on stdin until EOF, q or the end of its lifetime. It
 # changes no file, unit, clock setting or process other than its own.

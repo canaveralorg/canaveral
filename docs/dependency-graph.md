@@ -2,7 +2,7 @@
 
 The crates of this repository and the dependencies between them, generated
 from `cargo metadata --locked` for the root workspace and for the separate
-workspace of [Canaveral Console](../src/apps/console/guide.md) in `src/apps/console/`. Only the
+workspace of [Canaveral Console](../src/apps/console/README.md) in `src/apps/console/`. Only the
 repository's own crates appear; registry and Git dependencies do not.
 
 A solid arrow is a normal or build dependency. A dotted arrow is a dependency

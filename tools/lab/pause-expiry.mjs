@@ -11,8 +11,7 @@
 // later. The placement `stop` record then follows the wake; the `empty`
 // record marks the halt.
 // Nothing here sends QMP, signals a process or sleeps or pauses a machine,
-// and the Mac's own settings are untouched. See
-// tools/lab/cluster.md#rehearse-a-vm-pause-past-expiry.
+// and the Mac's own settings are untouched.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';
@@ -988,11 +987,11 @@ async function main(argv) {
     sleep_sequence: sequence, failures, missing, timeline, evidence: join(options.output, 'pause-expiry.json') }));
   if (!['none', 'removed', 'absent'].includes(evidence.cleanup.request)) {
     console.error(`lab pause-expiry: the sleep request may remain in ${plan.target.guest}; remove it with --clear-request=` +
-      `${evidence.execution},${evidence.request.body.nonce} --receipt=... --target=${plan.target.guest}. See tools/lab/cluster.md.`);
+      `${evidence.execution},${evidence.request.body.nonce} --receipt=... --target=${plan.target.guest}.`);
   }
   if (['resumed', 'paused_unwoken', 'failed', 'unreported', 'unread'].includes(evidence.cleanup.sleep)) {
     console.error(`lab pause-expiry: the supervisor's lab sleep did not end in a wake (${evidence.cleanup.sleep}); check ` +
-      `the protected VM in ${plan.target.guest}. See tools/lab/cluster.md.`);
+      `the protected VM in ${plan.target.guest}.`);
   }
   if (evidence.cleanup.status === 'unconfirmed') {
     console.error('lab pause-expiry: the lab did not confirm cleanup; check the fault evidence logs and the guest.');

@@ -1,7 +1,7 @@
 name: Release candidate
 # Builds, packages, verifies, trials and attests one release candidate from the
 # dispatched commit of main, records it in candidate.json and keeps the result
-# as workflow artifacts. Nothing is published: see docs/releasing.md.
+# as workflow artifacts. Nothing is published.
 on:
   workflow_dispatch:
     inputs:
@@ -126,7 +126,7 @@ jobs:
   # once the owner has added the credentials to the release-signing
   # environment and set the repository variable CANAVERAL_MACOS_SIGNING to
   # enabled; until then candidates keep the ad-hoc signature and a final
-  # version is refused. See docs/releasing.md.
+  # version is refused.
   sign-macos:
     needs: build
     if: vars.CANAVERAL_MACOS_SIGNING == 'enabled'

@@ -2,7 +2,7 @@
 // Checks docs/evidence.md against the coverage map: every capability has
 // a family, every family has a capability, every cell uses the vocabulary, a
 // trial record links its record and revision, and every mandatory proof is met
-// by a trial record or the alternative its row names. See docs/testing.md.
+// by a trial record or the alternative its row names.
 //
 // Rules (a) to (d) fail every run. An unmet mandatory proof, rule (e), is a
 // release blocker: it is reported and passes, except with --release <version>
@@ -18,6 +18,9 @@ export const evidencePath = 'docs/evidence.md';
 export const coveragePath = 'tools/ci/coverage.yaml';
 export const platforms = ['linux-x86_64', 'linux-arm64', 'macos-arm64'];
 export const trialTerm = 'trial record';
+// A record outside the tree: a file in this repository's history, pinned to a
+// full commit, or a Linear document.
+const recordUrl = /^https:\/\/(?:github\.com\/seventwo-studio\/canaveral\/blob\/[\da-f]{40}\/\S+|linear\.app\/seventwo\/document\/[\w-]+)$/;
 
 // The rows of the first table under a `## heading`, as arrays of trimmed cells.
 export function sectionTable(markdown, heading) {
@@ -211,9 +214,11 @@ export function checkEvidence(markdown, map, { exists = () => true, jobs, blocke
         if (!terms.has(term)) issues.push(`Matrix cell ${where} uses \`${term}\`, which is not in the vocabulary`);
         if (term !== trialTerm) continue;
         // (c) a trial record links its record and gives its revision.
-        const links = [...detail.matchAll(/\]\(([^)\s#]+)(?:#[^)\s]*)?\)/g)].map(match => match[1]).filter(link => !/^[a-z]+:/i.test(link));
+        const links = [...detail.matchAll(/\]\(([^)\s#]+)(?:#[^)\s]*)?\)/g)].map(match => match[1])
+          .filter(link => recordUrl.test(link) || !/^[a-z]+:/i.test(link));
         if (!links.length) issues.push(`Trial record ${where} links no record file`);
         for (const link of links) {
+          if (recordUrl.test(link)) continue;
           const path = posix.normalize(posix.join(posix.dirname(evidencePath), link));
           if (!exists(path)) issues.push(`Trial record ${where} links ${link}, which is not a tracked file`);
         }

@@ -4941,18 +4941,8 @@ test('HTTP forwarding uses only an owned guest and one foreground loopback tunne
   assert.ok(!ssh.includes('-f'));
 });
 
-test('cluster recipe is read-only and runtime installation is sent only to an owned guest', t => {
+test('runtime installation is sent only to an owned guest', t => {
   const lab = fixture(t);
-  const recipe = lab.run(['cluster']);
-  assert.equal(recipe.status, 0);
-  assert.match(recipe.stdout, /host-executor/);
-  assert.match(recipe.stdout, /service create/);
-  assert.match(recipe.stdout, /cargo build --locked -p canaverald/);
-  assert.match(recipe.stdout, /require exactly 200/);
-  assert.match(recipe.stdout, /\[results log\]\(cluster-results\.md\)/);
-  assert.match(recipe.stdout, /KeepConfiguration=dhcp/);
-  assert.match(recipe.stdout, /journalctl --vacuum-size=300M/);
-  assert.doesNotMatch(recipe.stdout, /compatible ref|## Result at/);
   assert.equal(lab.run(['container-runtime', 'cvl-lab-foreign']).status, 1);
   assert.deepEqual(lab.calls(), []);
   lab.instance('cvl-lab-a');

@@ -1,4 +1,4 @@
-# Its own workspace, apart from the core. See src/apps/console/guide.md.
+# Its own workspace, apart from the core.
 [workspace]
 
 [package]

@@ -602,7 +602,7 @@ const documentedOwners = {
  * row lists its consumers, and this inverts it into owner -> owners it uses.
  */
 export function documentedOwnerGraph(markdown) {
-  const section = /^## Permitted dependencies\n([\s\S]*?)(?=^## )/m.exec(markdown);
+  const section = /^## Permitted dependencies\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(markdown);
   if (!section) throw new Error('ownership.md has no Permitted dependencies section');
   const lines = section[1].split('\n');
   const header = lines.findIndex(line => /^\| Writer and publisher \|.*\| Domain consumers \|$/.test(line));

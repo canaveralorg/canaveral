@@ -104,7 +104,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use uuid::Uuid;
 
-    /// The admission table in the store README, one row per mutation kind:
+    /// The admission table, one row per mutation kind:
     /// the rule for the member that originates it.
     fn table(kind: &str) -> Option<Relay> {
         match kind {

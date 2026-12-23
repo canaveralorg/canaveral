@@ -3,8 +3,7 @@ name: Release
 # tag. Pushing the tag publishes the GitHub release; the tag ruleset limits v*
 # tags to administrators, so the tag is the only approval. A dispatch is a dry
 # run: it signs SHA256SUMS as refs/heads/main, which install.sh never accepts,
-# and publishes to a directory kept as a workflow artifact. See
-# docs/releasing.md.
+# and publishes to a directory kept as a workflow artifact.
 on:
   push:
     tags: ['v*']

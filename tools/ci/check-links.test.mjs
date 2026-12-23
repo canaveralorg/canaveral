@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { anchors, checkLinks, links, slug, stripCode } from './check-links.mjs';
+import { allowedDocs, anchors, checkLinks, links, slug, stripCode, trackedFiles, unexpectedDocs } from './check-links.mjs';
 
 const check = files => checkLinks(Object.keys(files), path => files[path]);
 
@@ -64,7 +64,20 @@ test('line anchors are accepted on files that exist, and rejected elsewhere', ()
   ]);
 });
 
-test('every relative link in the repository resolves', () => {
+test('a document outside the allowed list is refused, whatever its folder or format', () => {
+  assert.deepEqual(unexpectedDocs(['README.md', 'docs/evidence.md', 'src/lib.rs', 'docs/design.md', 'src/core/guide.mdx', 'src/core/README.md']), [
+    'docs/design.md: write documentation in Linear, not in the repository; see AGENTS.md',
+    'src/core/guide.mdx: write documentation in Linear, not in the repository; see AGENTS.md',
+    'src/core/README.md: write documentation in Linear, not in the repository; see AGENTS.md',
+  ]);
+});
+
+test('every allowed document exists', () => {
+  const tracked = new Set(trackedFiles(fileURLToPath(new URL('../..', import.meta.url))));
+  assert.deepEqual([...allowedDocs].filter(path => !tracked.has(path)), []);
+});
+
+test('the repository holds only allowed documents and every relative link resolves', () => {
   const script = fileURLToPath(new URL('./check-links.mjs', import.meta.url));
   const run = spawnSync(process.execPath, [script], { encoding: 'utf8' });
   assert.equal(run.stdout, '');

@@ -1,5 +1,5 @@
 // Checks a measured-lab loss timing profile against the managed phase1
-// deployment it is meant for. See docs/lab.md#lab-loss-timing-profile.
+// deployment it is meant for.
 //
 // It is read-only. It changes no guest, unit, daemon setting or local file.
 // tools/lab/loss-apply.mjs applies a qualified profile. The plan never

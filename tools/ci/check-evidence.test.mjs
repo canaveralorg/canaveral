@@ -108,6 +108,17 @@ test('(c) a trial record needs a tracked record file and a revision', () => {
   }
 });
 
+test('(c) a record outside the tree is a pinned file of this repository or a Linear document', () => {
+  const cell = url => page({ daemon: `\`trial record\` ([record](${url}), \`0123abcd\`)` });
+  const file = 'https://github.com/seventwo-studio/canaveral/blob/';
+  for (const url of [file + 'a'.repeat(40) + '/docs/run.md#result', 'https://linear.app/seventwo/document/run-0123456789ab']) {
+    assert.deepEqual(checkEvidence(cell(url), map, { exists }), [], url);
+  }
+  for (const url of [file + 'main/docs/run.md', file + 'abcdef1/docs/run.md', 'https://example.org/run.md', 'https://linear.app/seventwo/issue/CVRL-1']) {
+    assert.deepEqual(checkEvidence(cell(url), map, { exists }), ['Trial record daemon on linux-arm64 links no record file'], url);
+  }
+});
+
 test('(d) a cell uses only vocabulary terms', () => {
   assert.deepEqual(checkEvidence(page({ daemon: '`supported` (on real hardware)' }), map, { exists }), [
     'Matrix cell daemon on linux-arm64 uses `supported`, which is not in the vocabulary',

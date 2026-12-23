@@ -3,8 +3,7 @@
  * The state goldens that forward migration is promised against. From 0.10.0
  * every release migrates the state an earlier one wrote, so the goldens are
  * frozen at the 0.10.0-rc.1 tag: a frozen golden is never edited, and a
- * format change adds a new golden and a migration test beside it. See
- * docs/releasing.md.
+ * format change adds a new golden and a migration test beside it.
  *
  *   node tools/release/goldens.mjs check [--against-tag <tag>]
  *   node tools/release/goldens.mjs update

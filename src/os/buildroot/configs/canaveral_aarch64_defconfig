@@ -1,4 +1,4 @@
-# Canaveral OS, generic arm64 UEFI machine. Buildroot test; see ../README.md.
+# Canaveral OS, generic arm64 UEFI machine. Buildroot test.
 BR2_aarch64=y
 BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
 BR2_TOOLCHAIN_BUILDROOT_CXX=y
