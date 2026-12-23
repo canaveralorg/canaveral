@@ -96,6 +96,71 @@ async fn local_import_rejects_unpinned_unsupported_and_changed_files() {
 }
 
 #[tokio::test]
+async fn model_staging_refuses_insufficient_disk_space_and_can_retry() {
+    let (temp, root) = fixture();
+    let limits = Limits {
+        fetch_bytes: u64::MAX,
+        total_bytes: u64::MAX,
+        per_project: crate::ProjectLimits {
+            total_bytes: u64::MAX,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let cache = ModelCache::create(&root, limits).unwrap();
+    let bytes = gguf();
+    let model = revision("v1", &bytes).unwrap();
+    let cancellation = Cancellation::default();
+    let mount = fs::statvfs(&root).unwrap();
+    // More than the filesystem can ever provide, even if other files disappear.
+    let larger_than_disk = Revision {
+        size: mount.f_blocks * mount.f_frsize + 1,
+        ..model.bytes
+    };
+    assert_eq!(
+        cache
+            .cache
+            .fetch_with_allocation(
+                model.image(),
+                larger_than_disk,
+                op(1),
+                Arc::new(LocalOrigin(Mutex::new(None))),
+                &cancellation,
+                true,
+            )
+            .await,
+        Err(Error::DiskFull)
+    );
+    let recovery = cache.cache.inspect().unwrap();
+    assert!(recovery.projects.is_empty());
+    assert!(recovery.observations.is_empty());
+    drop(cache);
+
+    let (cache, recovery) = ModelCache::open(&root, limits).unwrap();
+    assert!(recovery.observations.is_empty());
+    let size = model.size();
+    cache.cache.at_point("fetch-stage", move || {
+        let stages: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|entry| crate::disk::Disk::stage_nonce(&entry.file_name()).is_some())
+            .collect();
+        assert_eq!(stages.len(), 1);
+        assert_eq!(stages[0].metadata().unwrap().len(), size);
+    });
+    let local = temp.path().join("input");
+    std::fs::write(&local, &bytes).unwrap();
+    cache
+        .import_local(&model, &local, op(1), &cancellation)
+        .await
+        .unwrap();
+    assert_eq!(
+        cache.cache.inspect().unwrap().observations[0].state,
+        Classification::Verified
+    );
+}
+
+#[tokio::test]
 async fn model_bytes_are_shared_and_collection_respects_recovered_pins() {
     let (temp, root) = fixture();
     let cache = ModelCache::create(&root, Limits::default()).unwrap();
