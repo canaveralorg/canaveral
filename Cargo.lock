@@ -735,12 +735,17 @@ dependencies = [
 name = "canaveral-image-cache"
 version = "0.10.0"
 dependencies = [
+ "futures-util",
+ "hex",
+ "http",
+ "reqwest",
  "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tokio-util",
  "uuid",
 ]
 
@@ -3436,6 +3441,7 @@ dependencies = [
  "pin-project-lite",
  "quinn",
  "rustls",
+ "rustls-native-certs",
  "rustls-pki-types",
  "serde",
  "serde_json",

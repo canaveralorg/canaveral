@@ -50,10 +50,13 @@ paths:
         - action: read_permanent
           actors: [project_owner, member, viewer, project_key]
           scope: project
+        - action: read_service_output
+          actors: [project_owner, project_key]
+          scope: project
       parameters:
         - in: query
           name: output
-          description: Request bounded host-local output and select which tail to prefer for each replica. Omit this parameter to skip the host read.
+          description: Request bounded host-local output and select which tail to prefer for each replica. Omit this parameter to skip the host read. Setting it also requires read_service_output, which members and viewers do not have.
           schema: {type: string, enum: [last_exit, running]}
       security:
         - sessionCookie: []
@@ -88,7 +91,7 @@ paths:
       description: Writes normally come from the direct manager. A stack assertion requires a project owner.
       x-authorization:
         - action: write_permanent
-          actors: [project_owner, member, permanent_key]
+          actors: [project_owner, permanent_key]
           scope: project
       security:
         - sessionCookie: []
@@ -133,7 +136,7 @@ paths:
       description: Writes normally come from the direct manager. A stack assertion requires a project owner.
       x-authorization:
         - action: write_permanent
-          actors: [project_owner, member, permanent_key]
+          actors: [project_owner, permanent_key]
           scope: project
       security:
         - sessionCookie: []
@@ -180,7 +183,7 @@ paths:
       summary: Mark for deletion service resource
       x-authorization:
         - action: write_permanent
-          actors: [project_owner, member, permanent_key]
+          actors: [project_owner, permanent_key]
           scope: project
       security:
         - sessionCookie: []

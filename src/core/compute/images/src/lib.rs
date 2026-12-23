@@ -1,6 +1,7 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod cache;
+pub mod catalog;
 mod disk;
 mod journal;
 pub mod models;

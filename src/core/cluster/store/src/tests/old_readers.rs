@@ -1,4 +1,4 @@
-//! The old-reader gate for managed database declarations and service bindings.
+//! The old-reader gate for the rule that only project owners build.
 
 use super::epoch::set_fixture_epoch;
 use super::*;

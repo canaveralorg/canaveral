@@ -124,10 +124,12 @@ fn database_roles_scope_and_watch() {
             point.cursor,
         )
     });
-    assert_eq!(
-        f.send(f.viewer, None, put.clone()),
-        Applied::Rejected(ErrorCode::Forbidden)
-    );
+    for actor in [f.member, f.viewer] {
+        assert_eq!(
+            f.send(actor, None, put.clone()),
+            Applied::Rejected(ErrorCode::Forbidden)
+        );
+    }
     assert_eq!(
         f.send(f.other, None, put.clone()),
         Applied::Rejected(ErrorCode::NotFound)
@@ -150,7 +152,7 @@ fn database_roles_scope_and_watch() {
         Err(ErrorCode::Forbidden)
     );
     assert_eq!((created.version, created.service_id), (1, None));
-    database_reply(f.send(f.member, None, second_put));
+    database_reply(f.send(f.owner, None, second_put));
 
     let get = QueryKind::Get(Subject::Object(object));
     assert_eq!(
@@ -282,29 +284,31 @@ fn database_binding_requires_current_version_and_live_service_in_project() {
     }
     let bind = |service_id| Mutation::BindDatabase { object, service_id };
     assert_eq!(
-        f.send(f.member, None, bind(Some(service.id))),
+        f.send(f.owner, None, bind(Some(service.id))),
         Applied::Rejected(ErrorCode::PreconditionRequired)
     );
-    assert_eq!(
-        f.send(f.viewer, Some(1), bind(Some(service.id))),
-        Applied::Rejected(ErrorCode::Forbidden)
-    );
+    for actor in [f.member, f.viewer] {
+        assert_eq!(
+            f.send(actor, Some(1), bind(Some(service.id))),
+            Applied::Rejected(ErrorCode::Forbidden)
+        );
+    }
     for unavailable in [foreign_service.id, id(794)] {
         assert_eq!(
-            f.send(f.member, Some(1), bind(Some(unavailable))),
+            f.send(f.owner, Some(1), bind(Some(unavailable))),
             Applied::Rejected(ErrorCode::NotFound)
         );
     }
 
-    let bound = database_reply(f.send(f.member, Some(1), bind(Some(service.id))));
+    let bound = database_reply(f.send(f.owner, Some(1), bind(Some(service.id))));
     assert_eq!((bound.version, bound.service_id), (2, Some(service.id)));
     assert_eq!(
-        f.send(f.member, Some(1), bind(None)),
+        f.send(f.owner, Some(1), bind(None)),
         Applied::PermanentVersionConflict { version: 2 }
     );
     assert_eq!(
         f.send(
-            f.member,
+            f.owner,
             Some(1),
             Mutation::DeletePermanent { object: service }
         ),
@@ -312,24 +316,24 @@ fn database_binding_requires_current_version_and_live_service_in_project() {
     );
     let bounds = f.tx.change_bounds().unwrap();
     assert_eq!(
-        database_reply(f.send(f.member, Some(2), bind(Some(service.id)))),
+        database_reply(f.send(f.owner, Some(2), bind(Some(service.id)))),
         bound
     );
     assert_eq!(f.tx.change_bounds().unwrap(), bounds);
 
-    let rebound = database_reply(f.send(f.member, Some(2), bind(Some(other_service.id))));
+    let rebound = database_reply(f.send(f.owner, Some(2), bind(Some(other_service.id))));
     assert_eq!(
         (rebound.version, rebound.service_id),
         (3, Some(other_service.id))
     );
     assert!(matches!(
-        f.send(f.member, Some(1), Mutation::DeletePermanent { object: service }),
+        f.send(f.owner, Some(1), Mutation::DeletePermanent { object: service }),
         Applied::Resource(Resource::Permanent(value)) if value.state == PermanentState::Deleting
     ));
     assert_eq!(
-        f.send(f.member, Some(3), bind(Some(service.id))),
+        f.send(f.owner, Some(3), bind(Some(service.id))),
         Applied::Rejected(ErrorCode::PermanentBusy)
     );
-    let unbound = database_reply(f.send(f.member, Some(3), bind(None)));
+    let unbound = database_reply(f.send(f.owner, Some(3), bind(None)));
     assert_eq!((unbound.version, unbound.service_id), (4, None));
 }

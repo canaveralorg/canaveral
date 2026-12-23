@@ -3,7 +3,7 @@
 
 use super::errors::Wording;
 
-/// Data that a screen reads once, and again when the person asks.
+/// The last answer to a screen's read, or the state before an answer.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum LiveState<T> {
     /// Nobody is signed in, so there is nothing to read.

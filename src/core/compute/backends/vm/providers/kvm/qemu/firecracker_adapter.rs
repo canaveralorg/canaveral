@@ -85,6 +85,7 @@ pub(super) fn stage(
     spec: &VmSpec,
     runtime: &Runtime,
     base: &mut File,
+    disk_bytes: Option<u64>,
 ) -> io::Result<()> {
     let Boot::Kernel { kernel, initrd, .. } = &spec.boot else {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -93,6 +94,13 @@ pub(super) fn stage(
         crate::engine_store::verify_host_directory(path.parent().ok_or_else(invalid)?)?;
     }
     let disk = copy(base, &directory.join("sandbox-disk"))?;
+    if let Some(disk_bytes) = disk_bytes {
+        // Only the private raw copy grows. The filesystem image is unchanged.
+        if disk.metadata()?.len() > disk_bytes {
+            return Err(invalid());
+        }
+        disk.set_len(disk_bytes)?;
+    }
     rustix::fs::fchown(
         &disk,
         Some(rustix::process::Uid::from_raw(runtime.uid)),

@@ -23,10 +23,12 @@ use crate::model::{
 
 /// The client of the session, while someone is signed in.
 pub(super) fn client(cx: &App) -> Result<CanaveralClient, Wording> {
-    Session::global(cx)
-        .read(cx)
+    let session = Session::global(cx);
+    let session = session.read(cx);
+    session
         .client
         .clone()
+        .filter(|_| session.epoch().is_some())
         .ok_or(errors::NOT_SIGNED_IN)
 }
 
@@ -63,17 +65,10 @@ pub(super) fn report(error: &Error, cx: &mut App) {
 /// `getMe` read. Then the session reads the account again, so every screen
 /// shows the new name. A version conflict reads it again too, and so does a
 /// lost answer that cannot be tried again.
-pub fn edit_me(display_name: &str, cx: &mut App) -> Result<MutationId, Wording> {
+pub fn edit_me(version: u64, display_name: &str, cx: &mut App) -> Result<MutationId, Wording> {
     let display_name = forms::name(display_name)?;
     let client = client(cx)?;
     let session = Session::global(cx);
-    let version = session
-        .read(cx)
-        .state()
-        .me()
-        .ok_or(errors::NOT_SIGNED_IN)?
-        .account
-        .version;
     let call = client.edit_me(version, AccountPatch { display_name });
     Ok(Mutations::global(cx).update(cx, |mutations, cx| {
         mutations.send_then(
@@ -138,17 +133,12 @@ pub fn accept_invitation(credential: &str, cx: &mut App) -> Result<MutationId, W
 /// tried again, `live` reads it again.
 pub fn rename_installation(
     live: &Entity<Live<Installation>>,
+    version: u64,
     name: &str,
     cx: &mut App,
 ) -> Result<MutationId, Wording> {
     let name = forms::name(name)?;
     let client = client(cx)?;
-    let version = live
-        .read(cx)
-        .state()
-        .loaded()
-        .ok_or(errors::NOT_LOADED)?
-        .version;
     let call = client.edit_installation(version, NamePatch { name });
     let live = live.clone();
     Ok(Mutations::global(cx).update(cx, |mutations, cx| {

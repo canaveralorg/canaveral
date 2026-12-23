@@ -213,11 +213,23 @@ async fn an_edit_on_an_old_version_says_so_and_reads_again(cx: &mut TestAppConte
         cx.update(|cx| screen.read(cx).dialog().unwrap().read(cx).fields()[0].clone())
     };
     retype(cx, window, &name, "Rack One");
+    fixture.answer_operator();
+    let mut changed = common::node(NODE_ONE, "Rack Nine", true);
+    changed["version"] = json!(6);
+    changed["cluster"]["budgets"]["permanent"]["cpuMillicores"] = json!(5000);
+    fixture
+        .api
+        .reply("getNode", FakeResponse::new(200, changed.clone()));
+    fixture
+        .api
+        .reply("getNodeUsage", FakeResponse::new(200, common::node_usage()));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(15));
+    settle(cx);
+    assert!(spoken(cx, window).contains("Rack Nine"));
     fixture
         .api
         .reply("editNode", FakeResponse::problem(412, "version_conflict"));
-    let mut changed = common::node(NODE_ONE, "Rack Nine", true);
-    changed["version"] = json!(6);
     fixture
         .api
         .reply("getNode", FakeResponse::new(200, changed));
@@ -228,13 +240,18 @@ async fn an_edit_on_an_old_version_says_so_and_reads_again(cx: &mut TestAppConte
         .api
         .reply("getNodeUsage", FakeResponse::new(200, common::node_usage()));
     click(cx, window, "submit");
-    assert_eq!(
-        stage(cx, &shell),
-        Stage::Editing(Some(errors::CHANGED_MEANWHILE))
-    );
+    assert_eq!(stage(cx, &shell), Stage::Stale);
+    let sent = request(&fixture, "editNode");
+    assert_eq!(sent.expected_version, Some(5));
+    assert_eq!(sent.body, json!({ "name": "Rack One" }));
     assert!(spoken(cx, window).contains("Rack Nine"));
 
     // Taking away a role that work uses is refused, in words.
+    common::press(cx, window, &["escape"]);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    assert!(!dialog_open(cx, window));
+    click(cx, window, "edit");
     let roles = {
         let screen = screen(cx, &shell);
         cx.update(|cx| screen.read(cx).dialog().unwrap().read(cx).fields()[1].clone())

@@ -1,1 +1,0 @@
-source "$BR2_EXTERNAL_CANAVERAL_OS_PATH/package/canaveral-core/Config.in"

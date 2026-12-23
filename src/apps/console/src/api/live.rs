@@ -1,12 +1,10 @@
 //! Data that a screen reads from the API, as a GPUI entity.
 //!
-//! A [`Live`] reads when someone signs in, clears when they sign out or switch
-//! profiles, and reads again when the person chooses Try again. It never tries
-//! again by itself. A newer read replaces an older one: dropping the older
-//! task aborts its request (see [`crate::bridge`]). It does not follow changes
-//! yet; the screens read once.
+//! A [`Live`] refreshes while its screen retains it and the session is valid.
+//! A newer read replaces an older one: dropping the older task aborts its
+//! request (see [`crate::bridge`]).
 
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use canaveral_sdk::{
     collect_pages,
@@ -23,7 +21,7 @@ use canaveral_sdk::{
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 use serde_json::Value;
 
-use super::Session;
+use super::{expired, Session};
 use crate::{
     bridge,
     model::{
@@ -37,6 +35,62 @@ use crate::{
 type Answer<T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send>>;
 type Read<T> = Arc<dyn Fn(&CanaveralClient) -> Answer<T> + Send + Sync>;
 
+/// Wait between successful reads, or before the first retry.
+pub(super) const REFRESH_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Reconnect after transient errors, doubling the delay up to one minute.
+/// The SDK parses and bounds the server's Retry-After header.
+#[derive(Default)]
+pub(super) struct Refresh {
+    failures: u32,
+    server_wait: bool,
+}
+
+impl Refresh {
+    pub(super) fn next<T>(&mut self, answer: &Result<T, Error>) -> Option<Duration> {
+        self.server_wait = false;
+        match answer {
+            Ok(_) => {
+                self.failures = 0;
+                Some(REFRESH_INTERVAL)
+            }
+            Err(error) if !expired(error) && error.is_transient() => {
+                let backoff = REFRESH_INTERVAL * (1 << self.failures);
+                self.failures = (self.failures + 1).min(2);
+                let retry_after = error.retry_after();
+                self.server_wait = retry_after.is_some_and(|delay| !delay.is_zero());
+                Some(backoff.max(retry_after.unwrap_or_default()))
+            }
+            Err(_) => None,
+        }
+    }
+
+    pub(super) fn can_reload(&self) -> bool {
+        !self.server_wait
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_backoff_caps_resets_and_stops_for_permanent_failures() {
+        let mut refresh = Refresh::default();
+        let unavailable = Err::<(), _>(invalid(503));
+        for seconds in [15, 30, 60, 60] {
+            assert_eq!(
+                refresh.next(&unavailable),
+                Some(Duration::from_secs(seconds))
+            );
+        }
+        assert_eq!(refresh.next(&Ok(())), Some(REFRESH_INTERVAL));
+        assert_eq!(refresh.next(&unavailable), Some(REFRESH_INTERVAL));
+        assert_eq!(refresh.next(&Err::<(), _>(invalid(401))), None);
+        assert_eq!(refresh.next(&Err::<(), _>(invalid(403))), None);
+    }
+}
+
 /// One piece of data that a screen shows, and where its read stands.
 pub struct Live<T> {
     session: Entity<Session>,
@@ -45,8 +99,9 @@ pub struct Live<T> {
     state: LiveState<T>,
     /// The sign-in that the state belongs to. See [`Session::epoch`].
     epoch: Option<u64>,
-    /// The read on its way. Dropping it aborts the request.
+    /// The pending read or the wait before the next one.
     reading: Option<Task<()>>,
+    refresh: Refresh,
     _session: Subscription,
 }
 
@@ -63,6 +118,7 @@ impl<T: Send + 'static> Live<T> {
             state: LiveState::SignedOut,
             epoch: None,
             reading: None,
+            refresh: Refresh::default(),
             _session: observing,
         };
         this.session_changed(cx);
@@ -94,8 +150,8 @@ impl<T: Send + 'static> Live<T> {
     /// Reads again, for Try again or after a change. Nothing happens while
     /// nobody is signed in.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.epoch.is_some() {
-            self.read(cx);
+        if self.refresh.can_reload() {
+            self.read(true, cx);
         }
     }
 
@@ -105,8 +161,9 @@ impl<T: Send + 'static> Live<T> {
             return;
         }
         self.epoch = epoch;
+        self.refresh = Refresh::default();
         if epoch.is_some() {
-            self.read(cx);
+            self.read(true, cx);
         } else {
             self.reading = None;
             self.state = LiveState::SignedOut;
@@ -114,27 +171,45 @@ impl<T: Send + 'static> Live<T> {
         }
     }
 
-    fn read(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = self.session.read(cx).client.clone() else {
+    fn read(&mut self, foreground: bool, cx: &mut Context<Self>) {
+        let session = self.session.read(cx);
+        let Some(epoch) = session.epoch().filter(|epoch| Some(*epoch) == self.epoch) else {
             return;
         };
-        let answer = bridge::run(cx, (self.read)(&client));
-        let session = self.session.clone();
-        self.state = LiveState::Loading;
+        let client = session.client.as_ref().expect("a signed-in client");
+        let answer = bridge::run(cx, (self.read)(client));
+        if foreground {
+            self.state = LiveState::Loading;
+            cx.notify();
+        }
         // Replaces, and so aborts, a read that is still on its way.
         self.reading = Some(cx.spawn(async move |this, cx| {
             let answer = answer.await;
-            let _ = this.update(cx, |this, cx| {
-                let answer = answer.map_err(|error| {
-                    // An expired session ends everywhere.
-                    session.update(cx, |session, cx| session.report(&error, cx));
-                    errors::describe(&error)
-                });
-                this.state = LiveState::answered(answer, this.is_empty);
+            let delay = this.update(cx, |this, cx| {
+                if this.session.read(cx).epoch() != Some(epoch) {
+                    return None;
+                }
+                if let Some(error) = answer.as_ref().err().filter(|error| expired(error)) {
+                    this.session
+                        .update(cx, |session, cx| session.report(error, cx));
+                    return None;
+                }
+                let delay = this.refresh.next(&answer);
+                this.state = LiveState::answered(
+                    answer.map_err(|error| errors::describe(&error)),
+                    this.is_empty,
+                );
                 cx.notify();
+                delay
+            });
+            let Ok(Some(delay)) = delay else {
+                return;
+            };
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |this, cx| {
+                this.read(false, cx);
             });
         }));
-        cx.notify();
     }
 }
 

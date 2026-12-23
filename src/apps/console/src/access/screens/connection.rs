@@ -469,7 +469,8 @@ impl Render for ConnectionScreen {
                     "try-again",
                     text::TRY_AGAIN,
                     cx.listener(|this, _, _, cx| {
-                        this.session.update(cx, |session, cx| session.connect(cx));
+                        this.session
+                            .update(cx, |session, cx| session.retry_connection(cx));
                     }),
                 ))
             })

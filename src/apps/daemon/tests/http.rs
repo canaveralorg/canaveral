@@ -1709,7 +1709,11 @@ fn route_case(template: &str, operation: &str, actor: &str, f: &Fixture) -> Case
         "setIngressLimits" => Some(json!(IngressLimits::default())),
         "setIngressAddresses" => Some(json!({"addresses": [ingress_cases::ADDRESS]})),
         "setIngressDelegation" => Some(json!({"ranges": [{"first":9000,"last":9100}]})),
-        "setIngressPermission" => Some(json!({"allowed":true})),
+        "setIngressPermission" => {
+            // Only an owner can hold the permission.
+            ids.insert("projectMemberId", id(52));
+            Some(json!({"allowed":true}))
+        }
         "publishIngress" => {
             ids.insert("resourceId", ingress_cases::actor_route(actor));
             Some(ingress_cases::publish_body(f.node))
@@ -2517,6 +2521,9 @@ async fn tenant_matrix() {
                 let mut case = route_case(template, name, actor, &f);
                 if name == "explainPlacement" {
                     case.path.push_str("?architecture=aarch64&role=vm&bucket=permanent&cpuMillicores=1&memoryBytes=0&diskBytes=0&gpuMemoryBytes=0");
+                }
+                if policy["action"] == "read_service_output" {
+                    case.path.push_str("?output=running");
                 }
                 for param in operation["parameters"].as_array().into_iter().flatten() {
                     if param["in"] == "query"
@@ -5959,6 +5966,98 @@ async fn service_read_shows_derived_placement_steps_to_project_readers() {
     server.stop().await;
 }
 
+/// CVRL-308 over the API: the project owner role alone builds and reads
+/// output, a change of role counts from the next request, and a person can
+/// own one project while being a member of another.
+#[tokio::test]
+async fn members_use_a_project_and_only_its_owners_build() {
+    let f = Fixture::build().await;
+    let organisation_owner = session_actor(f.auth("organisation_owner"));
+    project_member(
+        &f.s,
+        organisation_owner,
+        f.empty_project,
+        3,
+        ProjectRole::Owner,
+    )
+    .await;
+    let server = f.serve().await;
+    let (owner, member) = (f.auth("project_owner"), f.auth("member"));
+    let base = f.project_path();
+    let service = |base: &str, n| format!("{base}/services/{}", id(n));
+    let body = || Some(json!({"spec": permanent_spec(PermanentKind::Service)}));
+    let set_role = |role: &'static str, version| {
+        let path = format!("{base}/members/{}", id(53));
+        let server = &server;
+        async move {
+            server
+                .send(
+                    Method::PATCH,
+                    &path,
+                    owner,
+                    Some(json!({"role": role})),
+                    Some(version),
+                )
+                .await
+                .assert_status(200);
+        }
+    };
+
+    // The same session builds in the project it owns and not in the other.
+    let elsewhere = format!(
+        "/organisations/{}/projects/{}",
+        f.org, f.empty_project.project_id
+    );
+    server
+        .send(Method::PUT, &service(&elsewhere, 498), member, body(), None)
+        .await
+        .assert_status(201);
+    let path = service(&base, 498);
+    server
+        .send(Method::PUT, &path, member, body(), None)
+        .await
+        .code(ErrorCode::Forbidden);
+
+    set_role("owner", 1).await;
+    server
+        .send(Method::PUT, &path, member, body(), None)
+        .await
+        .assert_status(201);
+    let output = format!("{path}?output=running");
+    server
+        .send(Method::GET, &output, member, None, None)
+        .await
+        .assert_status(200);
+
+    set_role("member", 2).await;
+    for (method, path, body, version) in [
+        (Method::GET, output, None, None),
+        (Method::PUT, service(&base, 499), body(), None),
+        (Method::DELETE, path.clone(), None, Some(1)),
+    ] {
+        server
+            .send(method, &path, member, body, version)
+            .await
+            .code(ErrorCode::Forbidden);
+    }
+    // What a member keeps: the apps that are there and borrowed environments.
+    server
+        .send(Method::GET, &path, member, None, None)
+        .await
+        .assert_status(200);
+    server
+        .send(
+            Method::PUT,
+            &format!("{base}/ephemeral-requests/{}", id(1016)),
+            member,
+            Some(relative_submission()),
+            None,
+        )
+        .await
+        .assert_status(201);
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn service_output_queries_share_project_scope_and_use_named_missing_state() {
     let fixture = Fixture::build().await;
@@ -5978,7 +6077,7 @@ async fn service_output_queries_share_project_scope_and_use_named_missing_state(
     assert!(created.get("replicaOutput").is_none());
     for query in ["", "?output=last_exit", "?output=running"] {
         for name in ["project_owner", "member", "viewer", "project_key"] {
-            let resource = server
+            let reply = server
                 .send(
                     Method::GET,
                     &format!("{path}{query}"),
@@ -5986,8 +6085,12 @@ async fn service_output_queries_share_project_scope_and_use_named_missing_state(
                     None,
                     None,
                 )
-                .await
-                .json();
+                .await;
+            if !query.is_empty() && matches!(name, "member" | "viewer") {
+                reply.code(ErrorCode::Forbidden);
+                continue;
+            }
+            let resource = reply.json();
             if query.is_empty() {
                 assert!(resource.get("replicaOutput").is_none(), "{name}");
             } else {

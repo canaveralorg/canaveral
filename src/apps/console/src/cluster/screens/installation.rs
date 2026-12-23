@@ -93,12 +93,10 @@ impl InstallationScreen {
         let Some(installation) = self.installation().cloned() else {
             return;
         };
-        let name = installation
-            .read(cx)
-            .state()
-            .loaded()
-            .map(|installation| installation.name.clone())
-            .unwrap_or_default();
+        let Some(current) = installation.read(cx).state().loaded() else {
+            return;
+        };
+        let version = current.version;
         let change = Change {
             title: text::installation::RENAME_TITLE,
             intro: text::installation::RENAME_INTRO,
@@ -106,16 +104,17 @@ impl InstallationScreen {
                 id: "installation-name",
                 label: text::installation::NEW_NAME,
                 secret: false,
-                value: name,
+                value: current.name.clone(),
             }],
             submit: text::account::SAVE,
             send: Box::new(move |values, cx| {
-                api::rename_installation(&installation, &values[0], cx)
+                api::rename_installation(&installation, version, &values[0], cx)
             }),
             describe: change_dialog::describe,
             clear_on_refusal: false,
         };
-        self.dialog = Some(change_dialog::open(change, window, cx).downgrade());
+        self.dialog =
+            Some(change_dialog::open_versioned(change, Default::default(), window, cx).downgrade());
     }
 }
 

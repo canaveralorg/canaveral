@@ -67,7 +67,9 @@ impl Identity {
             Identity::Internal => GrantActor::Internal,
             Identity::Setup { .. } => GrantActor::Setup,
             Identity::Key { object, read, .. } => GrantActor::ProjectKey { object, read },
-            Identity::Person { account, operator } => GrantActor::Account {
+            Identity::Person {
+                account, operator, ..
+            } => GrantActor::Account {
                 id: account,
                 operator,
             },
@@ -86,6 +88,15 @@ impl Identity {
     /// so a write answers with a receipt and not the resource.
     pub(in crate::apply) fn write_only(self) -> bool {
         matches!(self, Identity::Key { read: false, .. })
+    }
+
+    /// The project rule that decides this caller's command. Only a person's
+    /// rights depend on it.
+    pub(in crate::apply) fn rules(self) -> ProjectRules {
+        match self {
+            Identity::Person { rules, .. } => rules,
+            _ => ProjectRules::OwnersBuild,
+        }
     }
 
     /// True for a signed-in person who is an operator.
@@ -150,7 +161,9 @@ pub(in crate::apply) fn authorize<'r>(
                 permanent_write,
             }
         }
-        Identity::Person { account, operator } => {
+        Identity::Person {
+            account, operator, ..
+        } => {
             let mut organisation_role = None;
             let mut project_role = None;
             visible |= operator
@@ -246,7 +259,8 @@ pub(in crate::apply) fn authorize<'r>(
             _ => true,
         };
     }
-    authorise(
+    authorise_under(
+        identity.rules(),
         principal,
         action,
         if visible {

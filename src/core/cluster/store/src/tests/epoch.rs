@@ -331,10 +331,7 @@ async fn committed_forwarded_entry_requires_the_installation_epoch() {
     ] {
         let entry = Entry {
             log_id: LogId::new(leader, index + offset),
-            payload: Payload::Normal(Prepared::Command {
-                command: Box::new(edit(1)),
-                forwarded_by: Some(origin),
-            }),
+            payload: Payload::Normal(Prepared::proposed(edit(1), Some(origin))),
         };
         backend
             .apply(stream::iter([Ok((entry, None))]))

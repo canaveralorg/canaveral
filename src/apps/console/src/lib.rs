@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod bridge;
+pub mod canvas;
 pub mod kit;
 pub mod model;
 pub mod screens;
