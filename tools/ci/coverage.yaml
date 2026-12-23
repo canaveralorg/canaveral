@@ -13113,6 +13113,12 @@ coverage:
       - job: core/project-network
         tests: [canaveral_network::policy::tests::missing_uplink_placeholders_are_reserved_under_both_prefixes]
   - capabilities:
+      - network-error:RoutedEgressUnavailable
+      - feature:project-network-routed-egress-configuration-refusal
+    checks:
+      - job: core/project-network
+        tests: [canaveral_network::policy::tests::routed_egress_configuration_requires_an_isolated_uplink_and_dns_path]
+  - capabilities:
       - feature:project-network-recovery-after-kernel-loss
     checks:
       - job: core/project-network
@@ -16065,6 +16071,8 @@ unhosted:
     reason: Requires the per-organisation Linux execution VM and authorized Linux and physical Mac trials
 
 uncovered:
+  - capability: feature:project-network-routed-internet-egress
+    reason: Requires an isolated uplink and DNS path compatible with the mesh route gate, followed by authorized native tests of reachability and isolation.
   # These packages remain gated in the lease acceptance table.
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.

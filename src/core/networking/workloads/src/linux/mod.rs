@@ -167,8 +167,9 @@ impl NetNamespace {
     }
 }
 
-/// The uplink is an operator-prepared WAN interface. Supply all additional
-/// host, mesh and control IPv4 addresses that must be excluded from that link.
+/// In local mode the uplink is an operator-prepared WAN interface. Supply
+/// all additional host, mesh and control IPv4 addresses that must be excluded
+/// from that link. Routed mode requires both `uplink` and `upstream` to be absent.
 pub struct LinuxConfig {
     pub ip: Tool,
     pub nft: Tool,
@@ -359,9 +360,7 @@ impl Linux {
         interface: String,
         fixture: bool,
     ) -> Result<Self, Error> {
-        if config.uplink.is_some() || config.upstream.is_some() {
-            return Err(Error::Engine);
-        }
+        policy::check_routed_egress(config.uplink.as_deref(), config.upstream)?;
         let mut engine = Self::new(config)?;
         let routed = routed::RoutedNamespace::new(namespace, interface, fixture)?;
         routed.enter(|| {
