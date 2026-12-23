@@ -224,6 +224,27 @@ pub(super) fn contains<K: OwnedKey>(reader: &impl Reader, key: &K) -> StorageRes
     OwnerView::reader(reader).contains(key)
 }
 
+pub(crate) fn memory_assignment_ids(
+    rows: &std::collections::BTreeMap<RecordKey, Record>,
+    after: Option<Uuid>,
+    limit: usize,
+) -> StorageResult<Vec<Uuid>> {
+    use std::ops::Bound::{Excluded, Included};
+
+    let start = after.map_or(
+        Included(RecordKey::EphemeralAssignment(Uuid::nil())),
+        |id| Excluded(RecordKey::EphemeralAssignment(id)),
+    );
+    let end = Included(RecordKey::EphemeralAssignment(Uuid::from_u128(u128::MAX)));
+    rows.range((start, end))
+        .take(limit)
+        .map(|(key, _)| match key {
+            RecordKey::EphemeralAssignment(id) => Ok(*id),
+            _ => Err(StoreError::Corrupt),
+        })
+        .collect()
+}
+
 /// Stages a write of one of Environment's records.
 pub(super) fn stage<K: OwnedKey>(plan: &mut Plan, key: K, value: K::Value) {
     plan.stage(Staged::new(key, value));
