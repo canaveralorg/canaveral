@@ -1,8 +1,8 @@
 //! Local model files backed by a dedicated image cache root.
 
 use crate::{
-    Cache, Cancellation, Classification, Digest, Error, Exposure, Floors, ImageId, Limits,
-    MediaKind, OperationId, Origin, OriginStream, Pin, Recovery, Revision,
+    cache::Stage, Cache, Cancellation, Classification, Digest, Error, Exposure, Floors, ImageId,
+    Limits, MediaKind, OperationId, Origin, OriginStream, Pin, Recovery, Revision,
 };
 use rustix::fs::{self, Mode, OFlags};
 use sha2::{Digest as _, Sha256};
@@ -10,7 +10,12 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::sync::watch;
 use uuid::Uuid;
+
+mod transfer;
+use transfer::ResumingOrigin;
+pub use transfer::{ModelSource, ModelSourceResponse};
 
 const GGUF_V3: [u8; 8] = *b"GGUF\x03\0\0\0";
 const HEADER_BYTES: u64 = 24;
@@ -107,17 +112,50 @@ impl ModelCache {
         // Verify the source even on deduplication hits. On a miss, the cache
         // hashes the same open file again as it stages and publishes the bytes.
         self.cache
-            .fetch_with_allocation(
+            .fetch_with_stage(
                 model.image(),
                 revision,
                 op,
                 Arc::new(LocalOrigin(Mutex::new(Some(file)))),
                 cancellation,
-                true,
+                Stage::Preallocated(None),
             )
             .await?;
+        self.verify_cached(model.image()).await
+    }
+
+    /// Fetch one pinned model through a trusted, range-capable source. Use a
+    /// fresh progress sender for each call. Success means verified publication
+    /// or verified reuse, even if progress had already reached the byte count.
+    pub async fn acquire_from<S: ModelSource>(
+        &self,
+        model: &ModelRevision,
+        source: S,
+        op: OperationId,
+        cancellation: &Cancellation,
+        progress: &watch::Sender<u64>,
+    ) -> Result<(), Error> {
+        progress.send_replace(0);
+        self.cache
+            .fetch_with_stage(
+                model.image(),
+                model.bytes,
+                op,
+                Arc::new(ResumingOrigin {
+                    model: model.clone(),
+                    source: Arc::new(source),
+                }),
+                cancellation,
+                Stage::Preallocated(Some(progress)),
+            )
+            .await?;
+        self.verify_cached(model.image()).await?;
+        progress.send_replace(model.size());
+        Ok(())
+    }
+
+    async fn verify_cached(&self, image: ImageId) -> Result<(), Error> {
         let cache = self.cache.clone();
-        let image = model.image();
         // A replayed fetch receipt can outlive the file. Reuse an up-to-date
         // verification stamp and scrub only if the cache cannot verify it.
         tokio::task::spawn_blocking(move || {

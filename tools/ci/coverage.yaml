@@ -16072,6 +16072,16 @@ coverage:
         tests:
           - canaveral_image_cache::models::tests::model_staging_refuses_insufficient_disk_space_and_can_retry
   - capabilities:
+      - feature:model-transfer-resume
+    checks:
+      - job: core/storage-image
+        tests:
+          - canaveral_image_cache::models::tests::transfers::resumes_at_the_staged_offset_and_shares_progress
+          - canaveral_image_cache::models::tests::transfers::resumes_inside_the_gguf_header_after_short_eof
+          - canaveral_image_cache::models::tests::transfers::refuses_a_transfer_over_quota_before_opening_the_source
+          - canaveral_image_cache::models::tests::transfers::refuses_bad_ranges_and_unverified_bytes
+          - canaveral_image_cache::models::tests::transfers::reopen_obeys_cancellation_and_the_fetch_deadline
+  - capabilities:
       - feature:project-owners-build
       - query:ServiceOutput
     checks:
