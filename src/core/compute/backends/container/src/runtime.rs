@@ -166,7 +166,7 @@ impl ImagePreparer {
 }
 
 pub(crate) trait Engine: Send {
-    #[cfg(all(target_os = "linux", feature = "native-fixture"))]
+    #[cfg(target_os = "linux")]
     fn directory_bindings(&mut self) -> Option<&mut crate::attached_volumes::DirectoryBindings> {
         None
     }
@@ -413,7 +413,7 @@ impl Runtime {
     /// runc through confirmed destruction. Call this after opening the
     /// runtime and before creating or recovering a replica with these mounts.
     /// A recovered execution accepts only its original attachment identity.
-    #[cfg(all(target_os = "linux", feature = "native-fixture"))]
+    #[cfg(target_os = "linux")]
     pub fn bind_directory(
         &mut self,
         project: RegistryProject,
@@ -461,9 +461,9 @@ impl Runtime {
             )
     }
 
-    /// Release the fixture's directory pins for one execution with no live
+    /// Release the directory pins for one execution with no live
     /// or pending journal entry. Returns whether any bindings were removed.
-    #[cfg(all(target_os = "linux", feature = "native-fixture"))]
+    #[cfg(target_os = "linux")]
     pub fn discard_unused_directory_bindings(
         &mut self,
         execution: Execution,
@@ -950,7 +950,7 @@ impl Runtime {
         {
             return Err(Error::Journal);
         }
-        #[cfg(all(target_os = "linux", feature = "native-fixture"))]
+        #[cfg(target_os = "linux")]
         if pending.effect == Effect::Destroy {
             if let Some(bindings) = self.engine.directory_bindings() {
                 bindings.remove(self.state.replicas[index].execution);
@@ -1316,7 +1316,7 @@ impl Runtime {
         project: Option<RegistryProject>,
         spec: &ReplicaSpec,
     ) -> bool {
-        #[cfg(all(target_os = "linux", feature = "native-fixture"))]
+        #[cfg(target_os = "linux")]
         if let Some(bindings) = self.engine.directory_bindings() {
             return bindings.admits(execution, project, spec);
         }

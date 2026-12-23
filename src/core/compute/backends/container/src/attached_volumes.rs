@@ -53,7 +53,7 @@ pub(crate) fn matches(member: &ContainerSpec, bindings: &[DirectoryMount<'_>]) -
         })
 }
 
-#[cfg(any(test, all(target_os = "linux", feature = "native-fixture")))]
+#[cfg(any(test, target_os = "linux"))]
 fn exact_task_mount(info: &str, mount_id: u64, mount: &VolumeMount) -> bool {
     info.lines().any(|line| {
         let mut fields = line.split_ascii_whitespace();
@@ -67,12 +67,12 @@ fn exact_task_mount(info: &str, mount_id: u64, mount: &VolumeMount) -> bool {
     })
 }
 
-#[cfg(any(test, all(target_os = "linux", feature = "native-fixture")))]
+#[cfg(any(test, target_os = "linux"))]
 use crate::{registry::RegistryProject, AttachmentId, Error, Execution, Id, MemberName};
-#[cfg(any(test, all(target_os = "linux", feature = "native-fixture")))]
+#[cfg(any(test, target_os = "linux"))]
 use uuid::Uuid;
 
-#[cfg(any(test, all(target_os = "linux", feature = "native-fixture")))]
+#[cfg(any(test, target_os = "linux"))]
 #[derive(Debug, Eq, PartialEq, serde::Serialize)]
 struct Identity {
     boot: Uuid,
@@ -85,7 +85,7 @@ struct Identity {
     session: Option<Uuid>,
 }
 
-#[cfg(any(test, all(target_os = "linux", feature = "native-fixture")))]
+#[cfg(any(test, target_os = "linux"))]
 fn attachment(
     root: Uuid,
     project: RegistryProject,
@@ -218,10 +218,10 @@ mod tests {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "native-fixture"))]
+#[cfg(target_os = "linux")]
 pub(crate) use linux::DirectoryBindings;
 
-#[cfg(all(target_os = "linux", feature = "native-fixture"))]
+#[cfg(target_os = "linux")]
 mod linux {
     use super::*;
     use crate::ReplicaSpec;

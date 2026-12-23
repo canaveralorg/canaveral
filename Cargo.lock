@@ -915,6 +915,8 @@ dependencies = [
 name = "canaveral-volume"
 version = "0.10.0"
 dependencies = [
+ "libc",
+ "linux-raw-sys",
  "rustix",
  "serde",
  "serde_json",

@@ -2,6 +2,8 @@
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod disk;
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local;
 

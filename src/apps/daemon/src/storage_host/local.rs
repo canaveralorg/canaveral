@@ -16,6 +16,9 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 use uuid::Uuid;
 
+#[cfg(any(target_os = "linux", test))]
+pub mod service;
+
 pub struct LocalVolumeDriver {
     root: PathBuf,
     limits: Limits,
