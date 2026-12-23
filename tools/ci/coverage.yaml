@@ -15956,6 +15956,17 @@ coverage:
       - job: core/foundation
         tests:
           - canaveral-bin::cli::ingress_client::tests::hostname_client_uses_only_public_http_resources
+  - capabilities:
+      - feature:linux-microvm-lease-adapter
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::compute::microvm::tests::validates_project_image_resources_and_kvm_before_provisioning
+          - canaverald::compute::microvm::tests::restart_adopts_one_run_and_watchdog_enforces_the_committed_deadline
+          - canaverald::compute::microvm::tests::renewal_changes_the_watchdog_deadline_and_a_stale_lease_cannot_release_it
+          - canaverald::compute::microvm::tests::restart_recovers_paused_start_and_lost_resume_reply_without_repeating_either
+          - canaverald::compute::microvm::tests::release_never_claims_an_unrelated_instance_or_cleans_an_unknown_stop
+          - canaverald::compute::microvm::tests::watchdog_expires_a_paused_launch_with_a_lost_reply
 
   - capabilities:
       - feature:model-local-verified-import

@@ -112,6 +112,7 @@ pub struct Config {
 #[derive(Clone)]
 pub struct QemuDriver {
     firecracker: Option<FirecrackerPool>,
+    sandbox_disk_bytes: Option<u64>,
     swtpm: Option<PathBuf>,
     supervisor: Option<SupervisorToken>,
     config: Config,
@@ -173,6 +174,7 @@ enum StartMode {
     Running,
     Paused,
     Reserved(Uuid),
+    Sandbox { deadline_ns: u64 },
 }
 
 impl StartMode {
@@ -253,6 +255,8 @@ struct Run {
     base_stamp: disk::BaseStamp,
     supervised: bool,
     startup_deadline_ns: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    initial_deadline_ns: Option<u64>,
     #[serde(default)]
     startup_cont_submitted: bool,
     startup_confirmed: bool,
@@ -498,6 +502,13 @@ fn native_architecture() -> Option<Architecture> {
 }
 
 impl QemuDriver {
+    fn scoped(&self, owner: &SupervisorToken) -> Self {
+        Self {
+            supervisor: Some(*owner),
+            ..self.clone()
+        }
+    }
+
     pub fn new(config: Config) -> Result<Self> {
         for path in [
             &config.root,
@@ -530,6 +541,7 @@ impl QemuDriver {
             unscoped_fixture: false,
             supervisor: None,
             firecracker: None,
+            sandbox_disk_bytes: None,
             swtpm: None,
             #[cfg(feature = "testing")]
             cut: Default::default(),
@@ -987,6 +999,10 @@ impl QemuDriver {
                 .map_err(|_| DriverError::OutcomeUnknown(ErrorCode::PidNamespaceUnverified))?,
             supervised: mode.paused(),
             startup_deadline_ns: deadline.nanos().expect("local timeout is representable"),
+            initial_deadline_ns: match mode {
+                StartMode::Sandbox { deadline_ns } => Some(deadline_ns),
+                _ => None,
+            },
             startup_cont_submitted: false,
             startup_confirmed: false,
             #[cfg(feature = "testing")]
@@ -1072,7 +1088,16 @@ impl QemuDriver {
         let paused = mode.paused();
         let reserved = matches!(mode, StartMode::Reserved(_));
         // Bounds this call's waits when adopting an existing run.
-        let deadline = BootInstant::after(START_TIMEOUT);
+        let mut deadline = BootInstant::after(START_TIMEOUT);
+        if let StartMode::Sandbox { deadline_ns } = mode {
+            let lease_deadline = BootInstant::from_nanos(deadline_ns);
+            if lease_deadline.expired() {
+                return Err(DriverError::Refused(
+                    ErrorCode::DeadlineOrLaunchGenerationExpired,
+                ));
+            }
+            deadline = deadline.min(lease_deadline);
+        }
         while !deadline.expired() {
             let (lock, dir, mut record) = self.lock_owned_until(handle, lock_deadline(deadline))?;
             authorize_supervisor(record.supervisor_verifier, self.supervisor)?;
@@ -1093,6 +1118,9 @@ impl QemuDriver {
             }
             let phase = self.recover_windows_phase(&dir, &mut record)?;
             if let Some(run) = read_run(&dir)? {
+                if matches!(mode, StartMode::Sandbox { .. }) {
+                    return Err(DriverError::Refused(ErrorCode::InstanceAlreadyRunning));
+                }
                 validate_namespace(&run)?;
                 let startup_deadline = BootInstant::from_nanos(run.startup_deadline_ns);
                 let pending =
@@ -1225,7 +1253,7 @@ impl QemuDriver {
                     return Err(DriverError::Refused(ErrorCode::InstanceStopIsInProgress));
                 }
                 if read_run(&dir)?.is_some() {
-                    if reserved {
+                    if reserved || matches!(mode, StartMode::Sandbox { .. }) {
                         return Err(DriverError::Refused(ErrorCode::InstanceAlreadyRunning));
                     }
                     continue;
@@ -1258,7 +1286,7 @@ impl QemuDriver {
                     windows::record_tpm_state(&dir, &mut current, tpm).map_err(|_| {
                         DriverError::OutcomeUnknown(ErrorCode::CannotPersistLaunchIntent)
                     })?;
-                } else {
+                } else if !matches!(mode, StartMode::Sandbox { .. }) {
                     // Other guests keep their stated bound: base re-hashing,
                     // needed only after the base file changed, precedes a
                     // fresh startup window. Windows preflight (tool probes,
@@ -1619,14 +1647,83 @@ impl QemuDriver {
         owned_dir::remove_owned(&root, pending.as_ref(), &intent.directory, || {})
     }
 
+    pub(crate) fn prepare_sandbox(
+        &self,
+        id: Uuid,
+        owner: &SupervisorToken,
+        spec: &VmSpec,
+        disk_bytes: u64,
+    ) -> Result<Prepared> {
+        Self {
+            sandbox_disk_bytes: Some(disk_bytes),
+            ..self.scoped(owner)
+        }
+        .prepare(id, spec)
+    }
+
+    pub(crate) fn start_sandbox_paused(
+        &self,
+        instance: &InstanceHandle,
+        owner: &SupervisorToken,
+        due: ContinuousInstant,
+    ) -> Result<RunRef> {
+        let deadline_ns = u64::try_from(due.elapsed().as_nanos())
+            .map_err(|_| DriverError::Refused(ErrorCode::DeadlineIsOutOfRange))?;
+        self.scoped(owner)
+            .start_inner(instance, StartMode::Sandbox { deadline_ns })
+    }
+
+    pub(crate) fn recover_sandbox_for_cleanup(
+        &self,
+        id: Uuid,
+        owner: &SupervisorToken,
+    ) -> Result<Option<InstanceHandle>> {
+        let scoped = self.scoped(owner);
+        let _lock = retryable_lock(&self.config.root, id)?;
+        let dir = self.instance_directory(id);
+        let stage = self.firecracker_scratch(FIRECRACKER_STAGE, id);
+        let reap = self.firecracker_scratch(FIRECRACKER_REAP, id);
+        let Some(reservation) = self.identity_reservation(id)? else {
+            // An ID match alone never authorizes touching any of these paths.
+            if path_present(&dir)?
+                || path_present(&stage)?
+                || path_present(&stage.with_extension("owner"))?
+                || path_present(&reap)?
+            {
+                return Err(owned_dir::directory_mismatch());
+            }
+            disk::sync(&self.config.root).map_err(|_| {
+                DriverError::OutcomeUnknown(ErrorCode::CannotConfirmDurableInstanceDeletion)
+            })?;
+            return Ok(None);
+        };
+        authorize_supervisor(Some(reservation.verifier), scoped.supervisor)?;
+        if let Some(record) = self.record(&dir)? {
+            if record.handle != reservation.handle || !self.runtime_matches(&record) {
+                return Err(owned_dir::directory_mismatch());
+            }
+            scoped.finish_preparation(id, false)?;
+            return Ok(Some(record.handle));
+        }
+        if path_present(&dir)? {
+            return Err(owned_dir::directory_mismatch());
+        }
+        if reservation.retiring {
+            scoped.clear_firecracker_reap(id, Some(&reservation.handle))?;
+        } else if !scoped.reclaim_unpublished_identity(id)? {
+            return Err(owned_dir::directory_mismatch());
+        }
+        Ok(None)
+    }
+
     fn stage(
         &self,
         directory: &Path,
         spec: &VmSpec,
         handle: &InstanceHandle,
-        base_stamp: disk::BaseStamp,
-        mut base: File,
+        (base_stamp, mut base): (disk::BaseStamp, File),
         runtime: Option<crate::firecracker::Runtime>,
+        sandbox_disk_bytes: Option<u64>,
     ) -> Result<()> {
         let staged = if self.firecracker.is_some() {
             Some(self.prepare_firecracker_stage(handle)?)
@@ -1661,7 +1758,7 @@ impl QemuDriver {
                 temporary.path()
             };
             if let Some(runtime) = &runtime {
-                firecracker_adapter::stage(dir, spec, runtime, &mut base)?;
+                firecracker_adapter::stage(dir, spec, runtime, &mut base, sandbox_disk_bytes)?;
                 base_stamp.verify(&base)?;
                 #[cfg(feature = "testing")]
                 if self
@@ -1723,6 +1820,7 @@ impl QemuDriver {
                     firmware_code: firmware.map(|fw| fw.code.clone()),
                     windows,
                     base_stamp: Some(base_stamp),
+                    sandbox_disk_bytes,
                     firecracker: runtime.clone(),
                     supervisor_verifier: self.supervisor.as_ref().map(SupervisorToken::verifier),
                     directory: staged.clone(),
@@ -2033,10 +2131,7 @@ fn confirm_status_change(
 
 impl Driver for QemuDriver {
     fn for_supervisor(&self, owner: &SupervisorToken) -> Box<dyn Driver + '_> {
-        Box::new(Self {
-            supervisor: Some(*owner),
-            ..self.clone()
-        })
+        Box::new(self.scoped(owner))
     }
     fn probe(&self) -> Result<Probe> {
         let accelerator_present = kvm_available();
@@ -2058,6 +2153,7 @@ impl Driver for QemuDriver {
     }
 
     fn prepare(&self, id: Uuid, spec: &VmSpec) -> Result<Prepared> {
+        let disk_bytes = self.sandbox_disk_bytes;
         if spec.boot.is_macos() {
             return Err(DriverError::Refused(ErrorCode::WrongGuestOs));
         }
@@ -2092,6 +2188,7 @@ impl Driver for QemuDriver {
             if record.handle.installation != self.config.installation
                 || record.handle.id != id
                 || record.spec != *spec
+                || record.sandbox_disk_bytes != disk_bytes
                 || !self.runtime_matches(&record)
             {
                 return Err(DriverError::Refused(
@@ -2140,6 +2237,7 @@ impl Driver for QemuDriver {
             if record.handle.installation != self.config.installation
                 || record.handle.id != id
                 || record.spec != *spec
+                || record.sandbox_disk_bytes != disk_bytes
                 || !self.runtime_matches(&record)
             {
                 return Err(DriverError::Refused(
@@ -2160,6 +2258,11 @@ impl Driver for QemuDriver {
             self.clear_firecracker_reap(id, None)?;
         }
         base_stamp_check(stamp, &base)?;
+        if disk_bytes
+            .is_some_and(|size| size < stamp.size || size == 0 || !size.is_multiple_of(512))
+        {
+            return Err(DriverError::Refused(ErrorCode::UnsupportedOrInvalidVmSpec));
+        }
         let (handle, runtime) = if let Some(pool) = &self.firecracker {
             let reserved = self.reserve_identity(id, pool)?;
             #[cfg(feature = "testing")]
@@ -2175,7 +2278,7 @@ impl Driver for QemuDriver {
         } else {
             (InstanceHandle::issue(self.config.installation, id), None)
         };
-        if let Err(error) = self.stage(&dir, spec, &handle, stamp, base, runtime) {
+        if let Err(error) = self.stage(&dir, spec, &handle, (stamp, base), runtime, disk_bytes) {
             if self.firecracker.is_some() && !self.reclaim_unpublished_identity(id)? {
                 return Err(DriverError::OutcomeUnknown(
                     ErrorCode::CannotConfirmDurableInstanceDirectory,

@@ -55,8 +55,8 @@ pub use canaveral_domain_cluster::{
 };
 pub use canaveral_domain_environment::{
     BulkLeaseRefusal, EphemeralAdmission, EphemeralHoldGrant, EphemeralKind, EphemeralLease,
-    EphemeralNotice, EphemeralPolicy, EphemeralPreemption, EphemeralScope, EphemeralSpec,
-    EphemeralState, ImageSource, LeaseScope, LeaseTarget, NetworkAccess,
+    EphemeralNotice, EphemeralPolicy, EphemeralPreemption, EphemeralRequest, EphemeralScope,
+    EphemeralSpec, EphemeralState, ImageSource, LeaseScope, LeaseTarget, NetworkAccess,
 };
 pub use canaveral_domain_identity::{
     authorise, operator_decision, Account, Action, Actor, CredentialKind, KeyAction, Organisation,
