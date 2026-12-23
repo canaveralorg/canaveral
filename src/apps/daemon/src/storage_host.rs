@@ -16,10 +16,10 @@ pub mod fake;
 pub mod local;
 
 use canaveral_domain::{
-    volume_engine_id, Actor, Applied, Command, CommandV2, ErrorCode, Fingerprint, Mutation,
-    NodeActor, Object, Operation, Outcome, Query, QueryKind, Store, StoreError, Version, View,
-    Volume, VolumeDispatch, VolumeEngineFloor, VolumeEngineState, VolumeEvent, VolumeOperation,
-    VolumeRefusal, VolumeReport, VolumeState,
+    volume_engine_id, volume_object, Actor, Applied, Command, CommandV2, ErrorCode, Fingerprint,
+    LocalVolumeCursor, Mutation, NodeActor, Object, Operation, Outcome, Query, QueryKind, Store,
+    StoreError, Version, View, Volume, VolumeDispatch, VolumeEngineFloor, VolumeEngineState,
+    VolumeEvent, VolumeOperation, VolumeRefusal, VolumeReport, VolumeState,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -125,7 +125,7 @@ pub enum StorageStep {
     Rejected(ErrorCode),
 }
 
-/// One bounded discovery step. A skipped floor still advances the scan.
+/// One bounded discovery step. A skipped entry still advances the scan.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StorageScan {
     /// The next call begins another pass.
@@ -224,6 +224,7 @@ pub struct StorageHost<D> {
     driver: D,
     open: bool,
     after: Option<Uuid>,
+    allocation: Option<LocalVolumeCursor>,
 }
 
 impl<D: VolumeDriver> StorageHost<D> {
@@ -233,6 +234,7 @@ impl<D: VolumeDriver> StorageHost<D> {
             driver,
             open: false,
             after: None,
+            allocation: None,
         }
     }
 
@@ -269,6 +271,37 @@ impl<D: VolumeDriver> StorageHost<D> {
             }))
             .await?;
         Ok(applied)
+    }
+
+    /// Discover a pending local pin when this node also runs control. Keep
+    /// this cursor separate from the committed-copy scan: reserving a copy
+    /// never calls the driver or changes which copy is recovered next.
+    pub async fn allocate_next_local(&mut self, store: &impl Store) -> HostResult<StorageScan> {
+        let query = QueryKind::LocalVolumeCandidate {
+            cursor: self.allocation,
+        };
+        let (object, next) = match self.read(store, query).await? {
+            Ok(View::LocalVolumeCandidate { object, next }) => (object, next),
+            Ok(_) => return Err(StoreError::Corrupt.into()),
+            Err(code) => return Ok(StorageScan::Rejected(code)),
+        };
+        let step = match (object, next) {
+            (None, None) => StorageScan::End,
+            (None, Some(_)) => StorageScan::Skipped,
+            (
+                Some(object),
+                Some(LocalVolumeCursor::Volumes {
+                    project,
+                    after: Some(id),
+                }),
+            ) if object == volume_object(project, id) => StorageScan::Visited {
+                object,
+                step: self.allocate(store, object).await?,
+            },
+            _ => return Err(StoreError::Corrupt.into()),
+        };
+        self.allocation = next;
+        Ok(step)
     }
 
     /// Commit the volume's copy on this node when placement picks it. The
