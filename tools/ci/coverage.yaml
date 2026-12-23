@@ -9006,6 +9006,13 @@ coverage:
           - canaverald::ephemeral_scheduler::tests::unavailable_clock_or_stale_control_refuses_scheduler_writes
 
   - capabilities:
+      - feature:ios-simulator-daemon-cleanup
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::ephemeral_scheduler::tests::expired_ios_lease_holds_capacity_until_native_removal_is_confirmed
+
+  - capabilities:
       - command:AdvanceClock
       - query:Clock
       - feature:lease-clock-skew

@@ -937,6 +937,7 @@ dependencies = [
  "canaveral-domain-access",
  "canaveral-install",
  "canaveral-mesh",
+ "canaveral-mobile",
  "canaveral-network",
  "canaveral-store",
  "canaveral-supervisor",

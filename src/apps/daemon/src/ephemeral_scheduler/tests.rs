@@ -5,8 +5,9 @@ use canaveral_domain::{
         journal::{first_release_journal, operator_session, NODE_ID, START},
         tick_to,
     },
-    Collection, EphemeralKind, EphemeralLease, EphemeralSpec, HostRole, ImageSource, MemoryStore,
-    NodeBudgets, NodeRoles, Object, Resources, Store, Subject, WorkloadKind,
+    Collection, EphemeralKind, EphemeralLease, EphemeralRequest, EphemeralSpec, HostPlatform,
+    HostRole, ImageSource, MemoryStore, NodeBudgets, NodeRoles, NodeTenancy, Object, Resources,
+    Store, Subject, WorkloadKind,
 };
 use std::sync::Mutex;
 
@@ -64,6 +65,10 @@ impl Control for Fixture {
 
 impl Fixture {
     async fn new(slots: u64) -> Self {
+        Self::new_on(slots, HostPlatform::Linux).await
+    }
+
+    async fn new_on(slots: u64, platform: HostPlatform) -> Self {
         let fixture = Self {
             store: MemoryStore::default(),
             actor: NODE,
@@ -72,7 +77,11 @@ impl Fixture {
             before_commit: Mutex::default(),
             proposals: Mutex::default(),
         };
-        for entry in first_release_journal().into_iter().take(3) {
+        for mut entry in first_release_journal().into_iter().take(3) {
+            let Command::V2(body) = &mut entry.command;
+            if let Mutation::Initialise { inventory, .. } = &mut body.mutation {
+                inventory.platform = platform;
+            }
             assert!(matches!(
                 fixture.store.propose(entry.command).await.unwrap(),
                 Outcome::V1(Applied::Resource(_) | Applied::Session(_))
@@ -133,6 +142,22 @@ impl Fixture {
     }
 
     async fn enqueue(&self, project: ProjectScope, id: u128) -> ExpiryTarget {
+        self.enqueue_kind(
+            project,
+            id,
+            EphemeralKind::LinuxSandbox,
+            WorkloadKind::General,
+        )
+        .await
+    }
+
+    async fn enqueue_kind(
+        &self,
+        project: ProjectScope,
+        id: u128,
+        kind: EphemeralKind,
+        workload_kind: WorkloadKind,
+    ) -> ExpiryTarget {
         let request_id = Uuid::from_u128(id);
         let Resource::Ephemeral(request) = self
             .write(
@@ -142,11 +167,11 @@ impl Fixture {
                     project,
                     request_id,
                     spec: EphemeralSpec {
-                        kind: EphemeralKind::LinuxSandbox,
+                        kind,
                         image: "fixture:1".into(),
                         image_source: ImageSource::Installation,
                         architecture: "aarch64".into(),
-                        workload_kind: WorkloadKind::General,
+                        workload_kind,
                         resources: CPU,
                         duration_seconds: 10,
                         access: Default::default(),
@@ -182,6 +207,11 @@ impl Fixture {
     }
 
     async fn request(&self, target: ExpiryTarget) -> (EphemeralState, Option<EphemeralLease>) {
+        let request = self.committed_request(target).await;
+        (request.state, request.lease)
+    }
+
+    async fn committed_request(&self, target: ExpiryTarget) -> EphemeralRequest {
         let subject = Subject::Object(Object {
             collection: Collection::Ephemeral {
                 project: target.project,
@@ -195,7 +225,7 @@ impl Fixture {
         else {
             panic!("missing request");
         };
-        (request.state, request.lease)
+        *request
     }
 
     async fn offer_for(&mut self, target: ExpiryTarget) {
@@ -405,4 +435,175 @@ async fn unavailable_clock_or_stale_control_refuses_scheduler_writes() {
     );
     assert!(fixture.proposals.lock().unwrap().is_empty());
     assert_eq!(fixture.request(first).await.0, EphemeralState::Waiting);
+}
+
+#[tokio::test]
+async fn expired_ios_lease_holds_capacity_until_native_removal_is_confirmed() {
+    use crate::compute::ios::{assignment_context, remove_ended, remove_with};
+    use canaveral_mobile::{
+        Arch, Assignment, Code, Ended, IosConfig, IosDevice, IosDriver, MobileError,
+    };
+
+    let mut fixture = Fixture::new_on(1, HostPlatform::Macos).await;
+    let project = fixture.project(100).await;
+    let View::Resource(Resource::Node(node)) = read(
+        &fixture,
+        operator_session(),
+        QueryKind::Get(Subject::Object(Object {
+            collection: Collection::Nodes,
+            id: NODE.node_id,
+        })),
+    )
+    .await
+    .unwrap() else {
+        panic!("missing host node");
+    };
+    fixture
+        .write(
+            operator_session(),
+            Some(node.version),
+            Mutation::ConfigureNode {
+                node: NODE,
+                name: None,
+                tenancy: Some(NodeTenancy::Dedicated {
+                    organisation_id: project.organisation_id,
+                }),
+                roles: Some(NodeRoles {
+                    control: true,
+                    host: [HostRole::MobileDevice].into(),
+                }),
+                budgets: None,
+            },
+        )
+        .await;
+    let first = fixture
+        .enqueue_kind(
+            project,
+            50,
+            EphemeralKind::MobileDevice,
+            WorkloadKind::IosSimulator,
+        )
+        .await;
+    let next = fixture
+        .enqueue_kind(
+            project,
+            51,
+            EphemeralKind::MobileDevice,
+            WorkloadKind::IosSimulator,
+        )
+        .await;
+    assert_eq!(
+        step(&fixture, &[]).await.unwrap().admission,
+        Admission::NoVerifiedOffer
+    );
+    fixture.offer_for(first).await;
+    assert_eq!(
+        step(&fixture, &[]).await.unwrap().admission,
+        Admission::Admitted
+    );
+    let admitted = fixture.committed_request(first).await;
+    let lease = admitted.lease.unwrap();
+    let assignment = Assignment {
+        machine_id: lease.id,
+        lease: lease.id,
+        context: assignment_context(&admitted),
+        arch: Arch::Arm64,
+        device: IosDevice {
+            runtime: "com.apple.CoreSimulator.SimRuntime.iOS-27-2".into(),
+            device_type: "com.apple.CoreSimulator.SimDeviceType.iPhone-17e".into(),
+        },
+        resources: canaveral_mobile::Resources {
+            cpu: 1,
+            memory_mib: 2048,
+            disk_gib: 16,
+        },
+    };
+    let untouched = |_: &Assignment<IosDevice>, _, _| panic!("the driver must stay untouched");
+    assert!(remove_with(NODE, &admitted, &assignment, untouched)
+        .unwrap()
+        .is_none());
+    tick_to(&fixture.store, lease.deadline).await;
+    let first = ExpiryTarget {
+        deadline: lease.deadline,
+        ..first
+    };
+    assert_eq!(step(&fixture, &[first]).await.unwrap().expired, 1);
+    let expired = fixture.committed_request(first).await;
+    assert_eq!(expired.state, EphemeralState::Expired);
+    let different_node = NodeActor {
+        incarnation: NODE.incarnation + 1,
+        ..NODE
+    };
+    assert_eq!(
+        remove_with(different_node, &expired, &assignment, untouched)
+            .unwrap_err()
+            .code,
+        Code::Ownership
+    );
+    let mut different_assignment = assignment.clone();
+    different_assignment.context = assignment_context(&fixture.committed_request(next).await);
+    assert_eq!(
+        remove_with(NODE, &expired, &different_assignment, untouched)
+            .unwrap_err()
+            .code,
+        Code::Ownership
+    );
+
+    let pending = remove_with(NODE, &expired, &assignment, |device, id, ended| {
+        assert_eq!((device, id, ended), (&assignment, lease.id, Ended::Expired));
+        Err(MobileError::new(
+            Code::RemovalIncomplete,
+            "native deletion uncertain",
+        ))
+    });
+    assert_eq!(pending.unwrap_err().code, Code::RemovalIncomplete);
+    assert_eq!(fixture.request(first).await.0, EphemeralState::Expired);
+    assert_eq!(
+        step(&fixture, &[]).await.unwrap().admission,
+        Admission::NoCandidate
+    );
+
+    // A lease that expired before starting still needs a durable receipt.
+    // All tool paths are missing and this driver has no opted-in images.
+    let root = tempfile::tempdir_in(std::fs::canonicalize("/tmp").unwrap()).unwrap();
+    let missing_tool = root.path().join("missing");
+    let config = IosConfig {
+        storage: root.path().join("devices"),
+        journals: root.path().join("receipts"),
+        xcrun: missing_tool.clone(),
+        idb: missing_tool.clone(),
+        idb_companion: missing_tool.clone(),
+        environment: Default::default(),
+        images: Vec::new(),
+    };
+    let first_driver = IosDriver::native(config.clone(), missing_tool.clone()).unwrap();
+    assert!(first_driver.offers().unwrap().is_empty());
+    let destroy = remove_ended(&first_driver, NODE, &expired, &assignment)
+        .unwrap()
+        .unwrap();
+    assert!(config.journals.join(lease.id.to_string()).is_dir());
+    drop(first_driver);
+    let restarted_driver = IosDriver::native(config, missing_tool).unwrap();
+    let reopened_request = fixture.committed_request(first).await;
+    let retry = remove_ended(&restarted_driver, NODE, &reopened_request, &assignment)
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry, destroy);
+    assert!(matches!(
+        fixture
+            .commit(command(Actor::Node(NODE), None, destroy))
+            .await
+            .unwrap(),
+        Outcome::V1(Applied::Recorded { .. })
+    ));
+    let destroyed = fixture.committed_request(first).await;
+    assert_eq!(destroyed.state, EphemeralState::Destroyed);
+    assert!(remove_with(NODE, &destroyed, &assignment, untouched)
+        .unwrap()
+        .is_none());
+    fixture.offer_for(next).await;
+    assert_eq!(
+        step(&fixture, &[]).await.unwrap().admission,
+        Admission::Admitted
+    );
 }
