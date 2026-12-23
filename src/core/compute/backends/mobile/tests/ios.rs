@@ -230,6 +230,7 @@ fn a_lease_needs_a_mac_and_the_operators_opt_in() {
         code(closed.reconcile(&mine, Desired::Running, &now)),
         Code::NotOffered
     );
+    assert!(world.state().calls.is_empty());
     let open = driver(&world, true);
     let offer = &open.offers().unwrap()[0];
     assert_eq!(
@@ -240,7 +241,7 @@ fn a_lease_needs_a_mac_and_the_operators_opt_in() {
     assert_eq!(code(open.offers()), Code::ToolUnavailable);
     assert_eq!(
         code(open.reconcile(&mine, Desired::Running, &now)),
-        Code::NotOffered
+        Code::ToolUnavailable
     );
     assert!(!world.root.join("d").exists());
 }
@@ -297,17 +298,111 @@ fn offers_name_what_is_missing() {
     config.images = vec![
         image("com.apple.CoreSimulator.SimRuntime.iOS-26-0", PHONE),
         image("com.apple.CoreSimulator.SimRuntime.iOS-25-0", PHONE),
-        image(RUNTIME, "com.apple.CoreSimulator.SimDeviceType.iPad"),
+        image(
+            RUNTIME,
+            "com.apple.CoreSimulator.SimDeviceType.iPad-Unknown",
+        ),
+        image(RUNTIME, "com.apple.CoreSimulator.SimDeviceType.iPad-Pro"),
+        image(RUNTIME, PAD),
     ];
     let driver = IosDriver::new(config, world.clone(), world.clone()).unwrap();
     let missing: Vec<_> = driver.offers().unwrap().iter().map(|o| o.missing).collect();
     let runtime = Some("The iOS runtime is not installed or not available.");
     assert_eq!(
         missing,
-        [runtime, runtime, Some("The device type is not installed.")]
+        [
+            runtime,
+            runtime,
+            Some("The device type is not installed."),
+            Some("The iOS runtime does not list support for that device type."),
+            None,
+        ]
     );
     fs::remove_file(world.root.join("idb_companion")).unwrap();
     assert_eq!(code(driver.offers()), Code::ToolUnavailable);
+}
+
+#[test]
+fn unavailable_selection_lists_usable_pairs_before_provisioning() {
+    let world = World::new();
+    let (mut mine, lease) = leased();
+    mine.device.device_type = "com.apple.CoreSimulator.SimDeviceType.iPad-Pro".into();
+    let mut config = config(&world, true);
+    config.images.push(IosImage {
+        device: mine.device.clone(),
+        arch: mine.arch,
+        shared_host: true,
+    });
+    let driver = IosDriver::new(config, world.clone(), world.clone()).unwrap();
+    let error = driver
+        .reconcile(&mine, Desired::Running, &|| grant(lease, 1, 240.0))
+        .unwrap_err();
+    assert_eq!(error.code, Code::NotOffered);
+    assert!(error.message.contains("does not list support"));
+    assert!(error
+        .message
+        .contains(&format!("Available pairs: {PHONE} / {RUNTIME}")));
+    assert!(!world.storage(mine.machine_id).exists());
+    assert_eq!(world.calls(" create "), 0);
+    assert_eq!(world.boots(), 0);
+}
+
+#[test]
+fn memory_admission_waits_before_provisioning_but_never_blocks_cleanup() {
+    let world = World::new();
+    let (mut mine, lease) = leased();
+    mine.device.device_type = PAD.into();
+    let mut config = config(&world, true);
+    config.images[0].device = mine.device.clone();
+    let driver = IosDriver::new(config.clone(), world.clone(), world.clone()).unwrap();
+    let lab = Lab { world, driver };
+    let now = grant(lease, 1, 240.0);
+    let needed = u64::from(mine.resources.memory_mib) * 64;
+
+    lab.world.state().vm_stat = "malformed".into();
+    assert_eq!(code(lab.run(&mine, now)), Code::ObservationUnavailable);
+    let free = needed / 4;
+    let speculative = free / 2;
+    let file_backed = (needed - free) * 2 + speculative;
+    // At this boundary, counting speculative pages twice would admit the lease.
+    lab.world.state().vm_stat = memory_pages(free, speculative, file_backed - 1);
+    let error = lab.run(&mine, now).unwrap_err();
+    assert_eq!(error.code, Code::NoMemory);
+    assert!(error.retryable());
+    assert!(!lab.world.storage(mine.machine_id).exists());
+    assert_eq!(lab.world.calls(" create "), 0);
+
+    lab.world.state().vm_stat = memory_pages(free, speculative, file_backed);
+    for (pressure, level) in [("2\n", "warning"), ("4\n", "critical")] {
+        lab.world.state().memory_pressure = pressure;
+        let error = lab.run(&mine, now).unwrap_err();
+        assert_eq!(error.code, Code::NoMemory);
+        assert!(error.message.contains(level));
+    }
+    lab.world.state().memory_pressure = "unknown";
+    assert_eq!(code(lab.run(&mine, now)), Code::ObservationUnavailable);
+    assert_eq!(lab.world.calls(" create "), 0);
+
+    lab.world.state().memory_pressure = "1\n";
+    lab.ready(&mine, now);
+    let target = lab.driver.target(&mine).unwrap();
+    let data = target.device_set.join(target.udid).join("data");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("app-state"), "fixture").unwrap();
+
+    // A restarted driver finds the same lease and removes its data after its deadline.
+    let driver = IosDriver::new(config, lab.world.clone(), lab.world.clone()).unwrap();
+    let lab = Lab { driver, ..lab };
+    lab.world.state().vm_stat = memory_pages(0, 0, 0);
+    lab.world.state().memory_pressure = "4\n";
+    assert_eq!(lab.run(&mine, now).unwrap().phase, Phase::Ready);
+    assert_eq!(lab.world.boots(), 1);
+    lab.world.advance(241.0);
+    lab.world.enforce();
+    lab.remove(&mine).unwrap();
+    assert_eq!(lab.simulators(&mine), 0);
+    assert!(!data.exists());
+    assert!(!lab.world.storage(mine.machine_id).exists());
 }
 
 #[test]

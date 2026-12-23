@@ -361,6 +361,17 @@ mod ios {
 
     /// `boot` leaves a `launchd_sim` that is no child of the supervisor, as CoreSimulator does.
     const XCRUN: &str = r#"#!/bin/bash
+if [ "$#" = 4 ] && [ "$1 $2 $4" = "simctl list --json" ]; then
+  case "$3" in
+    runtimes)
+      printf '{"runtimes":[{"identifier":"%s","isAvailable":true,"supportedDeviceTypes":[{"identifier":"%s"}]}]}\n' \
+        "$FIXTURE_IOS_RUNTIME" "$FIXTURE_IOS_DEVICE_TYPE"
+      exit 0 ;;
+    devicetypes)
+      printf '{"devicetypes":[{"identifier":"%s"}]}\n' "$FIXTURE_IOS_DEVICE_TYPE"
+      exit 0 ;;
+  esac
+fi
 [ "$1 $2" = "simctl --set" ] || exit 64
 root=$(/usr/bin/dirname "$0") set=$3 verb=$4
 shift 4
@@ -416,26 +427,58 @@ printf '{"udid":"%s","state":"Booted"}' "$(/usr/bin/basename "$set"/*.device .de
 
     type Machine = Assignment<IosDevice>;
 
+    /// Keep simulator admission deterministic while using real processes for the SDK
+    /// stand-ins and the native supervisor.
+    struct IosCommands;
+
+    impl CommandRunner for IosCommands {
+        fn run(&self, command: &Command) -> std::result::Result<CommandOutput, RunFailure> {
+            let args = command.argv.iter().map(String::as_str).collect::<Vec<_>>();
+            let stdout = match args.as_slice() {
+                ["/usr/bin/vm_stat"] => concat!(
+                    "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n",
+                    "Pages free: 65536.\n",
+                    "Pages speculative: 32768.\n",
+                    "File-backed pages: 557056.\n",
+                ),
+                ["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"] => "1\n",
+                ["/usr/bin/vm_stat" | "/usr/sbin/sysctl", ..] => {
+                    panic!("unexpected admission command: {args:?}")
+                }
+                _ => return ProcessRunner.run(command),
+            };
+            Ok(CommandOutput {
+                status: Some(0),
+                stdout: stdout.as_bytes().to_vec(),
+            })
+        }
+    }
+
     fn lab() -> Ios {
         let root = Root::new();
         let device = IosDevice {
             runtime: RUNTIME.into(),
             device_type: PHONE.into(),
         };
+        let mut environment = environment();
+        environment.extend([
+            ("FIXTURE_IOS_RUNTIME".into(), RUNTIME.into()),
+            ("FIXTURE_IOS_DEVICE_TYPE".into(), PHONE.into()),
+        ]);
         let config = IosConfig {
             storage: root.0.join("d"),
             journals: root.0.join("j"),
             xcrun: root.script("xcrun", XCRUN),
             idb: root.script("idb", IDB),
             idb_companion: root.script("idb_companion", COMPANION),
-            environment: environment(),
+            environment,
             images: vec![IosImage {
                 device,
                 arch: Arch::Arm64,
                 shared_host: true,
             }],
         };
-        let driver = IosDriver::new(config, Arc::new(ProcessRunner), host()).unwrap();
+        let driver = IosDriver::new(config, Arc::new(IosCommands), host()).unwrap();
         Ios { root, driver }
     }
 

@@ -74,6 +74,8 @@ pub struct State {
     pub delete: Tool,
     pub simulators: BTreeMap<PathBuf, Vec<Value>>,
     pub simctl_fails: bool,
+    pub vm_stat: String,
+    pub memory_pressure: &'static str,
     pub tree: TreeState,
     pub tree_observed: bool,
     /// The supervisor left its teardown marker, so recovery has to finish it.
@@ -143,6 +145,8 @@ impl World {
                 delete: Tool::Works,
                 simulators: BTreeMap::new(),
                 simctl_fails: false,
+                vm_stat: memory_pages(524_288, 0, 0),
+                memory_pressure: "1",
                 tree: TreeState::Present,
                 tree_observed: true,
                 tree_pending: true,
@@ -510,6 +514,11 @@ impl CommandRunner for World {
             "avdmanager" => self.avdmanager(&state, &argv, command),
             "adb" => adb(&state, &argv[1..]),
             "xcrun" => simctl(&mut state, &argv[1..]),
+            "vm_stat" => answer(state.vm_stat.clone()),
+            "sysctl" => {
+                assert_eq!(&argv[1..], ["-n", "kern.memorystatus_vm_pressure_level"]);
+                answer(state.memory_pressure)
+            }
             "idb" => {
                 let set = Path::new(argv[2]).with_file_name("device-set");
                 let device = state.simulators[&set][0].clone();
@@ -610,14 +619,18 @@ fn simctl(state: &mut State, args: &[&str]) -> std::result::Result<CommandOutput
         ["simctl", "list", "runtimes", "--json"] => {
             return answer(
                 json!({ "runtimes": [
-                    { "identifier": RUNTIME, "isAvailable": true },
+                    { "identifier": RUNTIME, "isAvailable": true,
+                      "supportedDeviceTypes": [{ "identifier": PHONE }, { "identifier": PAD }] },
                     { "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-0", "isAvailable": false },
                 ]})
                 .to_string(),
             )
         }
         ["simctl", "list", "devicetypes", "--json"] => {
-            return answer(json!({ "devicetypes": [{ "identifier": PHONE }] }).to_string())
+            return answer(json!({ "devicetypes": [
+                { "identifier": PHONE }, { "identifier": PAD },
+                { "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro" },
+            ] }).to_string())
         }
         other => panic!("a simctl call without the lease's device set: {other:?}"),
     };
@@ -667,6 +680,14 @@ fn simctl(state: &mut State, args: &[&str]) -> std::result::Result<CommandOutput
 
 pub const RUNTIME: &str = "com.apple.CoreSimulator.SimRuntime.iOS-27-2";
 pub const PHONE: &str = "com.apple.CoreSimulator.SimDeviceType.iPhone-17e";
+pub const PAD: &str = "com.apple.CoreSimulator.SimDeviceType.iPad-mini";
+
+pub fn memory_pages(free: u64, speculative: u64, file_backed: u64) -> String {
+    format!(
+        "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n\
+         Pages free: {free}.\nPages speculative: {speculative}.\nFile-backed pages: {file_backed}.\n"
+    )
+}
 
 pub const RESOURCES: Resources = Resources {
     cpu: 2,

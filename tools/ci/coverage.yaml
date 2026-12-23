@@ -7533,6 +7533,15 @@ coverage:
           - android::startup_upgrades_a_readable_root_to_private
           - android::the_port_scan_refuses_endpoints_outside_private_storage
   - capabilities:
+      - feature:ios-simulator-lease-admission
+    checks:
+      - job: core/mobile-native
+        tests:
+          - ios::a_lease_needs_a_mac_and_the_operators_opt_in
+          - ios::unavailable_selection_lists_usable_pairs_before_provisioning
+          - ios::memory_admission_waits_before_provisioning_but_never_blocks_cleanup
+          - ios::a_foreign_simulator_in_the_set_is_never_deleted
+  - capabilities:
       - feature:swift-package-build
       - feature:swift-package-hosted-suites
     checks:

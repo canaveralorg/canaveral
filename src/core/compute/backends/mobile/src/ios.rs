@@ -17,10 +17,13 @@ use crate::store::{
     private_child, read_at, recheck_private, remove_empty_child, remove_file_at, save_at, Binding,
     Directory, Layout, Stored,
 };
-use crate::{Arch, Assignment, Code, IosDevice, IsolationClass, MobileError, Result};
+use crate::{
+    Arch, Assignment, Code, IosDevice, IsolationClass, MobileError, NativeHost, ProcessRunner,
+    Result,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,6 +37,7 @@ const SETTLE_SECONDS: f64 = 5.0;
 const SETTLE_SAMPLES: u64 = 3;
 const COMMAND: Duration = Duration::from_secs(60);
 const BOOT_STATUS: Duration = Duration::from_secs(20);
+const MEMORY_STATUS: Duration = Duration::from_secs(5);
 
 const DEVICE_SET: &str = "device-set";
 const CREATE_STARTED: &str = "create-started.json";
@@ -64,6 +68,7 @@ pub struct IosConfig {
     pub idb_companion: PathBuf,
     /// The base environment for the tools and the control companion. Keep it minimal.
     pub environment: BTreeMap<String, String>,
+    /// Empty unless the operator has configured images. Only explicit opt-ins are offered.
     pub images: Vec<IosImage>,
 }
 
@@ -180,7 +185,72 @@ fn simulators(listing: &str) -> Result<Vec<Simulator>> {
     Ok(found)
 }
 
+fn missing_image(device: &IosDevice, runtimes: &[Value], types: &[Value]) -> Option<&'static str> {
+    let runtime = runtimes
+        .iter()
+        .find(|runtime| runtime["identifier"] == device.runtime && runtime["isAvailable"] == true);
+    let Some(runtime) = runtime else {
+        return Some("The iOS runtime is not installed or not available.");
+    };
+    if !types
+        .iter()
+        .any(|kind| kind["identifier"] == device.device_type)
+    {
+        return Some("The device type is not installed.");
+    }
+    if !runtime["supportedDeviceTypes"]
+        .as_array()
+        .is_some_and(|supported| {
+            supported
+                .iter()
+                .any(|kind| kind["identifier"] == device.device_type)
+        })
+    {
+        return Some("The iOS runtime does not list support for that device type.");
+    }
+    None
+}
+
+/// XNU counts speculative pages in the free total. Subtract them from the file-backed
+/// count before crediting half of the remaining cache, leaving room for pages that are
+/// busy or need writeback. Inactive, purgeable and compressed pages get no separate credit.
+fn available_memory_mib(output: &str) -> Option<u64> {
+    let mut lines = output.lines();
+    let (_, page_size) = lines.next()?.split_once("(page size of ")?;
+    let page_size: u64 = page_size.strip_suffix(" bytes)")?.parse().ok()?;
+    if page_size == 0 {
+        return None;
+    }
+    let pages = |label| -> Option<u64> {
+        lines
+            .clone()
+            .find_map(|line| line.strip_prefix(label))?
+            .trim()
+            .strip_suffix('.')?
+            .parse()
+            .ok()
+    };
+    let free = pages("Pages free:")?;
+    let speculative = pages("Pages speculative:")?;
+    let file_backed = pages("File-backed pages:")?;
+    let cache_credit = file_backed.saturating_sub(speculative) / 2;
+    free.checked_add(cache_credit)?
+        .checked_mul(page_size)
+        .map(|bytes| bytes >> 20)
+}
+
 impl IosDriver {
+    /// Wires the installed deadline supervisor and device tools into the lease driver.
+    /// The caller must enforce trusted, single-organisation placement and account for
+    /// the memory reserved by pending and running assignments across workers.
+    pub fn native(config: IosConfig, helper: PathBuf) -> Result<Self> {
+        Self::new(
+            config,
+            Arc::new(ProcessRunner),
+            Arc::new(NativeHost::new(helper)?),
+        )
+    }
+
     pub fn new(
         config: IosConfig,
         commands: Arc<dyn CommandRunner>,
@@ -274,6 +344,9 @@ impl IosDriver {
 
     /// Which opted-in images this host can run now.
     pub fn offers(&self) -> Result<Vec<Offer<IosDevice>>> {
+        if !self.config.images.iter().any(|image| image.shared_host) {
+            return Ok(Vec::new());
+        }
         if self.host.platform() != Platform::MacOs {
             return refuse(Code::ToolUnavailable, "iOS simulators need a Mac host.");
         }
@@ -317,20 +390,78 @@ impl IosDriver {
                 device: image.device.clone(),
                 arch: image.arch,
                 isolation: IosDevice::ISOLATION,
-                missing: if !runtimes.iter().any(|runtime| {
-                    runtime["identifier"] == *image.device.runtime && runtime["isAvailable"] == true
-                }) {
-                    Some("The iOS runtime is not installed or not available.")
-                } else if !types
-                    .iter()
-                    .any(|kind| kind["identifier"] == *image.device.device_type)
-                {
-                    Some("The device type is not installed.")
-                } else {
-                    None
-                },
+                missing: missing_image(&image.device, &runtimes, &types),
             })
             .collect())
+    }
+
+    /// Checks live availability before any creation. Diagnostics list only exact,
+    /// available pairs the operator is willing to lease.
+    pub fn select(&self, device: &IosDevice, arch: Arch) -> Result<()> {
+        device.validate(arch)?;
+        let offers = self.offers()?;
+        let reason = match offers
+            .iter()
+            .find(|offer| offer.arch == arch && offer.device == *device)
+        {
+            Some(Offer { missing: None, .. }) => return Ok(()),
+            Some(Offer {
+                missing: Some(reason),
+                ..
+            }) => *reason,
+            None => "This host has not opted in to leasing the requested image.",
+        };
+        let available = offers
+            .iter()
+            .filter(|offer| offer.arch == arch && offer.missing.is_none())
+            .map(|offer| format!("{} / {}", offer.device.device_type, offer.device.runtime))
+            .collect::<BTreeSet<_>>();
+        let available = if available.is_empty() {
+            "none".into()
+        } else {
+            available.into_iter().collect::<Vec<_>>().join(", ")
+        };
+        refuse(
+            Code::NotOffered,
+            format!("{reason} Available pairs: {available}."),
+        )
+    }
+
+    fn require_memory(&self, required_mib: u32) -> Result<()> {
+        let output = self.run(vec!["/usr/bin/vm_stat".into()], MEMORY_STATUS);
+        let available = output
+            .ok()
+            .and_then(|output| available_memory_mib(&output))
+            .ok_or_else(|| {
+                MobileError::new(
+                    Code::ObservationUnavailable,
+                    "Cannot estimate available host memory.",
+                )
+            })?;
+        if available < u64::from(required_mib) {
+            return refuse(
+                Code::NoMemory,
+                format!("Simulator requires {required_mib} MiB; estimated available memory is {available} MiB."),
+            );
+        }
+        let pressure = self.run(
+            vec![
+                "/usr/sbin/sysctl".into(),
+                "-n".into(),
+                "kern.memorystatus_vm_pressure_level".into(),
+            ],
+            MEMORY_STATUS,
+        );
+        // The sysctl returns the dispatch memory-pressure bit values.
+        match pressure.as_deref().map(str::trim) {
+            Ok("1") => Ok(()),
+            Ok("2") => refuse(Code::NoMemory, "Host memory pressure is at warning level."),
+            Ok("4") => refuse(Code::NoMemory, "Host memory pressure is at critical level."),
+            _ => refuse(
+                Code::ObservationUnavailable,
+                "Cannot read host memory pressure.",
+            ),
+        }
     }
 
     /// The operator's opt-in, judged again here and not only by the host that calls.
@@ -393,8 +524,14 @@ impl IosDriver {
             return removed::<IosDevice>(desired);
         }
         closed?;
-        let storage = match (self.layout.find(&binding)?, desired) {
-            (Stored::Present(storage), _) => storage,
+        let admit = || {
+            lease.require_current(&grant())?;
+            self.select(&machine.device, machine.arch)?;
+            self.require_memory(machine.resources.memory_mib)?;
+            lease.require_current(&grant())
+        };
+        let (storage, admitted) = match (self.layout.find(&binding)?, desired) {
+            (Stored::Present(storage), _) => (storage, false),
             (Stored::Never(_), Desired::Stopped) => {
                 return Ok(fenced(Phase::Stopped, "The simulator was never started."))
             }
@@ -405,9 +542,8 @@ impl IosDriver {
                 ))
             }
             (Stored::Never(_), Desired::Running) => {
-                self.require_offered(machine)?;
-                lease.require_current(&grant())?;
-                self.layout.open(&binding)?
+                admit()?;
+                (self.layout.open(&binding)?, true)
             }
         };
         let stopping = desired == Desired::Stopped;
@@ -427,6 +563,9 @@ impl IosDriver {
                         "The simulator's creation is unconfirmed or its device set is not quiet yet; removal waits.",
                     ),
                 });
+            }
+            if !admitted && (!storage.exists(CREATE_STARTED)? || storage.exists(CREATED)?) {
+                admit()?;
             }
             return self.launch(machine, &binding, &storage, grant);
         };
