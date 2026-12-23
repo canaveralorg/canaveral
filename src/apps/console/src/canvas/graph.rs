@@ -1,0 +1,346 @@
+use std::{
+    cell::Cell,
+    collections::{btree_map::Entry, BTreeMap},
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use super::{
+    Action, BlockId, BlockVisual, ConnectionRequest, Port, Provider, Refusal, Registry, Zoom,
+};
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum BlockView {
+    Known(BlockVisual),
+    Unknown { kind: String },
+    Failed { kind: String, refusal: Refusal },
+}
+
+struct Block {
+    kind: String,
+    failed: Cell<bool>,
+}
+
+impl Block {
+    fn call<T>(&self, callback: impl FnOnce() -> T) -> Result<T, Refusal> {
+        if !self.failed.get() {
+            // Providers can use interior state. After a panic, stop asking
+            // about this block and leave the other blocks available.
+            if let Ok(value) = catch_unwind(AssertUnwindSafe(callback)) {
+                return Ok(value);
+            }
+            self.failed.set(true);
+        }
+        Err(Refusal::new("This block's provider failed."))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Endpoint {
+    pub block: BlockId,
+    pub port: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct ConnectionId(u64);
+
+/// Only the submitting provider is handed the identifier used to resolve
+/// a busy connection. All canvases allocate from the same ID space.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SubmissionId(ConnectionId);
+
+static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConnectionState {
+    Draft,
+    Busy,
+    Real,
+    Failed(Refusal),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct Connection {
+    pub start: Endpoint,
+    pub end: Endpoint,
+    pub state: ConnectionState,
+}
+
+struct ResolvedPort<'a> {
+    block: &'a Block,
+    provider: &'a dyn Provider,
+    port: &'a Port,
+}
+
+/// Local canvas state. Provider callbacks never get a reference to this state.
+pub struct Canvas {
+    registry: Registry,
+    blocks: BTreeMap<BlockId, Block>,
+    connections: BTreeMap<ConnectionId, Connection>,
+}
+
+impl Canvas {
+    pub fn new(registry: Registry) -> Self {
+        Self {
+            registry,
+            blocks: BTreeMap::new(),
+            connections: BTreeMap::new(),
+        }
+    }
+
+    /// Record a block supplied by the app. A duplicate cannot change the
+    /// owner of an existing block, including one that has active connections.
+    pub fn observe_block(&mut self, id: BlockId, kind: impl Into<String>) -> Result<(), Refusal> {
+        let Entry::Vacant(entry) = self.blocks.entry(id) else {
+            return Err(Refusal::new("This block ID already exists."));
+        };
+        entry.insert(Block {
+            kind: kind.into(),
+            failed: Cell::new(false),
+        });
+        Ok(())
+    }
+
+    pub fn action(&self, id: BlockId, action: Action) -> Result<(), Refusal> {
+        let block = self.block(id)?;
+        let provider = self.provider(block)?;
+        let answer = block.call(|| provider.action(id, action))?;
+        answer.unwrap_or_else(|| Err(Refusal::new("The provider gave no permission answer.")))
+    }
+
+    pub fn view(&self, id: BlockId, zoom: Zoom) -> Option<BlockView> {
+        let block = self.blocks.get(&id)?;
+        let kind = || block.kind.clone();
+        let Ok(provider) = self.provider(block) else {
+            return Some(BlockView::Unknown { kind: kind() });
+        };
+        if let Err(refusal) = self.action(id, Action::Look) {
+            return block.failed.get().then(|| BlockView::Failed {
+                kind: kind(),
+                refusal,
+            });
+        }
+        Some(match block.call(|| provider.visual(id, zoom)) {
+            Ok(visual) => BlockView::Known(visual),
+            Err(refusal) => BlockView::Failed {
+                kind: kind(),
+                refusal,
+            },
+        })
+    }
+
+    pub fn ports(&self, id: BlockId) -> Result<&[Port], Refusal> {
+        self.action(id, Action::Look)?;
+        let block = self.block(id)?;
+        Ok(self
+            .registry
+            .get(&block.kind)
+            .expect("known block kind")
+            .kind
+            .ports)
+    }
+
+    /// Use for hover feedback, and call again when either provider's answers
+    /// change. A successful check alone does not reserve a port.
+    pub fn check_connection(&self, start: &Endpoint, end: &Endpoint) -> Result<(), Refusal> {
+        self.validate_connection(start, end, None).map(|_| ())
+    }
+
+    /// The gesture's starting point owns submission, even when it is an input.
+    pub fn draft_connection(
+        &mut self,
+        start: Endpoint,
+        end: Endpoint,
+    ) -> Result<ConnectionId, Refusal> {
+        self.check_connection(&start, &end)?;
+        let id = NEXT_CONNECTION
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map(ConnectionId)
+            .map_err(|_| Refusal::new("No connection IDs remain."))?;
+        self.connections.insert(
+            id,
+            Connection {
+                start,
+                end,
+                state: ConnectionState::Draft,
+            },
+        );
+        Ok(id)
+    }
+
+    pub fn submit_connection(&mut self, id: ConnectionId) -> Result<(), Refusal> {
+        let connection = self.in_state(id, &ConnectionState::Draft)?;
+        let result = self.submit(id, connection);
+        let connection = self.connections.get_mut(&id).expect("existing draft");
+        connection.state = match &result {
+            Ok(()) => ConnectionState::Busy,
+            Err(refusal) => ConnectionState::Failed(refusal.clone()),
+        };
+        result
+    }
+
+    /// A delayed or duplicate reply cannot update a finished connection.
+    pub fn finish_connection(
+        &mut self,
+        id: SubmissionId,
+        result: Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        self.in_state(id.0, &ConnectionState::Busy)?;
+        self.connections
+            .get_mut(&id.0)
+            .expect("busy connection")
+            .state = match result {
+            Ok(()) => ConnectionState::Real,
+            Err(refusal) => ConnectionState::Failed(refusal),
+        };
+        Ok(())
+    }
+
+    /// Undo a local draft or dismiss a failure. Busy and real connections
+    /// stay until their provider makes a change.
+    pub fn discard_connection(&mut self, id: ConnectionId) -> Result<(), Refusal> {
+        let Entry::Occupied(entry) = self.connections.entry(id) else {
+            return Err(Refusal::new("This connection does not exist."));
+        };
+        if !matches!(
+            entry.get().state,
+            ConnectionState::Draft | ConnectionState::Failed(_)
+        ) {
+            return Err(Refusal::new(
+                "Only a draft or failed connection can be discarded.",
+            ));
+        }
+        entry.remove();
+        Ok(())
+    }
+
+    pub fn connection_state(&self, id: ConnectionId) -> Option<&ConnectionState> {
+        self.connections
+            .get(&id)
+            .map(|connection| &connection.state)
+    }
+
+    /// Failed lines disappear, while their reason remains available by ID.
+    pub fn visible_connections(&self) -> impl Iterator<Item = (ConnectionId, &Connection)> {
+        self.connections
+            .iter()
+            .filter(|(_, connection)| {
+                !matches!(connection.state, ConnectionState::Failed(_))
+                    && self.action(connection.start.block, Action::Look).is_ok()
+                    && self.action(connection.end.block, Action::Look).is_ok()
+            })
+            .map(|(&id, connection)| (id, connection))
+    }
+
+    fn in_state(&self, id: ConnectionId, state: &ConnectionState) -> Result<&Connection, Refusal> {
+        self.connections
+            .get(&id)
+            .filter(|connection| connection.state == *state)
+            .ok_or_else(|| Refusal::new("The connection is no longer in the expected state."))
+    }
+
+    fn block(&self, id: BlockId) -> Result<&Block, Refusal> {
+        self.blocks
+            .get(&id)
+            .ok_or_else(|| Refusal::new("This block does not exist."))
+    }
+
+    fn provider(&self, block: &Block) -> Result<&dyn Provider, Refusal> {
+        self.registry
+            .get(&block.kind)
+            .map(|entry| entry.provider.as_ref())
+            .ok_or_else(|| Refusal::new("This block kind is unavailable."))
+    }
+
+    fn port(&self, endpoint: &Endpoint) -> Result<ResolvedPort<'_>, Refusal> {
+        let block = self.block(endpoint.block)?;
+        let entry = self
+            .registry
+            .get(&block.kind)
+            .ok_or_else(|| Refusal::new("This block kind is unavailable."))?;
+        let port = entry
+            .kind
+            .ports
+            .iter()
+            .find(|port| port.name == endpoint.port)
+            .ok_or_else(|| Refusal::new("This port does not exist."))?;
+        Ok(ResolvedPort {
+            block,
+            provider: entry.provider.as_ref(),
+            port,
+        })
+    }
+
+    fn validate_connection(
+        &self,
+        start: &Endpoint,
+        end: &Endpoint,
+        except: Option<ConnectionId>,
+    ) -> Result<(ResolvedPort<'_>, ResolvedPort<'_>), Refusal> {
+        self.action(start.block, Action::Look)?;
+        self.action(end.block, Action::Look)?;
+        let from = self.port(start)?;
+        let to = self.port(end)?;
+        if from.port.direction == to.port.direction || from.port.kind != to.port.kind {
+            return Err(Refusal::new(
+                "These ports have incompatible directions or types.",
+            ));
+        }
+        self.action(start.block, Action::ConnectFrom)?;
+        self.connection_rule(start, &from, to.port, except)?;
+        self.action(end.block, Action::ConnectTo)?;
+        self.connection_rule(end, &to, from.port, except)?;
+        if self.connections.iter().any(|(id, connection)| {
+            Some(*id) != except
+                && !matches!(connection.state, ConnectionState::Failed(_))
+                && ((&connection.start == start && &connection.end == end)
+                    || (&connection.start == end && &connection.end == start))
+        }) {
+            return Err(Refusal::new("These ports are already connected."));
+        }
+        Ok((from, to))
+    }
+
+    fn connection_rule(
+        &self,
+        endpoint: &Endpoint,
+        local: &ResolvedPort<'_>,
+        peer: &Port,
+        except: Option<ConnectionId>,
+    ) -> Result<(), Refusal> {
+        let answer = local.block.call(|| {
+            local
+                .provider
+                .connection(endpoint.block, local.port, peer.kind)
+        })?;
+        answer.unwrap_or_else(|| Err(Refusal::new("The provider gave no connection answer.")))?;
+        if let Some(capacity) = local.port.capacity {
+            let count = self
+                .connections
+                .iter()
+                .filter(|(id, connection)| {
+                    Some(**id) != except
+                        && !matches!(connection.state, ConnectionState::Failed(_))
+                        && (&connection.start == endpoint || &connection.end == endpoint)
+                })
+                .take(capacity.get())
+                .count();
+            if count == capacity.get() {
+                return Err(Refusal::new("This port has reached its connection limit."));
+            }
+        }
+        Ok(())
+    }
+
+    fn submit(&self, id: ConnectionId, connection: &Connection) -> Result<(), Refusal> {
+        let (from, to) = self.validate_connection(&connection.start, &connection.end, Some(id))?;
+        from.block.call(|| {
+            from.provider.submit_connection(ConnectionRequest {
+                id: SubmissionId(id),
+                block: connection.start.block,
+                port: from.port,
+                peer_type: to.port.kind,
+            })
+        })?
+    }
+}
