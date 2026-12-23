@@ -314,6 +314,46 @@ async fn each_step_of_a_waiting_change_sends_its_own_body(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+async fn an_open_confirmation_keeps_the_operation_it_showed(cx: &mut TestAppContext) {
+    let fixture = Fixture::signed_in();
+    let (window, shell) = on_nodes(cx, &fixture, waiting()).await;
+    click_far(cx, window, "apply");
+
+    let newer = "9c000000-0000-4000-8000-000000000002";
+    let mut pending = waiting();
+    pending["operationId"] = json!(newer);
+    pending["expectedRevision"] = position(417, 2);
+    fixture
+        .api
+        .reply("getMe", FakeResponse::new(200, common::operator()));
+    fixture.answer_nodes_with(pending.clone());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(15));
+    settle(cx);
+    assert!(spoken(cx, window).contains(newer));
+
+    fixture.api.reply(
+        "manageControlMembership",
+        FakeResponse::problem(409, "operation_conflict"),
+    );
+    fixture.api.reply(
+        "getControlSet",
+        FakeResponse::new(200, common::control_set(pending)),
+    );
+    fixture
+        .api
+        .reply("listNodes", FakeResponse::new(200, common::nodes()));
+    click(cx, window, "submit");
+    let sent = request(&fixture, "manageControlMembership");
+    assert_eq!(sent.operation_id.unwrap().to_string(), OPERATION);
+    assert_eq!(
+        sent.body,
+        json!({ "action": "apply", "expectedRevision": position(412, 2) })
+    );
+    assert_eq!(stage(cx, &shell), Stage::Stale);
+}
+
+#[gpui_kit::test]
 async fn a_refused_step_is_worded(cx: &mut TestAppContext) {
     let fixture = Fixture::signed_in();
     let (window, shell) = on_nodes(cx, &fixture, waiting()).await;

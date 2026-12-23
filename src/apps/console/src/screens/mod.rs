@@ -370,7 +370,7 @@ fn signed_out(session: &Entity<Session>, cx: &App) -> AnyElement {
     kit::signed_out(
         text::unavailable(state),
         state.can_retry(),
-        move |_, _, cx| session.update(cx, |session, cx| session.connect(cx)),
+        move |_, _, cx| session.update(cx, |session, cx| session.retry_connection(cx)),
         cx,
     )
     .into_any_element()

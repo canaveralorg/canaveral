@@ -114,7 +114,7 @@ pub const INVITATION_REFUSED: Wording = w(
 /// it again.
 pub const REOPEN_CHANGED: Wording = w(
     "Someone changed this while you were editing it.",
-    "Cancel this dialog and check the refreshed list before making a new change.",
+    "Cancel this dialog and check the refreshed information before making a new change.",
 );
 
 pub const CHANGED_MEANWHILE: Wording = w(
