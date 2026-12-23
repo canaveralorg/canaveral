@@ -3967,6 +3967,13 @@ coverage:
           - linux_driver::process group cleanup
           - canaveral_vm::qemu::process::tests::only_independent_members_are_excluded_after_leader_exit
   - capabilities:
+      - feature:vm-linux-kvm-api-probe
+    checks:
+      - job: core/vm-linux
+        tests:
+          - canaveral_vm::qemu::kvm_probe_tests::kvm_probe_refuses_an_openable_non_kvm_file
+          - canaveral_vm::qemu::kvm_probe_tests::kvm_probe_requires_exact_api_version_after_open
+  - capabilities:
       - feature:vm-linux-qemu-args
     checks:
       - job: core/vm-linux
