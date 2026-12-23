@@ -35,6 +35,13 @@ test('a destination ends where Markdown ends it', () => {
   assert.deepEqual(links(text).map(link => link.target), ['b.md>', 'c.md', 'd.md', 'f.md']);
 });
 
+test('a malformed link does not take cubic time', () => {
+  // Cubic matching took about 25 seconds for this line, quadratic 40 milliseconds.
+  const started = performance.now();
+  assert.deepEqual(links('[a'.repeat(3000) + ']](' + ' '.repeat(3000) + '!'), []);
+  assert.ok(performance.now() - started < 5000);
+});
+
 test('inline links, images, reference definitions and href attributes are collected', () => {
   const text = '[a](a.md "title") ![i](img.png)\n[ref]: b.md\n<a href="c.md">c</a>\n[p](<d e.md>) [q](f(1).md)\n';
   assert.deepEqual(links(text).map(link => link.target), ['a.md', 'img.png', 'b.md', 'c.md', 'd e.md', 'f(1).md']);

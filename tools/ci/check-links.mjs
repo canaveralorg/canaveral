@@ -65,7 +65,9 @@ const label = /\[(?:\\.|[^\\\][!]|!(?!\[)|!\[(?:\\.|[^\\\]])*\]|\[(?:\\.|[^\\\]]
 const destination = /(<(?:\\.|[^\\<>\0])*>|(?!<)(?:\\[^\0-\x20\x7f]|[^\0-\x20\x7f()\\]|\((?:\\[^\0-\x20\x7f]|[^\0-\x20\x7f()\\])*\))*)/.source;
 const title = /(?:"(?:\\.|[^\\"\0])*"|'(?:\\.|[^\\'\0])*'|\((?:\\.|[^\\()\0])*\))/.source;
 const unescaped = /(?<!(?<!\\)(?:\\\\)*\\)/.source;
-const inline = new RegExp(`${unescaped}!?${label}\\([ \\t]*${destination}(?:[ \\t]+${title})?[ \\t]*\\)`, 'g');
+// Each run of blanks is taken whole, so a malformed link cannot split it in many ways.
+const blanks = /[ \t]*(?![ \t])/.source;
+const inline = new RegExp(`${unescaped}!?${label}\\(${blanks}${destination}(?:(?=[ \\t])${blanks}${title})?${blanks}\\)`, 'g');
 const unwrap = target => target.replace(/^<(.*)>$/, '$1');
 
 // The destinations of the inline links, and `rest`, the text without them and
