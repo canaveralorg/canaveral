@@ -8971,6 +8971,18 @@ coverage:
           - canaveral_store::tests::ephemeral_lease_capacity_returns_once_across_sqlite_restart
 
   - capabilities:
+      - feature:ephemeral-daemon-admission-step
+      - feature:ephemeral-daemon-expiry-step
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::ephemeral_scheduler::tests::one_admission_per_step_follows_the_committed_fair_order
+          - canaverald::ephemeral_scheduler::tests::changed_candidate_is_replanned_on_the_next_step
+          - canaverald::ephemeral_scheduler::tests::expiry_is_bounded_and_capacity_waits_for_confirmed_cleanup
+          - canaverald::ephemeral_scheduler::tests::expires_a_waiting_generation_beyond_clock_maintenance_batch
+          - canaverald::ephemeral_scheduler::tests::unavailable_clock_or_stale_control_refuses_scheduler_writes
+
+  - capabilities:
       - command:AdvanceClock
       - query:Clock
       - feature:lease-clock-skew

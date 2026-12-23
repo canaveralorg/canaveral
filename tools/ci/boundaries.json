@@ -138,6 +138,7 @@
     "canaverald::control_renewal": "cluster converted",
     "canaverald::cursor": "foundation converted",
     "canaverald::diagnostics": "foundation",
+    "canaverald::ephemeral_scheduler": "environment converted",
     "canaverald::host": "cluster converted",
     "canaverald::ingress": "network converted",
     "canaverald::limits": "foundation converted",
