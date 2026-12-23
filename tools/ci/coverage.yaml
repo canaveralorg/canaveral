@@ -12962,7 +12962,9 @@ coverage:
       - job: core/storage-image
         tests:
           - canaveral_image_cache::catalog::tests::selects_pinned_ubuntu_versions_and_architectures
+          - canaveral_image_cache::catalog::tests::selects_pinned_debian_and_fedora_versions_and_architectures
           - canaveral_image_cache::catalog::tests::publisher_response_must_match_the_selected_pin_before_publication
+          - canaveral_image_cache::catalog::tests::publisher_cache_rejects_tampering_and_other_architecture_media
 
   - capabilities:
       - network-command:Ensure
