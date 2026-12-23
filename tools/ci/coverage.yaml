@@ -12956,6 +12956,14 @@ coverage:
           - canaveral_image_cache::tests::checkpoint_limit_is_inclusive_and_staging_nonce_is_bound_to_its_name
 
   - capabilities:
+      - feature:publisher-image-catalog
+    checks:
+      - job: core/storage-image
+        tests:
+          - canaveral_image_cache::catalog::tests::selects_pinned_ubuntu_versions_and_architectures
+          - canaveral_image_cache::catalog::tests::publisher_response_must_match_the_selected_pin_before_publication
+
+  - capabilities:
       - network-command:Ensure
       - network-command:Attach
       - network-command:Ready
