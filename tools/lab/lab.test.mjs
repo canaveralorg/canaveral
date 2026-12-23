@@ -56,6 +56,28 @@ const locksScript = fileURLToPath(new URL('./locks.sh', import.meta.url));
 const GiB = 1024 ** 3;
 const token = 'ab'.repeat(16);
 
+test('OS lab publishes both slot artifacts even beside a stale memory image', t => {
+  const { root } = fixture(t);
+  const releases = join(root, 'release input');
+  const release = join(releases, '2');
+  mkdirSync(release, { recursive: true });
+  const artifacts = ['canaveral_2.efi', 'canaveral_2.root-arm64.raw'];
+  for (const artifact of [...artifacts, 'canaveral-ram_2.efi']) {
+    writeFileSync(join(release, artifact), artifact);
+  }
+  const lib = fileURLToPath(new URL('./os/lib.sh', import.meta.url));
+  const result = spawnSync('sh', ['-ec', 'sha256sum() { shasum -a 256 "$@"; }; . "$1"; publish 2', 'os-test', lib], {
+    env: { ...process.env, CANAVERAL_OS_WORK: root, CANAVERAL_OS_RELEASES: releases },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const mirror = join(root, 'mirror');
+  assert.deepEqual(readdirSync(mirror).sort(), ['SHA256SUMS', ...artifacts]);
+  const expected = artifacts.map(artifact =>
+    `${createHash('sha256').update(artifact).digest('hex')}  ${artifact}\n`).join('');
+  assert.equal(readFileSync(join(mirror, 'SHA256SUMS'), 'utf8'), expected);
+});
+
 test('phase1 selects the same VM reservation as the Rust placement contract', () => {
   const [org, project, vm] = [1, 2, 3].map(n => '00000000-0000-0000-0000-' + String(n).padStart(12, '0'));
   const slot = vmWorkloadId(org, project, vm);

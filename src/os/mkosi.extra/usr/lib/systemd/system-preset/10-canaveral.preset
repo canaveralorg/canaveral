@@ -11,8 +11,7 @@ disable systemd-sysupdate-reboot.timer
 # that turns on suggested update components before each automatic update.
 disable systemd-sysupdate-update.timer
 disable systemd-sysupdate-auto-enable.service
-# Enabling these services enables the timers through Also=. Buildroot has no
-# "disable *" default preset, so a unit no preset names is enabled.
+# Enabling these services also enables the timers through Also=.
 disable systemd-sysupdate.service
 disable systemd-sysupdate-update.service
 disable systemd-sysupdate-reboot.service
