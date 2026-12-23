@@ -9,8 +9,16 @@
 use super::{ProjectNetwork, ProjectNetworkSlice};
 use crate::{Cursor, NodeActor, ProjectScope, StoreError, Timestamp, Version};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use uuid::Uuid;
+
+/// One endpoint per usable address in the routed project's host slices.
+pub const MAX_PROJECT_ENDPOINTS: usize = super::HOST_SLOTS as usize
+    * (super::ENDPOINT_OFFSETS.end - super::ENDPOINT_OFFSETS.start) as usize;
+
+/// Unique readable service labels for an authorized snapshot.
+pub type ProjectEndpointAliases = BTreeMap<String, Uuid>;
 
 /// Bounded host discovery view, one row per ready replica regardless of port count.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

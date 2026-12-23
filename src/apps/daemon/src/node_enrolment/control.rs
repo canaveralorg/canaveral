@@ -2181,8 +2181,28 @@ async fn placement_reply(
             }
         }
         placement::Request::ProjectEndpoints { nonce, consumer } => {
-            endpoints_control::reply(store, project_roster, controller, subject, nonce, consumer)
-                .await?
+            endpoints_control::reply(
+                store,
+                project_roster,
+                controller,
+                subject,
+                nonce,
+                consumer,
+                endpoints_control::Format::V1,
+            )
+            .await?
+        }
+        placement::Request::ProjectEndpointsV2 { nonce, consumer } => {
+            endpoints_control::reply(
+                store,
+                project_roster,
+                controller,
+                subject,
+                nonce,
+                consumer,
+                endpoints_control::Format::V2,
+            )
+            .await?
         }
         placement::Request::ServiceEndpoints {
             nonce,
