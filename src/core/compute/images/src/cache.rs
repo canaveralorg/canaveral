@@ -772,7 +772,7 @@ impl Cache {
                 return Err(error);
             }
         };
-        boundary("fetch-stage");
+        self.boundary("fetch-stage");
         let flight = Arc::new(Flight {
             done: watch::Sender::new(None),
             cancel: Arc::new(Publication::default()),
