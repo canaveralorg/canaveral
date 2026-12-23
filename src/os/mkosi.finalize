@@ -2,6 +2,5 @@
 # Runs after mkosi applies presets, which it does in enable-only mode, so it
 # cannot undo what Debian package scripts enabled on install.
 set -eu
-off() { systemctl --root="$BUILDROOT" disable "$@"; }
 # The controller decides when a node updates and reboots, after a drain.
-off systemd-sysupdate.timer systemd-sysupdate-reboot.timer
+mkosi-chroot systemctl --root=/ disable systemd-sysupdate.timer systemd-sysupdate-reboot.timer
