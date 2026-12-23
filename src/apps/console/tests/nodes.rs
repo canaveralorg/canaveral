@@ -1,6 +1,9 @@
-//! The Nodes and Node screens, against a fake API with made-up data.
+//! The Nodes and Node screens, with a fake API and an opt-in local daemon.
 
 mod common;
+#[cfg(feature = "daemon-integration")]
+#[path = "nodes/revocation.rs"]
+mod revocation;
 
 use canaveral_console::{
     model::{errors, route::Route, text::nodes as words},

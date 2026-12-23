@@ -7691,6 +7691,7 @@ coverage:
           - session::a_session_for_another_installation_is_not_used
           - session::an_expired_session_can_be_tried_again
           - session::a_list_refused_for_an_expired_session_ends_it
+          - nodes::revocation::a_real_session_revocation_clears_the_nodes_screen
           - session::an_unreachable_installation_loses_the_connection
           - canaveral_console::model::text::tests::every_session_says_where_it_stands
           - canaveral_console::model::text::tests::a_signed_out_person_learns_how_to_sign_in
