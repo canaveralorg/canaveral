@@ -7776,12 +7776,15 @@ coverage:
     checks:
       - job: core/console
         tests:
-          - live::a_read_loads_once
+          - live::visited_screens_share_a_read_and_refresh_remote_changes
           - live::signing_out_clears_and_signing_in_reads_again
           - live::a_failed_read_says_why_and_try_again_reads_again
+          - live::a_refresh_failure_clears_old_data_and_automatically_recovers
+          - live::a_session_check_clears_old_data_and_reconnects
           - live::an_expired_answer_ends_the_session
           - live::a_profile_switch_drops_the_old_result
           - live::a_newer_read_replaces_an_older_one
+          - canaveral_console::api::live::tests::refresh_backoff_caps_resets_and_stops_for_permanent_failures
           - canaveral_console::model::live::tests::an_answer_is_loaded_or_empty_by_the_screens_rule
           - canaveral_console::model::live::tests::a_failed_read_keeps_its_wording
           - canaveral_console::model::live::tests::only_an_answer_has_answered

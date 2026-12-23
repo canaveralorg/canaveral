@@ -23,10 +23,12 @@ use crate::model::{
 
 /// The client of the session, while someone is signed in.
 pub(super) fn client(cx: &App) -> Result<CanaveralClient, Wording> {
-    Session::global(cx)
-        .read(cx)
+    let session = Session::global(cx);
+    let session = session.read(cx);
+    session
         .client
         .clone()
+        .filter(|_| session.epoch().is_some())
         .ok_or(errors::NOT_SIGNED_IN)
 }
 
