@@ -193,7 +193,7 @@ test('a recorded installer trial establishes Linux arm64 support', () => {
 });
 
 test('a record that only Linear holds does not establish support in the notes', () => {
-  const linear = '[record](https://linear.app/seventwo/document/run-0123456789ab)';
+  const linear = '[record](https://linear.app/seventwo/issue/CVRL-1)';
   const notes = detail => renderSupport({ version: '0.10.0', support: SUPPORT, candidate: hostedPass, evidence: installerEvidence(`\`trial record\` (${detail}, \`0123abcd\`, \`physical\`)`) });
   assert.match(notes(linear), arm64Build);
   assert.match(notes(linear + ', [result](trial.json)'), /^- Linux arm64 \(`linux-arm64`\): supported \(one trial run\)$/m);
