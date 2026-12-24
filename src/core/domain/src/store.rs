@@ -147,6 +147,13 @@ pub enum QueryKind {
         controller: crate::NodeActor,
         time: crate::PlacementTime,
     },
+    /// One entry in the enrolled host's run index. Advance past empty pages.
+    RemoteVolumeWork {
+        after: Option<Uuid>,
+        enrolment_key: String,
+        controller: crate::NodeActor,
+        time: crate::PlacementTime,
+    },
     LocalVolumeCandidate {
         cursor: Option<LocalVolumeCursor>,
     },
@@ -362,6 +369,10 @@ pub enum View {
     },
     RemoteDispatch {
         dispatch: Option<Box<crate::RemoteDispatch>>,
+        next_after: Option<Uuid>,
+    },
+    RemoteVolumeWork {
+        step: Option<Box<crate::RemoteVolumeWork>>,
         next_after: Option<Uuid>,
     },
     LocalVolumeCandidate {

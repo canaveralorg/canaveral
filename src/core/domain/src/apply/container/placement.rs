@@ -530,6 +530,133 @@ fn scaling_down(view: &PermanentExecution, replica: u16) -> bool {
         .is_some_and(|last| (view.resource.spec.replica_count()..=last).contains(&replica))
 }
 
+fn dispatch_host(
+    reader: &impl Reader,
+    identity: Identity,
+    enrolment_key: &str,
+    controller: NodeActor,
+) -> Decision<(NodeActor, Node)> {
+    scheduler_control(reader, Identity::Node(controller))?;
+    let Identity::Node(actor) = identity else {
+        return Err(ErrorCode::Unauthenticated.into());
+    };
+    let node = standing(reader, actor)?;
+    if node.cluster.identity.enrolment_public_key.as_deref() != Some(enrolment_key) {
+        return Err(ErrorCode::PermanentReportAuthority.into());
+    }
+    Ok((actor, node))
+}
+
+/// Walk the same node index as dispatch, without treating a volume request
+/// as permission to start a replica. Each read examines at most one run.
+pub(in crate::apply) fn volume_work(
+    reader: &impl Reader,
+    quota: &impl TenantQuota,
+    identity: Identity,
+    after: Option<Uuid>,
+    enrolment_key: &str,
+    controller: NodeActor,
+    time: PlacementTime,
+) -> Decision<View> {
+    let (actor, node) = dispatch_host(reader, identity, enrolment_key, controller)?;
+    let Some((index, record)) = reader
+        .objects(Collection::PermanentRuns { node: actor }, after, 1)?
+        .pop()
+    else {
+        return Ok(View::RemoteVolumeWork {
+            step: None,
+            next_after: None,
+        });
+    };
+    let step = match record {
+        Record::PermanentWork(work) if work.node() == actor => match work.object.collection {
+            Collection::Permanent {
+                resource_kind: PermanentKind::Service,
+                ..
+            } => {
+                let view = permanent::execution(reader, identity, work.object, work.replica)?;
+                if view.permit != Some(work.permit)
+                    || !eligible(&node, view.resource.project)
+                    || !admitted(
+                        reader,
+                        &node,
+                        maintenance::clock(reader)?.at,
+                        controller,
+                        time,
+                    )?
+                {
+                    None
+                } else {
+                    volume_step(reader, quota, work, &view)?
+                }
+            }
+            _ => None,
+        },
+        Record::PermanentCleanupRun { .. } => None,
+        _ => return Err(StoreError::Corrupt.into()),
+    };
+    Ok(View::RemoteVolumeWork {
+        step: step.map(Box::new),
+        next_after: Some(index.id),
+    })
+}
+
+fn volume_step(
+    reader: &impl Reader,
+    quota: &impl TenantQuota,
+    work: PermanentWork,
+    view: &PermanentExecution,
+) -> Decision<Option<RemoteVolumeWork>> {
+    let Some(run) = view.runs.iter().find(|run| run.work == work) else {
+        return Ok(None);
+    };
+    let grants = &view.granted_volumes;
+    if !view.runnable {
+        // A superseded or uncertain run alone is not proof of stop. Read the
+        // original permit's grants, since its replacement can name other disks.
+        if grants.is_empty() || !storage::consumer_stopped(reader, work)? {
+            return Ok(None);
+        }
+        return Ok(storage::service_copies(reader, work, grants)?
+            .map(|copies| RemoteVolumeWork::Release { work, copies }));
+    }
+    if view.volumes.access != VolumeAccess::RequiresAttachment
+        || view.volumes.node != Some(work.node())
+        || run.hold.is_some()
+        || run.first_dispatch.is_some()
+        || run.sample.is_some()
+        || progress(reader, work)?.is_some()
+        || !registry_allowed(reader, quota, view.resource.project)?
+        || storage::pinned_images(reader, work.object, work.generation())?.is_none()
+    {
+        return Ok(None);
+    }
+    let PermanentConfig::Service(service) = &view.resource.spec.workload else {
+        return Err(StoreError::Corrupt.into());
+    };
+    // ID-only references are still readable, but the runner cannot bind
+    // them. Avoid taking a writer for an unlaunchable service.
+    if service
+        .containers
+        .iter()
+        .flat_map(|c| &c.volumes)
+        .any(|v| v.destination.is_none())
+    {
+        return Ok(None);
+    }
+    let mut missing = view.resource.spec.volume_ids();
+    for grant in grants {
+        if *grant != volume_object(view.resource.project, grant.id) || !missing.remove(&grant.id) {
+            return Err(StoreError::Corrupt.into());
+        }
+    }
+    if !missing.is_empty() {
+        return Ok(Some(RemoteVolumeWork::Grant { work }));
+    }
+    Ok(storage::service_copies(reader, work, grants)?
+        .map(|copies| RemoteVolumeWork::Prepare { work, copies }))
+}
+
 pub(in crate::apply) fn dispatch(
     reader: &impl Reader,
     quota: &impl TenantQuota,
@@ -539,14 +666,7 @@ pub(in crate::apply) fn dispatch(
     controller: NodeActor,
     time: PlacementTime,
 ) -> Decision<View> {
-    scheduler_control(reader, Identity::Node(controller))?;
-    let Identity::Node(actor) = identity else {
-        return Err(ErrorCode::Unauthenticated.into());
-    };
-    let node = standing(reader, actor)?;
-    if node.cluster.identity.enrolment_public_key.as_deref() != Some(enrolment_key) {
-        return Err(ErrorCode::PermanentReportAuthority.into());
-    }
+    let (actor, node) = dispatch_host(reader, identity, enrolment_key, controller)?;
     let collection = Collection::PermanentRuns { node: actor };
     let page = reader.objects(collection, after, 1)?;
     let Some((index, record)) = page.into_iter().next() else {

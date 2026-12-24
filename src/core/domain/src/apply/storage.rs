@@ -631,6 +631,42 @@ pub(super) fn execution_volumes(
         .unwrap_or_default())
 }
 
+/// Resolve the committed grant set as a unit. Never hand a host a partial
+/// list if a copy is stale or no longer belongs to this execution.
+pub(super) fn service_copies(
+    reader: &impl Reader,
+    work: PermanentWork,
+    grants: &[Object],
+) -> Decision<Option<Vec<ServiceVolumeCopy>>> {
+    let project = work
+        .object
+        .collection
+        .project()
+        .ok_or(StoreError::Corrupt)?;
+    let mut copies = Vec::with_capacity(grants.len());
+    for &object in grants {
+        if object != volume_object(project, object.id) {
+            return Err(StoreError::Corrupt.into());
+        }
+        let Some(copy) = copy(reader, object)? else {
+            return Ok(None);
+        };
+        if copy.stale
+            || copy.node != work.node()
+            || !copy.attachment.is_some_and(|grant| grant.work == work)
+        {
+            return Ok(None);
+        }
+        copies.push(ServiceVolumeCopy {
+            object,
+            copy_id: copy.id,
+            generation: row(reader, object)?.generation,
+            epoch: copy.epoch,
+        });
+    }
+    Ok(Some(copies))
+}
+
 pub(super) fn mark_stopped(
     plan: &mut Plan,
     reader: &impl Reader,

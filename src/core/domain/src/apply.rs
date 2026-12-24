@@ -1398,6 +1398,20 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             controller,
             time,
         )?,
+        QueryKind::RemoteVolumeWork {
+            after,
+            ref enrolment_key,
+            controller,
+            time,
+        } => container::placement::volume_work(
+            reader,
+            &environment::Quota,
+            identity,
+            after,
+            enrolment_key,
+            controller,
+            time,
+        )?,
         QueryKind::ClusterVmWithdrawal { work } => {
             let Identity::Node(host) = identity else {
                 return Err(ErrorCode::Unauthenticated.into());
