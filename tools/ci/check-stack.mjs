@@ -109,7 +109,7 @@ export function planChecks(cwd, start, head) {
     node('tools/ci/dependency-graph.mjs', '--check');
   }
   if (ci || rust) node('tools/ci/check-boundaries.mjs');
-  if (rootPolicy) cargo('deny', '--locked', 'check', '--disable-fetch', 'advisories', 'licenses', 'sources', 'bans');
+  if (rootPolicy) cargo('deny', '--locked', '--offline', 'check', 'advisories', 'licenses', 'sources', 'bans');
   if (generated) node('tools/build/generate.mjs', '--check');
   if (changedWorkspace) cargo('fmt', '--all', '--check');
   else if (crates.length) cargo('fmt', ...crates.flatMap(name => ['-p', name]), '--check');
@@ -134,7 +134,7 @@ export function planChecks(cwd, start, head) {
     consoleCargo('fmt', '--check');
     consoleCargo('clippy', '--all-targets', '--locked', '--', '-D', 'warnings');
     consoleCargo('test', '--locked', '--lib', '--bins', ...tests.map(name => '--test=' + name));
-    consoleCargo('deny', '--locked', 'check', '--disable-fetch');
+    consoleCargo('deny', '--locked', '--offline', 'check');
   }
   return { paths, checks };
 }
