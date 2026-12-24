@@ -187,6 +187,12 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
             return Ok(Held(VolumeHold::Attachment));
         };
         if attachment.work != slot.work {
+            // An unused grant can close in Begin without a report. If
+            // that reply was lost, a new owner proves this slot has no
+            // remaining grant. Do not send a detach for the new owner.
+            if releasing && slot.writer.is_none() {
+                return Ok(Released);
+            }
             return Ok(Rejected(ErrorCode::VolumeWriterBusy));
         }
 

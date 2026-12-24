@@ -405,7 +405,9 @@ async fn service_volume_set_checks_guest_paths_and_member_names_before_mounting(
     }
 }
 
-async fn two_volumes() -> (
+async fn two_volumes(
+    member: &str,
+) -> (
     Fixture,
     super::StorageHost<FakeVolumes>,
     PermanentWork,
@@ -444,7 +446,7 @@ async fn two_volumes() -> (
     let work = permit(
         &f,
         30,
-        "main",
+        member,
         serde_json::json!([
             {"id": data, "destination": "/data"}, {"id": cache, "destination": "/cache"}
         ]),
@@ -462,7 +464,7 @@ async fn two_volumes() -> (
 
 #[tokio::test]
 async fn service_volume_set_binds_only_verified_writers_for_the_committed_permit() {
-    let (f, mut host, work, cache) = two_volumes().await;
+    let (f, mut host, work, cache) = two_volumes("main").await;
     let data = f.object.id;
     let slot = |work, id| ServiceVolumeSlot::new(work, id).unwrap();
     let mounts = Mounts::default();
@@ -615,6 +617,15 @@ async fn service_volume_set_binds_only_verified_writers_for_the_committed_permit
     ));
     // A replacement executor with the right IDs but no live holders
     // cannot clear another executor's directory pins or writer locks.
+    let mut restarted = ServiceVolumeSet::new(work, vec![slot(work, cache), slot(work, data)]);
+    assert!(matches!(
+        host.release_service_bindings(&f.store, &mut restarted, |_| panic!(
+            "no holders on restart"
+        ))
+        .await
+        .unwrap(),
+        Held(VolumeHold::Attachment)
+    ));
     assert!(matches!(
         host.release_service_bindings(&f.store, &mut empty, |_| panic!("lost holders"))
             .await
@@ -642,7 +653,7 @@ async fn service_volume_set_binds_only_verified_writers_for_the_committed_permit
 
 #[tokio::test]
 async fn service_volume_release_keeps_busy_writers_and_skips_a_new_owner_on_retry() {
-    let (f, mut host, work, cache) = two_volumes().await;
+    let (f, mut host, work, cache) = two_volumes("main").await;
     let data = f.object.id;
     let mounts = Mounts::default();
     let mut set = ServiceVolumeSet::new(
@@ -768,4 +779,146 @@ async fn service_volume_release_keeps_busy_writers_and_skips_a_new_owner_on_retr
         host.service_volume(&f.store, &mut next, Prepare(&mounts)).await.unwrap(),
         Ready((owner, _, _)) if *owner == replacement
     ));
+}
+
+async fn owner_of(f: &Fixture, id: Uuid) -> Option<PermanentWork> {
+    let object = volume_object(f.object.collection.project().unwrap(), id);
+    let View::VolumeCopy {
+        copy: Some(copy), ..
+    } = read(f, Actor::Node(f.node), QueryKind::VolumeCopy { object }).await
+    else {
+        panic!("missing copy");
+    };
+    copy.attachment.map(|attachment| attachment.work)
+}
+
+#[tokio::test]
+async fn stop_before_prepare_closes_only_the_complete_unused_set() {
+    let (f, mut host, work, cache) = two_volumes("main").await;
+    let data = f.object.id;
+    let slot = |id| ServiceVolumeSlot::new(work, id).unwrap();
+    let never_unpin = |_| panic!("no mounts");
+    let mut set = ServiceVolumeSet::new(work, vec![slot(cache), slot(data)]);
+    assert!(matches!(
+        host.release_service_bindings(&f.store, &mut set, never_unpin)
+            .await
+            .unwrap(),
+        Rejected(ErrorCode::VolumeWriterBusy)
+    ));
+    stop(&f, work).await;
+    let mut stale = work;
+    stale.permit.id += 1;
+    let mut mixed = ServiceVolumeSet::new(
+        work,
+        vec![slot(cache), ServiceVolumeSlot::new(stale, data).unwrap()],
+    );
+    assert!(matches!(
+        host.release_service_bindings(&f.store, &mut mixed, never_unpin)
+            .await
+            .unwrap(),
+        Rejected(ErrorCode::PermanentReportStale)
+    ));
+    for slots in [vec![slot(data)], vec![slot(cache), slot(cache)]] {
+        let mut partial = ServiceVolumeSet::new(work, slots);
+        assert!(matches!(
+            host.release_service_bindings(&f.store, &mut partial, never_unpin)
+                .await
+                .unwrap(),
+            Held(VolumeHold::Attachment)
+        ));
+    }
+    assert_eq!(owner_of(&f, cache).await, Some(work));
+    assert_eq!(owner_of(&f, data).await, Some(work));
+    assert!(matches!(
+        host.release_service_bindings(&f.store, &mut set, never_unpin)
+            .await
+            .unwrap(),
+        Released
+    ));
+    assert_eq!(owner_of(&f, cache).await, None);
+    assert_eq!(owner_of(&f, data).await, None);
+}
+
+struct LostCancellation<'a>(&'a MemoryStore);
+
+impl Store for LostCancellation<'_> {
+    async fn propose(&self, command: Command) -> StorageResult<Outcome> {
+        assert!(matches!(
+            &command,
+            Command::V2(CommandV2 {
+                mutation: Mutation::BeginVolumeOperation {
+                    operation: VolumeOperation::Detach,
+                    ..
+                },
+                ..
+            })
+        ));
+        let result = self.0.propose(command).await?;
+        assert!(matches!(
+            result,
+            Outcome::V1(Applied::Resource(_) | Applied::Empty)
+        ));
+        Err(StoreError::Unavailable)
+    }
+
+    async fn read(&self, query: Query) -> ReadResult<Versioned<View>> {
+        self.0.read(query).await
+    }
+
+    async fn changes(&self, scope: Scope, cursor: Cursor) -> ReadResult<Batch> {
+        self.0.changes(scope, cursor).await
+    }
+}
+
+#[tokio::test]
+async fn a_lost_unused_grant_reply_and_regrant_do_not_block_the_next_volume() {
+    let (f, mut host, work, cache) = two_volumes("1main").await;
+    let data = f.object.id;
+    let mut set = ServiceVolumeSet::new(
+        work,
+        vec![
+            ServiceVolumeSlot::new(work, cache).unwrap(),
+            ServiceVolumeSlot::new(work, data).unwrap(),
+        ],
+    );
+    let never_unpin = |_| panic!("no mounts");
+    // The member cannot launch. Both committed grants are still unused.
+    assert!(matches!(
+        host.prepare_service_bindings(&f.store, &mut set, &Mounts::default(), never_bind)
+            .await
+            .unwrap(),
+        Rejected(ErrorCode::InvalidRequest)
+    ));
+    stop(&f, work).await;
+    assert!(matches!(
+        host.release_service_bindings(&LostCancellation(&f.store), &mut set, never_unpin)
+            .await,
+        Err(super::StorageHostError::Store(StoreError::Unavailable))
+    ));
+    assert_eq!(owner_of(&f, cache).await, None);
+    assert_eq!(owner_of(&f, data).await, Some(work));
+    let replacement = permit(
+        &f,
+        31,
+        "main",
+        serde_json::json!([
+            {"id": cache, "destination": "/cache"}
+        ]),
+    )
+    .await;
+    commit(
+        &f.store,
+        Actor::Node(f.node),
+        Mutation::GrantVolumeAttachments { work: replacement },
+        None,
+    )
+    .await;
+    assert!(matches!(
+        host.release_service_bindings(&f.store, &mut set, never_unpin)
+            .await
+            .unwrap(),
+        Released
+    ));
+    assert_eq!(owner_of(&f, cache).await, Some(replacement));
+    assert_eq!(owner_of(&f, data).await, None);
 }

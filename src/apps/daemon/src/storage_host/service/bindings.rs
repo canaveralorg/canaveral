@@ -5,8 +5,8 @@ use super::{
 };
 use canaveral_container::{MemberName, VolumeMount};
 use canaveral_domain::{
-    service_volume_destination_valid, ErrorCode, PermanentConfig, PermanentWork, QueryKind, Store,
-    StoreError, View, VolumeAccess,
+    service_volume_destination_valid, ErrorCode, PermanentConfig, PermanentExecution,
+    PermanentWork, QueryKind, Store, StoreError, View, VolumeAccess,
 };
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -33,6 +33,23 @@ impl<H> ServiceVolumeSet<H> {
             slots,
             phase: Phase::Unchecked,
         }
+    }
+
+    fn check_slots<T>(&self, view: &PermanentExecution) -> Result<(), ServiceVolumeStep<T>> {
+        if view.permit != Some(self.work.permit)
+            || view.resource.generation != self.work.generation()
+            || self.slots.iter().any(|slot| slot.work != self.work)
+        {
+            return Err(ServiceVolumeStep::Rejected(ErrorCode::PermanentReportStale));
+        }
+        let mut ids = view.resource.spec.volume_ids();
+        if self.slots.is_empty()
+            || !self.slots.iter().all(|slot| ids.remove(&slot.object.id))
+            || !ids.is_empty()
+        {
+            return Err(ServiceVolumeStep::Held(VolumeHold::Attachment));
+        }
+        Ok(())
     }
 }
 
@@ -63,8 +80,11 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
             Ok(_) => return Err(StoreError::Corrupt.into()),
             Err(code) => return Ok(Rejected(code)),
         };
-        if !view.runnable || view.permit != Some(work.permit) {
+        if !view.runnable {
             return Ok(Rejected(ErrorCode::PermanentReportStale));
+        }
+        if let Err(step) = set.check_slots(&view) {
+            return Ok(step);
         }
         if let VolumeAccess::Blocked(code) = view.volumes.access {
             return Ok(Rejected(code));
@@ -72,19 +92,12 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
         let PermanentConfig::Service(service) = &view.resource.spec.workload else {
             return Ok(Rejected(ErrorCode::InvalidRequest));
         };
-        if set.slots.is_empty() || view.volumes.node != Some(self.node) {
+        if view.volumes.node != Some(self.node) {
             return Ok(Held(VolumeHold::Attachment));
         }
 
         // Establish the exact set before checking launch inputs. Even a
         // legacy grant with no guest path needs cleanup after a stop.
-        if set.slots.iter().any(|slot| slot.work != work) {
-            return Ok(Rejected(ErrorCode::PermanentReportStale));
-        }
-        let mut ids = view.resource.spec.volume_ids();
-        if !set.slots.iter().all(|slot| ids.remove(&slot.object.id)) || !ids.is_empty() {
-            return Ok(Held(VolumeHold::Attachment));
-        }
         set.phase = Phase::Validated;
 
         let mut requested = BTreeMap::new();
@@ -157,7 +170,25 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
             return Ok(Rejected(ErrorCode::VolumeReportAuthority));
         }
         if set.phase == Phase::Unchecked {
-            return Ok(Held(VolumeHold::Attachment));
+            // A stop can race the first prepare. Verify the complete
+            // original set without requiring a runnable permit or usable
+            // mount paths. Each slot still needs its own detach authority.
+            let query = QueryKind::PermanentExecution {
+                object: work.object,
+                replica: work.replica,
+            };
+            let view = match self.read(store, query).await? {
+                Ok(View::PermanentExecution(view)) => view,
+                Ok(_) => return Err(StoreError::Corrupt.into()),
+                Err(code) => return Ok(Rejected(code)),
+            };
+            if let Err(step) = set.check_slots(&view) {
+                return Ok(step);
+            }
+            if view.runnable {
+                return Ok(Rejected(ErrorCode::VolumeWriterBusy));
+            }
+            set.phase = Phase::Validated;
         }
 
         let mut index = 0;
