@@ -16,6 +16,33 @@ pub struct RemoteDispatch {
     pub progress: Option<RemoteProgress>,
 }
 
+/// Identity for BeginVolumeOperation at the time of the read. The store
+/// checks it again before the host may make any change to the copy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ServiceVolumeCopy {
+    pub object: Object,
+    pub copy_id: Uuid,
+    pub generation: Version,
+    pub epoch: Version,
+}
+
+/// One service permit's next storage step. This in-process view neither
+/// authorizes a mount nor carries a launchable dispatch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RemoteVolumeWork {
+    /// Request the whole set, then read again for the granted epochs.
+    Grant { work: PermanentWork },
+    Prepare {
+        work: PermanentWork,
+        copies: Vec<ServiceVolumeCopy>,
+    },
+    /// Only the grants remaining on the stopped permit, even after an edit.
+    Release {
+        work: PermanentWork,
+        copies: Vec<ServiceVolumeCopy>,
+    },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RemotePlacement {

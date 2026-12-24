@@ -252,26 +252,72 @@ struct ServiceWithVolume {
 }
 
 fn service_with_volume() -> ServiceWithVolume {
+    service_with_destinations(&[Some("/data")])
+}
+
+fn service_with_destinations(destinations: &[Option<&str>]) -> ServiceWithVolume {
     let (mut tx, other_service, owner, mut desired) = fixture_with_hosts(&[HOST, SECOND], 1, None);
     let project = other_service.collection.project().unwrap();
     let service = object(project, PermanentKind::Service, 1_402);
     let volume = volume_object(project, id(1_403));
-    let copy_id = id(1_404);
+    let bytes = 4096 * destinations.len() as u64;
     let mut node = fixture_node(&tx, SECOND);
     node.cluster.roles.host.insert(HostRole::Volume);
-    node.cluster.budgets.volume_bytes = 4096;
+    node.cluster.budgets.volume_bytes = bytes;
     node.inventory.disk = Some(DiskInventory {
-        total_bytes: 8192,
-        available_bytes: 8192,
+        total_bytes: bytes * 2,
+        available_bytes: bytes * 2,
     });
     put_node(&mut tx, node);
 
+    let PermanentConfig::Service(spec) = &mut desired.workload else {
+        unreachable!()
+    };
+    let mut seq = 2;
+    for (index, destination) in destinations.iter().enumerate() {
+        let n = 1_403 + 2 * index as u128;
+        let object = volume_object(project, id(n));
+        provision_service_volume(&mut tx, owner, object, id(n + 1), seq);
+        seq += 4;
+        spec.containers[0].volumes.push(ServiceVolumeRef {
+            id: object.id,
+            destination: destination.map(str::to_owned),
+        });
+    }
+    desired.name = "with-volume".into();
+    resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            seq,
+            None,
+            create(service, desired, PermanentManager::Direct),
+        ),
+    ));
+    attest(&mut tx, HOST);
+    attest(&mut tx, SECOND);
+    ServiceWithVolume {
+        tx,
+        owner,
+        other_service,
+        service,
+        volume,
+    }
+}
+
+fn provision_service_volume(
+    tx: &mut MemoryTransaction,
+    owner: Actor,
+    volume: Object,
+    copy_id: Uuid,
+    seq: u64,
+) {
     assert!(matches!(
         run(
-            &mut tx,
+            tx,
             command(
                 owner,
-                2,
+                seq,
                 None,
                 Mutation::CreateVolume {
                     object: volume,
@@ -291,7 +337,7 @@ fn service_with_volume() -> ServiceWithVolume {
         volume_version,
         ..
     } = match read_as(
-        &tx,
+        tx,
         Actor::Node(CONTROL),
         QueryKind::PlanVolume { object: volume },
     )
@@ -302,10 +348,10 @@ fn service_with_volume() -> ServiceWithVolume {
     };
     assert!(matches!(
         run(
-            &mut tx,
+            tx,
             command(
                 Actor::Node(CONTROL),
-                3,
+                seq + 1,
                 Some(volume_version),
                 Mutation::AllocateVolume {
                     object: volume,
@@ -318,10 +364,10 @@ fn service_with_volume() -> ServiceWithVolume {
         Applied::Resource(Resource::Volume(_))
     ));
     let Applied::VolumeDispatch(provision) = run(
-        &mut tx,
+        tx,
         command(
             Actor::Node(SECOND),
-            4,
+            seq + 2,
             None,
             Mutation::BeginVolumeOperation {
                 object: volume,
@@ -336,10 +382,10 @@ fn service_with_volume() -> ServiceWithVolume {
     };
     assert!(matches!(
         run(
-            &mut tx,
+            tx,
             command(
                 Actor::Node(SECOND),
-                5,
+                seq + 3,
                 None,
                 Mutation::ReportVolume {
                     object: volume,
@@ -357,33 +403,6 @@ fn service_with_volume() -> ServiceWithVolume {
         ),
         Applied::Resource(Resource::Volume(_))
     ));
-    let PermanentConfig::Service(spec) = &mut desired.workload else {
-        unreachable!()
-    };
-    spec.containers[0].volumes.push(ServiceVolumeRef {
-        id: volume.id,
-        destination: Some("/data".into()),
-    });
-    desired.name = "with-volume".into();
-    resource_reply(run(
-        &mut tx,
-        command(
-            owner,
-            6,
-            None,
-            create(service, desired, PermanentManager::Direct),
-        ),
-    ));
-
-    attest(&mut tx, HOST);
-    attest(&mut tx, SECOND);
-    ServiceWithVolume {
-        tx,
-        owner,
-        other_service,
-        service,
-        volume,
-    }
 }
 
 #[test]
