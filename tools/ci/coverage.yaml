@@ -7538,6 +7538,8 @@ coverage:
           - cargo test -p 'canaveral-mobile*' --locked
         tests:
           - canaveral_mobile::store::tests::records_go_to_the_checked_directory_when_another_takes_its_name
+          - canaveral_mobile::store::tests::forgetting_never_touches_what_the_next_holder_made
+          - canaveral_mobile::store::tests::forgetting_stays_safe_over_many_rounds
           - canaveral_mobile::store::tests::roots_need_ancestors_that_nobody_else_can_change
           - canaveral_mobile::store::tests::making_storage_private_changes_the_opened_directory_only
           - canaveral_mobile::store::tests::a_tree_is_removed_only_through_the_directory_that_was_checked
@@ -13688,6 +13690,7 @@ coverage:
       - job: core/foundation
         tests:
           - durable::three_daemons_grow_and_fence_lost_quorum
+          - durable::voter_ports::replication_bindings_stay_reserved_across_daemon_restarts
           - durable::voter_ports::reservations_skip_busy_ports
           - durable::store_rolls_back_control_authority_removal
           - canaverald::control_membership::tests::membership_execution_requires_an_address_only_for_a_remote_leader
