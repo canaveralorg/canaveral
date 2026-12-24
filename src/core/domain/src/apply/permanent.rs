@@ -2348,6 +2348,22 @@ pub(super) fn prepare(
     identity: Identity,
     command: &CommandV2,
 ) -> Decision<Plan> {
+    prepare_under(
+        reader,
+        quota,
+        identity,
+        command,
+        CommandRules::for_mutation(command),
+    )
+}
+
+pub(super) fn prepare_under(
+    reader: &impl Reader,
+    quota: &impl TenantQuota,
+    identity: Identity,
+    command: &CommandV2,
+    rules: CommandRules,
+) -> Decision<Plan> {
     use Mutation::*;
     let object = match command.mutation {
         CreatePermanent { object, .. }
@@ -2557,6 +2573,15 @@ pub(super) fn prepare(
             let mut merged = serde_json::to_value(&value.spec).map_err(|_| StoreError::Corrupt)?;
             crate::permanent::merge_patch(&mut merged, patch);
             let spec = PermanentSpec::decode_write(merged)?;
+            // Before schema 59, a destination was an unknown write field.
+            // Replay that rejection even if its original receipt was lost.
+            if rules != CommandRules::ServiceEdit
+                && matches!(&spec.workload, PermanentConfig::Service(service)
+                    if service.containers.iter().flat_map(|member| &member.volumes)
+                        .any(|volume| volume.destination.is_some()))
+            {
+                return Err(ErrorCode::InvalidRequest.into());
+            }
             validate_spec(kind, &spec, *manager)?;
             let cluster_vm = kind == PermanentKind::Vm
                 && protection(reader, object)? == PermanentProtection::FailoverProtected;

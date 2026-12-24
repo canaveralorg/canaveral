@@ -10,8 +10,8 @@ use canaveral_domain_cluster::{
     HostPlatform, HostRole, Node, NodeState, NodeTenancy, PermanentWork, Resources,
 };
 use canaveral_domain_foundation::{
-    architecture, attachments, label, Cursor, ErrorCode, Fingerprint, ImageRef, ProjectScope,
-    SecretRef, Timestamp, Version, VolumeRef, CLOCK_TICK_CAP,
+    architecture, attachment_ids, label, Cursor, ErrorCode, Fingerprint, ImageRef, ProjectScope,
+    SecretRef, Timestamp, Version, CLOCK_TICK_CAP,
 };
 
 mod readiness;
@@ -110,6 +110,49 @@ pub struct ServiceEndpointPage {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ServiceVolumeRef {
+    pub id: Uuid,
+    /// An ID-only declaration does not select a default guest path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+}
+
+/// A dedicated top-level guest directory, outside the system directories.
+pub fn service_volume_destination_valid(destination: &str) -> bool {
+    let Some(name) = destination.strip_prefix('/') else {
+        return false;
+    };
+    (1..=63).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        && !matches!(
+            name,
+            "bin"
+                | "boot"
+                | "dev"
+                | "etc"
+                | "home"
+                | "lib"
+                | "lib32"
+                | "lib64"
+                | "libx32"
+                | "lost-found"
+                | "opt"
+                | "proc"
+                | "root"
+                | "run"
+                | "sbin"
+                | "sys"
+                | "tmp"
+                | "usr"
+                | "var"
+        )
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ServiceContainer {
     pub name: String,
     pub image: ImageRef,
@@ -117,7 +160,7 @@ pub struct ServiceContainer {
     pub ports: Vec<ServicePort>,
     pub health_check: Option<HealthCheck>,
     pub restart_policy: RestartPolicy,
-    pub volumes: Vec<VolumeRef>,
+    pub volumes: Vec<ServiceVolumeRef>,
     pub secrets: Vec<SecretRef>,
     /// Replaces the image's `Entrypoint`. Absent keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -351,6 +394,7 @@ impl ServiceSpec {
         // The runner consumes each writable binding once across the replica.
         let mut volume_ids = BTreeSet::new();
         Ok(self.containers.iter().all(|container| {
+            let mut destinations = BTreeSet::new();
             label(&container.name)
                 && names.insert(&container.name)
                 && !container.image.id.is_nil()
@@ -362,11 +406,16 @@ impl ServiceSpec {
                         && ports.insert(&port.name)
                         && numbers.insert(port.port)
                 })
-                && attachments(&container.volumes, &container.secrets)
-                && container
-                    .volumes
-                    .iter()
-                    .all(|volume| volume_ids.insert(volume.id))
+                && attachment_ids(
+                    container.volumes.iter().map(|volume| volume.id),
+                    &container.secrets,
+                )
+                && container.volumes.iter().all(|volume| {
+                    volume_ids.insert(volume.id)
+                        && volume.destination.as_deref().is_none_or(|path| {
+                            service_volume_destination_valid(path) && destinations.insert(path)
+                        })
+                })
                 && container.process_valid()
                 && container.health_check.as_ref().is_none_or(|check| {
                     (1..=3600).contains(&check.interval_seconds)

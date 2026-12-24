@@ -3,11 +3,12 @@
 use crate::permanent::{PermanentConfig, PermanentSpec};
 use canaveral_domain_container::service_launch_digest;
 pub use canaveral_domain_container::{
-    absolute_guest_path, process_arguments_valid, process_items_valid, HealthCheck,
-    PinnedServiceImages, RegistryBlob, RegistryImageDescriptor, RegistryPlatform,
-    RegistryRepository, RestartPolicy, ServiceContainer, ServiceEndpoint, ServiceEndpointCursor,
-    ServiceEndpointPage, ServiceImages, ServicePort, ServiceProbeReport, ServiceSpec,
-    MAX_SERVICE_CONTAINERS, MAX_SERVICE_REPLICAS, SERVICE_ENDPOINT_CONSUMER_MARGIN_SECONDS,
+    absolute_guest_path, process_arguments_valid, process_items_valid,
+    service_volume_destination_valid, HealthCheck, PinnedServiceImages, RegistryBlob,
+    RegistryImageDescriptor, RegistryPlatform, RegistryRepository, RestartPolicy, ServiceContainer,
+    ServiceEndpoint, ServiceEndpointCursor, ServiceEndpointPage, ServiceImages, ServicePort,
+    ServiceProbeReport, ServiceSpec, ServiceVolumeRef, MAX_SERVICE_CONTAINERS,
+    MAX_SERVICE_REPLICAS, SERVICE_ENDPOINT_CONSUMER_MARGIN_SECONDS,
     SERVICE_OBSERVATION_STALE_SECONDS,
 };
 use canaveral_domain_foundation::Fingerprint;

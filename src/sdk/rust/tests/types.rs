@@ -281,6 +281,26 @@ fn the_error_code_type_is_the_sdk_error_code() {
 }
 
 #[test]
+fn service_volume_paths_round_trip_alongside_id_only_references() {
+    let member = json!({
+        "name":"api",
+        "image":{"id":"00000000-0000-0000-0000-000000000001"},
+        "ports":[],
+        "resources":{"cpuMillicores":100,"memoryBytes":0,"diskBytes":0,"gpuMemoryBytes":0},
+        "restartPolicy":"always",
+        "secrets":[],
+        "volumes":[
+            {"id":"00000000-0000-0000-0000-000000000002"},
+            {"id":"00000000-0000-0000-0000-000000000003","destination":"/data"}
+        ],
+    });
+    assert_round_trips("PermanentContainer", &member, "service volume references");
+    let decoded: types::PermanentContainer = serde_json::from_value(member).unwrap();
+    assert_eq!(decoded.volumes[0].destination, None);
+    assert_eq!(decoded.volumes[1].destination.as_deref(), Some("/data"));
+}
+
+#[test]
 fn the_service_member_output_shape_is_generated() {
     let wire = json!({
         "member": "web-1",

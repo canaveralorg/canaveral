@@ -4738,9 +4738,10 @@ fn writable_volume_prevents_service_create_and_scale_above_one_replica() {
     let PermanentConfig::Service(service) = &mut desired.workload else {
         unreachable!()
     };
-    service.containers[0]
-        .volumes
-        .push(VolumeRef { id: id(990) });
+    service.containers[0].volumes.push(ServiceVolumeRef {
+        id: id(990),
+        destination: None,
+    });
     let mutation = |spec| create(object, spec, PermanentManager::Direct);
     assert_eq!(
         run(&mut tx, command(owner, 1, None, mutation(desired.clone()))),
@@ -4774,11 +4775,15 @@ fn service_rejects_repeated_writable_volume_ids_on_create_and_edit() {
         let PermanentConfig::Service(service) = &mut desired.workload else {
             unreachable!()
         };
-        let first = VolumeRef { id: id(990) };
-        service.containers[0].volumes.push(first);
-        service.containers[1]
-            .volumes
-            .push(VolumeRef { id: id(991) });
+        let first = ServiceVolumeRef {
+            id: id(990),
+            destination: None,
+        };
+        service.containers[0].volumes.push(first.clone());
+        service.containers[1].volumes.push(ServiceVolumeRef {
+            id: id(991),
+            destination: None,
+        });
 
         // Repeat a writer either in the same member or in its sibling.
         let mut repeated = desired.clone();
@@ -4802,6 +4807,89 @@ fn service_rejects_repeated_writable_volume_ids_on_create_and_edit() {
             Applied::Rejected(ErrorCode::InvalidRequest)
         );
         assert_eq!(permanent::row(&tx, object).ok(), Some(created));
+    }
+}
+
+#[test]
+fn service_volume_destinations_are_scoped_to_each_member_on_create_and_edit() {
+    let reference = |number, path: &str| ServiceVolumeRef {
+        id: id(number),
+        destination: Some(path.to_owned()),
+    };
+    let mut desired = spec(PermanentKind::Service, 20).with_replica_count(1);
+    let PermanentConfig::Service(service) = &mut desired.workload else {
+        unreachable!()
+    };
+    // Both members have a /data directory, backed by different volumes.
+    service.containers[0].volumes = vec![reference(990, "/data")];
+    service.containers[1].volumes = vec![reference(991, "/data")];
+    let longest = format!("/{}", "v".repeat(63));
+    service.containers[1].volumes.push(reference(992, &longest));
+    for path in [
+        "",
+        "/",
+        "/data",
+        "/proc",
+        "/etc",
+        "/var",
+        "/run",
+        "/Data",
+        "/0",
+        "data",
+        "/a/b",
+        "/..",
+        "/a\0",
+        &format!("{longest}a"),
+    ] {
+        let (mut tx, _, owner, project) = fixture_with_project();
+        let object = object(project, PermanentKind::Service, 1_303);
+        let mut invalid = desired.clone();
+        let PermanentConfig::Service(service) = &mut invalid.workload else {
+            unreachable!()
+        };
+        service.containers[0].volumes.push(reference(993, path));
+        let edit = patch_spec(
+            object,
+            serde_json::json!({"workload":{"config":{"containers":service.containers}}}),
+        );
+        let mutation = |spec| create(object, spec, PermanentManager::Direct);
+        assert_eq!(
+            run(&mut tx, command(owner, 1, None, mutation(invalid))),
+            Applied::Rejected(ErrorCode::InvalidRequest),
+            "create with {path:?}",
+        );
+        let created = resource_reply(run(
+            &mut tx,
+            command(owner, 2, None, mutation(desired.clone())),
+        ));
+        assert_eq!(created.spec, desired);
+        assert_eq!(
+            run(&mut tx, command(owner, 3, Some(created.version), edit)),
+            Applied::Rejected(ErrorCode::InvalidRequest),
+            "edit with {path:?}",
+        );
+        assert_eq!(permanent::row(&tx, object).ok(), Some(created));
+    }
+}
+
+#[test]
+fn service_volume_destination_changes_launch_identity_and_keeps_id_only_writes() {
+    let mut wire =
+        serde_json::to_value(spec(PermanentKind::Service, 20).with_replica_count(1)).unwrap();
+    let volumes = "/workload/config/containers/0/volumes";
+    *wire.pointer_mut(volumes).unwrap() = serde_json::json!([{"id":id(990)}]);
+    let old = PermanentSpec::decode_write(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&old).unwrap(), wire);
+    let images = ServiceImages::new();
+    let mut previous = container_launch_digest(&old, &images);
+    for path in ["/data", "/data-2"] {
+        wire.pointer_mut(volumes).unwrap()[0]["destination"] = serde_json::json!(path);
+        let pinned = PermanentSpec::decode_write(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&pinned).unwrap(), wire);
+        assert_eq!(pinned.volume_ids(), old.volume_ids());
+        let digest = container_launch_digest(&pinned, &images);
+        assert_ne!(digest, previous);
+        previous = digest;
     }
 }
 

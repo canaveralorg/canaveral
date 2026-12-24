@@ -1098,14 +1098,12 @@ impl Replication {
     async fn write_with_index(&self, prepared: Prepared) -> io::Result<(u64, Outcome)> {
         self.require_voter().await?;
         // A new command never takes the rule of an earlier entry.
-        let Prepared::Command {
-            command,
-            rules: canaveral_domain::ProjectRules::OwnersBuild,
-            ..
-        } = &prepared
-        else {
+        let Prepared::Command { command, rules, .. } = &prepared else {
             return Err(refused());
         };
+        if *rules != canaveral_domain::CommandRules::current(command) {
+            return Err(refused());
+        }
         if self.requires_leader_proof(command) {
             return Err(refused());
         }

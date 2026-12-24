@@ -5,8 +5,8 @@ use super::*;
 use crate::format::{before_gate, SCHEMA_VERSION, SNAPSHOT_FORMAT};
 use crate::raft::Prepared;
 use canaveral_domain::{
-    ImageRef, PermanentConfig, PermanentManager, PermanentSpec, PermanentState, ProjectRole,
-    ProjectRules, Resources, RestartPolicy, ServiceContainer, ServiceSpec,
+    CommandRules, ImageRef, PermanentConfig, PermanentManager, PermanentSpec, PermanentState,
+    ProjectRole, Resources, RestartPolicy, ServiceContainer, ServiceSpec,
 };
 
 const MEMBER: Uuid = Uuid::from_u128(810);
@@ -169,7 +169,7 @@ pub(crate) fn earlier_entry(command: Command) -> Prepared {
     Prepared::Command {
         command: Box::new(command),
         forwarded_by: None,
-        rules: ProjectRules::MembersBuild,
+        rules: CommandRules::MembersBuild,
     }
 }
 

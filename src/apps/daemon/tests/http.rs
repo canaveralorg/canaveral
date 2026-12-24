@@ -6787,6 +6787,15 @@ async fn volume_cli_uses_project_versions_and_watch() {
 
 #[tokio::test]
 async fn service_cli_keeps_the_local_volume_reference_across_edits() {
+    check_service_cli_volume(None).await;
+}
+
+#[tokio::test]
+async fn service_cli_preserves_an_explicit_volume_destination_across_edits() {
+    check_service_cli_volume(Some("/data")).await;
+}
+
+async fn check_service_cli_volume(destination: Option<&str>) {
     let f = Fixture::build().await;
     let server = f.serve().await;
     let directory = tempfile::tempdir().unwrap();
@@ -6817,7 +6826,10 @@ async fn service_cli_keeps_the_local_volume_reference_across_edits() {
     assert_eq!(created["spec"], spec);
 
     let mut service_spec = json!(permanent_spec(PermanentKind::Service));
-    let references = json!([{"id":volume}]);
+    let mut references = json!([{"id":volume}]);
+    if let Some(path) = destination {
+        references[0]["destination"] = json!(path);
+    }
     let container = &mut service_spec["workload"]["config"]["containers"][0];
     container["volumes"] = references.clone();
     std::fs::write(file, service_spec.to_string()).unwrap();
@@ -6829,8 +6841,24 @@ async fn service_cli_keeps_the_local_volume_reference_across_edits() {
     .await;
     assert_eq!(bound.pointer(path), Some(&references));
 
-    // A replacement service generation must retain both the volume ID and
-    // the deletion guard even before a worker has picked up the service.
+    let service_path = format!("{}/services/{service}", f.project_path());
+    for bad in [json!("/proc"), json!("/a/b"), json!(null)] {
+        let mut containers = service_spec["workload"]["config"]["containers"].clone();
+        containers[0]["volumes"][0]["destination"] = bad;
+        server
+            .send(
+                Method::PATCH,
+                &service_path,
+                owner,
+                Some(json!({"spec":{"workload":{"config":{"containers":containers}}}})),
+                Some(1),
+            )
+            .await
+            .code(ErrorCode::InvalidRequest);
+    }
+
+    // A replacement generation must retain the reference and the deletion
+    // guard even before a worker has picked up the service.
     std::fs::write(file, json!({"name":"replacement"}).to_string()).unwrap();
     let edit = [
         "service",
@@ -6853,6 +6881,31 @@ async fn service_cli_keeps_the_local_volume_reference_across_edits() {
     assert_eq!(run("volume", &["show", &volume]).await, created);
 
     let mut containers = service_spec["workload"]["config"]["containers"].clone();
+    containers[0]["volumes"][0]["destination"] = json!("/data-2");
+    let update = json!({"spec":{"workload":{"config":{"containers":containers}}}});
+    let op = Uuid::new_v4();
+    let change_path = || {
+        server.send_id(
+            Method::PATCH,
+            &service_path,
+            owner,
+            Some(update.clone()),
+            Some(2),
+            op,
+        )
+    };
+    let accepted = change_path().await;
+    accepted.assert_status(200);
+    let replayed = change_path().await;
+    assert_eq!(replayed.bytes, accepted.bytes);
+    assert_eq!(replayed.headers["etag"], accepted.headers["etag"]);
+    let moved = accepted.json();
+    assert_eq!(moved["generation"], 3);
+    let expected = json!([{"id":volume, "destination":"/data-2"}]);
+    assert_eq!(moved.pointer(path), Some(&expected));
+    let shown = run("permanent", &["service", "show", &service]).await;
+    assert_eq!(shown.pointer(path), Some(&expected));
+
     containers[0]["volumes"] = json!([]);
     let patch = json!({"workload":{"config":{"containers":containers}}});
     std::fs::write(file, patch.to_string()).unwrap();
@@ -6861,7 +6914,7 @@ async fn service_cli_keeps_the_local_volume_reference_across_edits() {
         "edit",
         &service,
         "--version",
-        "2",
+        "3",
         "--spec",
         file,
     ];

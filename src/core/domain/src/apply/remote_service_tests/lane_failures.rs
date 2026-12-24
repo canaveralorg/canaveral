@@ -453,7 +453,10 @@ fn remote_endpoint_page_withholds_a_replica_without_ready_volume_access() {
     let PermanentConfig::Service(spec) = &mut resource.spec.workload else {
         unreachable!()
     };
-    spec.containers[0].volumes.push(VolumeRef { id: id(7_000) });
+    spec.containers[0].volumes.push(ServiceVolumeRef {
+        id: id(7_000),
+        destination: None,
+    });
     for index in [
         object,
         obj(

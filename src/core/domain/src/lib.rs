@@ -20,7 +20,7 @@ mod store;
 mod wire;
 
 pub use apply::{
-    apply, apply_under, ingress_limits, read_view, scan_changes, validate_setup_note,
+    apply, apply_under, ingress_limits, read_view, scan_changes, validate_setup_note, CommandRules,
     LeaseCredential, Maintenance, ReceiptQueue, PRUNE_LIMIT, RECEIPT_QUOTA, RECEIPT_REPLAY_WINDOW,
 };
 // The record layout is public only as `canaveral_domain::persistence::*`.
@@ -98,11 +98,12 @@ pub use cluster_records::{
 };
 pub use container::{
     absolute_guest_path, container_launch_digest, plan_visit, process_arguments_valid,
-    process_items_valid, slot_withdrawing, HealthCheck, RegistryBlob, RegistryImageDescriptor,
-    RegistryPlatform, RegistryRepository, RestartPolicy, ServiceContainer, ServiceEndpoint,
-    ServiceEndpointCursor, ServiceEndpointPage, ServiceImages, ServicePort, ServiceProbeReport,
-    ServiceSpec, VisitAction, VisitPlacement, MAX_SERVICE_CONTAINERS, MAX_SERVICE_REPLICAS,
-    SERVICE_ENDPOINT_CONSUMER_MARGIN_SECONDS, SERVICE_OBSERVATION_STALE_SECONDS,
+    process_items_valid, service_volume_destination_valid, slot_withdrawing, HealthCheck,
+    RegistryBlob, RegistryImageDescriptor, RegistryPlatform, RegistryRepository, RestartPolicy,
+    ServiceContainer, ServiceEndpoint, ServiceEndpointCursor, ServiceEndpointPage, ServiceImages,
+    ServicePort, ServiceProbeReport, ServiceSpec, ServiceVolumeRef, VisitAction, VisitPlacement,
+    MAX_SERVICE_CONTAINERS, MAX_SERVICE_REPLICAS, SERVICE_ENDPOINT_CONSUMER_MARGIN_SECONDS,
+    SERVICE_OBSERVATION_STALE_SECONDS,
 };
 pub use mesh_authority::{MeshFences, MeshReadBack, MeshRevision, MeshRevocation};
 pub use model::{

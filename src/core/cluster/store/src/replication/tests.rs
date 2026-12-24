@@ -4334,7 +4334,7 @@ async fn replicated_start_checks_provisioning() {
 
 #[test]
 fn an_entry_carries_the_project_rule_it_was_proposed_under() {
-    use canaveral_domain::ProjectRules;
+    use canaveral_domain::CommandRules;
     let command = edit(1);
     let bare = serde_json::to_value(&command).unwrap();
     let peer = PeerIdentity {
@@ -4346,21 +4346,21 @@ fn an_entry_carries_the_project_rule_it_was_proposed_under() {
     let peer_value = serde_json::to_value(peer).unwrap();
     for (encoded, origin, expected) in [
         // The encodings from before schema 58 keep the earlier rule.
-        (bare.clone(), None, ProjectRules::MembersBuild),
+        (bare.clone(), None, CommandRules::MembersBuild),
         (
             serde_json::json!({"forwarded_by": peer_value, "command": bare}),
             Some(peer),
-            ProjectRules::MembersBuild,
+            CommandRules::MembersBuild,
         ),
         (
             serde_json::json!({"owners_build": {"command": bare}}),
             None,
-            ProjectRules::OwnersBuild,
+            CommandRules::OwnersBuild,
         ),
         (
             serde_json::json!({"owners_build": {"forwarded_by": peer_value, "command": bare}}),
             Some(peer),
-            ProjectRules::OwnersBuild,
+            CommandRules::OwnersBuild,
         ),
     ] {
         let decoded: Prepared = serde_json::from_value(encoded.clone()).unwrap();
@@ -4384,7 +4384,7 @@ fn an_entry_carries_the_project_rule_it_was_proposed_under() {
         (Prepared::proposed(command.clone(), Some(peer)), Some(peer)),
     ] {
         assert!(
-            matches!(new, Prepared::Command { forwarded_by, rules: ProjectRules::OwnersBuild, .. } if forwarded_by == origin)
+            matches!(new, Prepared::Command { forwarded_by, rules: CommandRules::OwnersBuild, .. } if forwarded_by == origin)
         );
     }
     // A rule this version does not know is refused, not read as an earlier one.

@@ -1399,8 +1399,9 @@ fn migrate(
             // Format 56 gates noninitial epochs and maintenance activations.
             // Format 57 gates managed database declarations and bindings.
             // Format 58 gates the rule that only project owners build.
+            // Format 59 gates service volume destinations.
             // None of them changes the SQLite tables.
-            56..=58 => {
+            56..=59 => {
                 snapshot::migrate_snapshot_format(&tx, directory)
                     .map_err(|_| OpenError::InvalidSchema)?;
             }

@@ -7423,7 +7423,7 @@ pub struct PermanentContainer {
     pub resources: PermanentResourceAmounts,
     pub restart_policy: PermanentRestartPolicy,
     pub secrets: Vec<SecretRef>,
-    pub volumes: Vec<VolumeRef>,
+    pub volumes: Vec<ServiceVolumeRef>,
 }
 
 impl Validate for PermanentContainer {
@@ -9621,6 +9621,23 @@ impl Validate for ServiceStreamTail {
         validate::field(&self.text, "text", &[Check::MaxLength(4096)])?;
         self.text.validate().map_err(|e| e.within("text"))?;
         self.truncated.validate().map_err(|e| e.within("truncated"))?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceVolumeRef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    pub id: Id,
+}
+
+impl Validate for ServiceVolumeRef {
+    fn validate(&self) -> Result<(), Invalid> {
+        validate::field(&self.destination, "destination", &[Check::MinLength(2), Check::MaxLength(64), Check::Pattern("^/[a-z][a-z0-9-]{0,62}$")])?;
+        self.destination.validate().map_err(|e| e.within("destination"))?;
+        self.id.validate().map_err(|e| e.within("id"))?;
         Ok(())
     }
 }

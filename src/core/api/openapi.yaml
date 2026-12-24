@@ -4183,7 +4183,7 @@ components:
           type: array
         volumes:
           items:
-            $ref: '#/components/schemas/VolumeRef'
+            $ref: '#/components/schemas/ServiceVolumeRef'
           maxItems: 8
           minItems: 0
           type: array
@@ -5388,6 +5388,20 @@ components:
       required:
       - text
       - truncated
+      type: object
+    ServiceVolumeRef:
+      additionalProperties: false
+      properties:
+        destination:
+          description: A top-level directory inside this container, such as /data. System directories are reserved. Each destination must be unique within the container. Omitting it records only the volume ID and selects no default path.
+          maxLength: 64
+          minLength: 2
+          pattern: ^/[a-z][a-z0-9-]{0,62}$
+          type: string
+        id:
+          $ref: '#/components/schemas/Id'
+      required:
+      - id
       type: object
     ServiceWrite:
       additionalProperties: false

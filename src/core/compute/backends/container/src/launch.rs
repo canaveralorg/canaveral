@@ -4,8 +4,11 @@
 
 use crate::registry::{ImageProcessRefusal, PulledImage};
 use crate::{ContainerSpec, Limits, Port, Protocol, ReplicaSpec, VolumeMount};
-use canaveral_domain::ServiceSpec;
-use std::{borrow::Cow, collections::BTreeMap};
+use canaveral_domain::{service_volume_destination_valid, ServiceSpec};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 use uuid::Uuid;
 
 /// Why a service replica cannot be launched as specified.
@@ -35,7 +38,8 @@ pub fn replica_spec(
 }
 
 /// Translate a service using the writable mounts already bound for this
-/// replica. Every declared volume must have exactly one binding.
+/// replica. Every declared volume must have exactly one binding that
+/// honors its destination. An ID alone never synthesizes a binding.
 pub fn replica_spec_with_volumes(
     service: &ServiceSpec,
     images: &BTreeMap<Uuid, PulledImage>,
@@ -47,14 +51,25 @@ pub fn replica_spec_with_volumes(
         if !member.secrets.is_empty() || member.resources.gpu_memory_bytes != 0 {
             return Err(LaunchRefusal::AttachedInputs);
         }
+        let mut destinations = BTreeSet::new();
         let volumes = member
             .volumes
             .iter()
             .map(|volume| {
-                mounted
+                let mount = mounted
                     .remove(&volume.id)
-                    .filter(|mount| !mount.read_only)
-                    .ok_or(LaunchRefusal::AttachedInputs)
+                    .ok_or(LaunchRefusal::AttachedInputs)?;
+                if mount.read_only
+                    || !service_volume_destination_valid(&mount.destination)
+                    || volume
+                        .destination
+                        .as_ref()
+                        .is_some_and(|path| path != &mount.destination)
+                    || !destinations.insert(mount.destination.clone())
+                {
+                    return Err(LaunchRefusal::AttachedInputs);
+                }
+                Ok(mount)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let image = images
@@ -115,7 +130,8 @@ mod tests {
     use super::*;
     use crate::registry::{fixture_image_with_process, ImageProcess, RegistryProject};
     use canaveral_domain::{
-        ImageRef, Resources, RestartPolicy, SecretRef, ServiceContainer, ServicePort, VolumeRef,
+        ImageRef, Resources, RestartPolicy, SecretRef, ServiceContainer, ServicePort,
+        ServiceVolumeRef,
     };
 
     const IMAGE: Uuid = Uuid::from_u128(7);
@@ -201,8 +217,9 @@ mod tests {
     #[test]
     fn attached_inputs_are_refused_before_the_image_is_needed() {
         let mut with_volume = member("web");
-        with_volume.volumes.push(VolumeRef {
+        with_volume.volumes.push(ServiceVolumeRef {
             id: Uuid::from_u128(3),
+            destination: None,
         });
         let mut with_secret = member("web");
         with_secret.secrets.push(SecretRef {
@@ -222,7 +239,10 @@ mod tests {
     fn a_replica_uses_exactly_one_writable_binding_per_declared_volume() {
         let volume_id = Uuid::from_u128(3);
         let mut web = member("web");
-        web.volumes.push(VolumeRef { id: volume_id });
+        web.volumes.push(ServiceVolumeRef {
+            id: volume_id,
+            destination: None,
+        });
         let spec = service(vec![web.clone(), member("worker")]);
         let images = images(Ok(process()));
         let mount = VolumeMount {
@@ -260,10 +280,64 @@ mod tests {
     }
 
     #[test]
+    fn a_binding_must_match_the_declared_guest_destination() {
+        let volume_id = Uuid::from_u128(3);
+        let mut web = member("web");
+        web.volumes.push(ServiceVolumeRef {
+            id: volume_id,
+            destination: Some("/data".into()),
+        });
+        let images = images(Ok(process()));
+        let mount = |destination: &str| VolumeMount {
+            attachment: crate::AttachmentId(Uuid::from_u128(8).try_into().unwrap()),
+            destination: destination.into(),
+            read_only: false,
+        };
+        let launch = |member, bindings| {
+            replica_spec_with_volumes(&service(vec![member]), &images, 64, bindings)
+        };
+        let bound = |path| BTreeMap::from([(volume_id, mount(path))]);
+        let replica = launch(web.clone(), bound("/data")).unwrap();
+        assert_eq!(replica.containers[0].volumes, vec![mount("/data")]);
+        for bindings in [
+            BTreeMap::new(),
+            bound("/other"),
+            BTreeMap::from([(Uuid::from_u128(4), mount("/data"))]),
+        ] {
+            assert_eq!(
+                launch(web.clone(), bindings).err(),
+                Some(LaunchRefusal::AttachedInputs)
+            );
+        }
+        // A legacy ID-only reference cannot take the same destination.
+        let mut conflict = web.clone();
+        let other_id = Uuid::from_u128(5);
+        conflict.volumes.push(ServiceVolumeRef {
+            id: other_id,
+            destination: None,
+        });
+        let mut bindings = bound("/data");
+        let mut other = mount("/data");
+        other.attachment = crate::AttachmentId(Uuid::from_u128(9).try_into().unwrap());
+        bindings.insert(other_id, other);
+        assert_eq!(
+            launch(conflict, bindings).err(),
+            Some(LaunchRefusal::AttachedInputs)
+        );
+
+        web.volumes[0].destination = Some("/proc".into());
+        assert_eq!(
+            launch(web, bound("/proc")).err(),
+            Some(LaunchRefusal::AttachedInputs)
+        );
+    }
+
+    #[test]
     fn a_missing_image_names_the_first_member_that_needs_it() {
         let mut later = member("worker");
-        later.volumes.push(VolumeRef {
+        later.volumes.push(ServiceVolumeRef {
             id: Uuid::from_u128(3),
+            destination: None,
         });
         // Members are checked in order: the first one's image is missing
         // before the second one's attached inputs are seen.

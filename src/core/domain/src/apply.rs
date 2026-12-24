@@ -32,7 +32,9 @@ mod storage;
 pub use maintenance::{
     Maintenance, PruneTarget, ReceiptQueue, PRUNE_LIMIT, RECEIPT_QUOTA, RECEIPT_REPLAY_WINDOW,
 };
-use mutation::{mutation_access, prepare, LeaseGeneration, Plan};
+#[cfg(test)]
+use mutation::prepare;
+use mutation::{mutation_access, LeaseGeneration, Plan};
 // Identity's names stay reachable under `apply` so sibling modules keep compiling
 // unchanged.
 pub(crate) use endpoint_projection::project_endpoint_aliases;
@@ -797,18 +799,59 @@ fn hand_lease_generations(plan: &mut Plan, identity: Identity) {
     }
 }
 
-pub fn apply(tx: &mut impl Transaction, command: Command) -> StorageResult<Outcome> {
-    apply_under(tx, command, ProjectRules::OwnersBuild)
+/// The rule comes from the log entry, never from a voter's upgrade time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandRules {
+    MembersBuild,
+    OwnersBuild,
+    /// An owner edit that recognizes service volume destinations.
+    ServiceEdit,
 }
 
-/// Applies a logged command under the project rule it was logged with, so an
+impl CommandRules {
+    /// Only edits carry an untyped patch. Creates already have a typed spec.
+    pub fn current(Command::V2(command): &Command) -> Self {
+        Self::for_mutation(command)
+    }
+
+    fn for_mutation(command: &CommandV2) -> Self {
+        match command.mutation {
+            Mutation::EditPermanent { object, .. }
+                if matches!(
+                    object.collection,
+                    Collection::Permanent {
+                        resource_kind: PermanentKind::Service,
+                        ..
+                    }
+                ) =>
+            {
+                Self::ServiceEdit
+            }
+            _ => Self::OwnersBuild,
+        }
+    }
+
+    fn project_rules(self) -> ProjectRules {
+        match self {
+            Self::MembersBuild => ProjectRules::MembersBuild,
+            Self::OwnersBuild | Self::ServiceEdit => ProjectRules::OwnersBuild,
+        }
+    }
+}
+
+pub fn apply(tx: &mut impl Transaction, command: Command) -> StorageResult<Outcome> {
+    let rules = CommandRules::current(&command);
+    apply_under(tx, command, rules)
+}
+
+/// Applies a logged command under the rules it was logged with, so an
 /// entry gives the result it was acknowledged with whenever it is replayed.
 /// `rules` must come from the log entry alone: every voter has to choose the
-/// same one. New commands always take [`ProjectRules::OwnersBuild`].
+/// same one. New proposals use [`CommandRules::current`].
 pub fn apply_under(
     tx: &mut impl Transaction,
     Command::V2(mut command): Command,
-    rules: ProjectRules,
+    rules: CommandRules,
 ) -> StorageResult<Outcome> {
     let at = maintenance::clock(tx)?.at;
     if let Mutation::AdvanceClock {
@@ -1020,9 +1063,10 @@ fn replay(reader: &impl Reader, command: &CommandV2) -> Decision<Option<Outcome>
 fn apply_command(
     tx: &mut impl Transaction,
     command: &CommandV2,
-    rules: ProjectRules,
+    rules: CommandRules,
 ) -> Decision<Outcome> {
-    let (identity, receipt_key, binding_replay) = match settle(tx, command, rules)? {
+    let (identity, receipt_key, binding_replay) = match settle(tx, command, rules.project_rules())?
+    {
         Settled::Replay(outcome) => return Ok(outcome),
         Settled::New {
             identity,
@@ -1053,7 +1097,7 @@ fn apply_command(
     let command = normalised.as_ref().unwrap_or(command);
     let mut plan = match binding_replay {
         Some(Outcome::V1(applied)) => Plan::new(applied),
-        None => match prepare(tx, identity, command) {
+        None => match mutation::prepare_under(tx, identity, command, rules) {
             Ok(plan) => plan,
             // A stale claim must leave its operation ID available for re-proposal.
             Err(

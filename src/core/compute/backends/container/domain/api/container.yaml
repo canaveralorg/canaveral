@@ -286,6 +286,18 @@ components:
       properties:
         name: { type: string, minLength: 1, maxLength: 63, pattern: "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$" }
         port: { type: integer, minimum: 1, maximum: 65535 }
+    ServiceVolumeRef:
+      type: object
+      additionalProperties: false
+      required: [ id ]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        destination:
+          description: A top-level directory inside this container, such as /data. System directories are reserved. Each destination must be unique within the container. Omitting it records only the volume ID and selects no default path.
+          type: string
+          minLength: 2
+          maxLength: 64
+          pattern: "^/[a-z][a-z0-9-]{0,62}$"
     PermanentContainer:
       type: object
       required: [ name, image, resources, ports, restartPolicy, volumes, secrets ]
@@ -305,7 +317,7 @@ components:
         restartPolicy: { $ref: "#/components/schemas/PermanentRestartPolicy" }
         volumes:
           type: array
-          items: { $ref: "#/components/schemas/VolumeRef" }
+          items: { $ref: "#/components/schemas/ServiceVolumeRef" }
           minItems: 0
           maxItems: 8
         secrets:

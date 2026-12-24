@@ -13392,6 +13392,24 @@ coverage:
           - canaveral_domain::apply::cluster_tests::permanent_tests::service_rejects_repeated_writable_volume_ids_on_create_and_edit
           - canaveral_domain::apply::cluster_tests::permanent_tests::writable_volume_prevents_service_create_and_scale_above_one_replica
   - capabilities:
+      - feature:service-volume-guest-destination
+    checks:
+      - job: core/sdk
+        tests:
+          - types::service_volume_paths_round_trip_alongside_id_only_references
+      - job: core/foundation
+        tests:
+          - http::service_cli_keeps_the_local_volume_reference_across_edits
+          - http::service_cli_preserves_an_explicit_volume_destination_across_edits
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::tests::old_readers::service_volume_edits_replay_the_rule_of_the_original_entry
+          - canaveral_domain::apply::cluster_tests::permanent_tests::service_volume_destinations_are_scoped_to_each_member_on_create_and_edit
+          - canaveral_domain::apply::cluster_tests::permanent_tests::service_volume_destination_changes_launch_identity_and_keeps_id_only_writes
+      - job: core/container
+        tests:
+          - canaveral_container::launch::tests::a_binding_must_match_the_declared_guest_destination
+  - capabilities:
       - feature:service-replica-snapshot-restoration
     checks:
       - job: core/foundation-store
