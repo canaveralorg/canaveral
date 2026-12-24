@@ -134,10 +134,8 @@ struct Daemon {
 }
 
 fn replication_address() -> SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
+    let [listener] = voter_ports::reserve();
+    listener.local_addr().unwrap()
 }
 
 impl Daemon {
@@ -1461,10 +1459,7 @@ async fn provisioned_replica_refuses_to_bootstrap_after_database_loss() {
         assert!(!state.join("control-ca.json").exists());
         assert!(!state.join("store/state.sqlite3").exists());
     }
-    let bind = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let bind = replication_address();
     let process = Daemon::command(&work, 0)
         .args(["--replication-bind", &bind.to_string()])
         .spawn()
