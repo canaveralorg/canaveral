@@ -5,10 +5,10 @@ use super::{
 };
 use canaveral_container::{MemberName, VolumeMount};
 use canaveral_domain::{
-    service_volume_destination_valid, ErrorCode, PermanentConfig, PermanentExecution,
-    PermanentWork, QueryKind, Store, StoreError, View, VolumeAccess,
+    service_volume_destination_valid, volume_object, ErrorCode, Object, PermanentConfig,
+    PermanentWork, QueryKind, ReportPermit, Store, StoreError, View, VolumeAccess,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 /// One replica's slots, retained by its executor from the first prepare
@@ -35,17 +35,19 @@ impl<H> ServiceVolumeSet<H> {
         }
     }
 
-    fn check_slots<T>(&self, view: &PermanentExecution) -> Result<(), ServiceVolumeStep<T>> {
-        if view.permit != Some(self.work.permit)
-            || view.resource.generation != self.work.generation()
-            || self.slots.iter().any(|slot| slot.work != self.work)
+    fn check_slots<T>(
+        &self,
+        permit: Option<ReportPermit>,
+        expected: impl IntoIterator<Item = Object>,
+    ) -> Result<(), ServiceVolumeStep<T>> {
+        if permit != Some(self.work.permit) || self.slots.iter().any(|slot| slot.work != self.work)
         {
             return Err(ServiceVolumeStep::Rejected(ErrorCode::PermanentReportStale));
         }
-        let mut ids = view.resource.spec.volume_ids();
+        let mut objects: BTreeSet<_> = expected.into_iter().collect();
         if self.slots.is_empty()
-            || !self.slots.iter().all(|slot| ids.remove(&slot.object.id))
-            || !ids.is_empty()
+            || !self.slots.iter().all(|slot| objects.remove(&slot.object))
+            || !objects.is_empty()
         {
             return Err(ServiceVolumeStep::Held(VolumeHold::Attachment));
         }
@@ -80,10 +82,16 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
             Ok(_) => return Err(StoreError::Corrupt.into()),
             Err(code) => return Ok(Rejected(code)),
         };
-        if !view.runnable {
+        if !view.runnable || view.resource.generation != work.generation() {
             return Ok(Rejected(ErrorCode::PermanentReportStale));
         }
-        if let Err(step) = set.check_slots(&view) {
+        let requested = view
+            .resource
+            .spec
+            .volume_ids()
+            .into_iter()
+            .map(|id| volume_object(view.resource.project, id));
+        if let Err(step) = set.check_slots(view.permit, requested) {
             return Ok(step);
         }
         if let VolumeAccess::Blocked(code) = view.volumes.access {
@@ -170,9 +178,9 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
             return Ok(Rejected(ErrorCode::VolumeReportAuthority));
         }
         if set.phase == Phase::Unchecked {
-            // A stop can race the first prepare. Verify the complete
-            // original set without requiring a runnable permit or usable
-            // mount paths. Each slot still needs its own detach authority.
+            // An edit can stop the permit before the first prepare.
+            // Check the grants it still holds, even if the new spec names
+            // different volumes. Each slot still needs detach authority.
             let query = QueryKind::PermanentExecution {
                 object: work.object,
                 replica: work.replica,
@@ -182,7 +190,7 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
                 Ok(_) => return Err(StoreError::Corrupt.into()),
                 Err(code) => return Ok(Rejected(code)),
             };
-            if let Err(step) = set.check_slots(&view) {
+            if let Err(step) = set.check_slots(view.permit, view.granted_volumes) {
                 return Ok(step);
             }
             if view.runnable {

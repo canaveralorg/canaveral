@@ -183,6 +183,13 @@ impl Fixture {
                 },
             },
             restart_due: false,
+            granted_volumes: state
+                .copy
+                .attachment
+                .filter(|a| a.work == self.work)
+                .map(|_| self.object)
+                .into_iter()
+                .collect(),
         }))
     }
 }

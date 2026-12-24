@@ -858,6 +858,18 @@ fn volume_observations_retain_ownership_and_the_confirmed_detach_releases_it() {
     put_node(&mut f.tx, host);
     let object = f.workload(volume, 1);
     let work = f.grant(object, 0);
+    let granted = |f: &Volumes, node| {
+        let View::PermanentExecution(view) = read_as(
+            &f.tx,
+            Actor::Node(node),
+            QueryKind::PermanentExecution { object, replica: 0 },
+        )
+        .unwrap() else {
+            panic!("missing service execution");
+        };
+        view.granted_volumes
+    };
+    assert!(granted(&f, HOST).is_empty());
     assert_eq!(
         f.send(
             Actor::Node(HOST),
@@ -870,6 +882,8 @@ fn volume_observations_retain_ownership_and_the_confirmed_detach_releases_it() {
         f.volume(volume).conditions,
         [VolumeCondition::AttachmentPending]
     );
+    assert_eq!(granted(&f, HOST), [volume]);
+    assert!(granted(&f, SECOND).is_empty());
     f.begin(
         volume,
         VolumeOperation::Attach {
@@ -965,6 +979,7 @@ fn volume_observations_retain_ownership_and_the_confirmed_detach_releases_it() {
     ));
 
     assert!(f.copy(volume).attachment.is_none());
+    assert!(granted(&f, HOST).is_empty());
     assert!(!engine_floor(&f, HOST, volume).unwrap().attach_authorized);
     f.begin(volume, VolumeOperation::Observe);
     f.complete(

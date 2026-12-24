@@ -839,6 +839,59 @@ async fn stop_before_prepare_closes_only_the_complete_unused_set() {
     assert_eq!(owner_of(&f, data).await, None);
 }
 
+#[tokio::test]
+async fn an_edit_before_prepare_releases_the_original_grants() {
+    let (f, mut host, work, cache) = two_volumes("main").await;
+    let data = f.object.id;
+    let slot = |id| ServiceVolumeSlot::new(work, id).unwrap();
+    let never_unpin = |_| panic!("no mounts");
+    let query = QueryKind::PermanentExecution {
+        object: work.object,
+        replica: work.replica,
+    };
+    let View::PermanentExecution(view) = read(&f, Actor::Node(f.node), query).await else {
+        panic!("missing service");
+    };
+    let PermanentConfig::Service(mut service) = view.resource.spec.workload else {
+        panic!("wrong workload");
+    };
+    // The edit retires the old generation without replacing its permit.
+    // Its new spec no longer names one of the two unused grants.
+    service.containers[0].volumes.retain(|v| v.id == data);
+    commit(
+        &f.store,
+        f.owner,
+        Mutation::EditPermanent {
+            object: work.object,
+            patch: serde_json::json!({"workload":{"config":{"containers":service.containers}}}),
+            manager: PermanentManager::Direct,
+        },
+        Some(view.resource.version),
+    )
+    .await;
+    stop(&f, work).await;
+
+    // A restarted executor must not validate the new spec as the old set.
+    let mut partial = ServiceVolumeSet::new(work, vec![slot(data)]);
+    assert!(matches!(
+        host.release_service_bindings(&f.store, &mut partial, never_unpin)
+            .await
+            .unwrap(),
+        Held(VolumeHold::Attachment)
+    ));
+    assert_eq!(owner_of(&f, data).await, Some(work));
+    assert_eq!(owner_of(&f, cache).await, Some(work));
+    let mut original = ServiceVolumeSet::new(work, vec![slot(data), slot(cache)]);
+    assert!(matches!(
+        host.release_service_bindings(&f.store, &mut original, never_unpin)
+            .await
+            .unwrap(),
+        Released
+    ));
+    assert_eq!(owner_of(&f, data).await, None);
+    assert_eq!(owner_of(&f, cache).await, None);
+}
+
 struct LostCancellation<'a>(&'a MemoryStore);
 
 impl Store for LostCancellation<'_> {
