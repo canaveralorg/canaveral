@@ -13387,6 +13387,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::permanent_tests::service_limits_and_duplicate_ports_are_pinned
+          - canaveral_domain::apply::cluster_tests::permanent_tests::service_rejects_repeated_writable_volume_ids_on_create_and_edit
           - canaveral_domain::apply::cluster_tests::permanent_tests::writable_volume_prevents_service_create_and_scale_above_one_replica
   - capabilities:
       - feature:service-replica-snapshot-restoration

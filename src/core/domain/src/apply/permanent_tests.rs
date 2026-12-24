@@ -4766,6 +4766,46 @@ fn writable_volume_prevents_service_create_and_scale_above_one_replica() {
 }
 
 #[test]
+fn service_rejects_repeated_writable_volume_ids_on_create_and_edit() {
+    for member in [0, 1] {
+        let (mut tx, _, owner, project) = fixture_with_project();
+        let object = object(project, PermanentKind::Service, 1_302);
+        let mut desired = spec(PermanentKind::Service, 20).with_replica_count(1);
+        let PermanentConfig::Service(service) = &mut desired.workload else {
+            unreachable!()
+        };
+        let first = VolumeRef { id: id(990) };
+        service.containers[0].volumes.push(first);
+        service.containers[1]
+            .volumes
+            .push(VolumeRef { id: id(991) });
+
+        // Repeat a writer either in the same member or in its sibling.
+        let mut repeated = desired.clone();
+        let PermanentConfig::Service(service) = &mut repeated.workload else {
+            unreachable!()
+        };
+        service.containers[member].volumes.push(first);
+        let edit = patch_spec(
+            object,
+            serde_json::json!({"workload":{"config":{"containers":service.containers}}}),
+        );
+        let mutation = |spec| create(object, spec, PermanentManager::Direct);
+        assert_eq!(
+            run(&mut tx, command(owner, 1, None, mutation(repeated))),
+            Applied::Rejected(ErrorCode::InvalidRequest)
+        );
+
+        let created = resource_reply(run(&mut tx, command(owner, 2, None, mutation(desired))));
+        assert_eq!(
+            run(&mut tx, command(owner, 3, Some(created.version), edit)),
+            Applied::Rejected(ErrorCode::InvalidRequest)
+        );
+        assert_eq!(permanent::row(&tx, object).ok(), Some(created));
+    }
+}
+
+#[test]
 fn service_retirement_rejects_a_lower_ordinal_even_if_it_never_dispatched() {
     let (mut tx, _, owner, project) = fixture_with_project();
     let service = spec(PermanentKind::Service, 20).with_replica_count(3);
