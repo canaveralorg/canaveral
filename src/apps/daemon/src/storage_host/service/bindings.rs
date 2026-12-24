@@ -3,13 +3,16 @@ use super::{
     HostResult, ServiceVolumeAction, ServiceVolumeDriver, ServiceVolumeSlot, ServiceVolumeStep,
     StorageHost, VolumeFault, VolumeHold,
 };
-use canaveral_container::{MemberName, VolumeMount};
+use canaveral_container::MemberName;
 use canaveral_domain::{
     service_volume_destination_valid, volume_object, ErrorCode, Object, PermanentConfig,
     PermanentWork, QueryKind, ReportPermit, Store, StoreError, View, VolumeAccess,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
+
+mod discovery;
+pub use discovery::{ServiceVolumeAdmission, ServiceVolumeRuns, ServiceVolumeScan};
 
 /// One replica's slots, retained by its executor from the first prepare
 /// through confirmed release. The service spec may change while it stops.
@@ -58,13 +61,13 @@ impl<H> ServiceVolumeSet<H> {
 impl<D: ServiceVolumeDriver> StorageHost<D> {
     /// Resolve members and guest paths only from this permit's committed spec.
     /// The executor retains every slot through a pending report or failed bind.
-    pub(crate) async fn prepare_service_bindings(
+    pub(crate) async fn prepare_service_bindings<T>(
         &mut self,
         store: &impl Store,
         set: &mut ServiceVolumeSet<D::Holder>,
         mount: &D::Mount,
-        mut bind: impl FnMut(&D::Holder, &MemberName, &str) -> Result<VolumeMount, VolumeFault>,
-    ) -> HostResult<ServiceVolumeStep<BTreeMap<Uuid, VolumeMount>>> {
+        mut bind: impl FnMut(&D::Holder, &MemberName, &str) -> Result<T, VolumeFault>,
+    ) -> HostResult<ServiceVolumeStep<BTreeMap<Uuid, T>>> {
         use ServiceVolumeStep::*;
         let work = set.work;
         if work.node() != self.node {

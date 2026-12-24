@@ -4,7 +4,8 @@ use super::{
 };
 use crate::storage_host::{
     local::{diverged, fault, floors, nonzero, LocalVolumeDriver},
-    HostResult, ServiceVolumeDriver, ServiceVolumeSet, ServiceVolumeStep, StorageHost, VolumeFault,
+    HostResult, ServiceVolumeAdmission, ServiceVolumeDriver, ServiceVolumeRuns, ServiceVolumeScan,
+    ServiceVolumeSet, ServiceVolumeStep, StorageHost, VolumeFault,
 };
 use canaveral_container::{
     registry::RegistryProject, Execution, MemberName, Runtime, VerifiedTool, VolumeMount,
@@ -38,6 +39,20 @@ pub struct ServiceMount {
 }
 
 impl StorageHost<LocalVolumeDriver> {
+    /// Drive one enrolled-host page. Keep the same runs with this runtime
+    /// through launch, stop, and the final acknowledgement.
+    pub async fn scan_local_service_volumes(
+        &mut self,
+        store: &impl Store,
+        runs: &mut ServiceVolumeRuns<ServiceVolume>,
+        admission: ServiceVolumeAdmission,
+        mount: &ServiceMount,
+        runtime: &mut Runtime,
+    ) -> HostResult<ServiceVolumeScan> {
+        self.scan_service_volumes(store, runs, admission, mount, |work| unpin(runtime, work))
+            .await
+    }
+
     /// Only a complete, verified set can go to `replica_spec_with_volumes`.
     /// Keep the slots and runtime pins until confirmed destruction. Rebinding
     /// the same writer after a partial failure reuses its directory pin.
@@ -62,14 +77,16 @@ impl StorageHost<LocalVolumeDriver> {
         set: &mut ServiceVolumeSet<ServiceVolume>,
         runtime: &mut Runtime,
     ) -> HostResult<ServiceVolumeStep<()>> {
-        self.release_service_bindings(store, set, |work| {
-            runtime
-                .discard_unused_directory_bindings(execution(work)?)
-                .map(|_| ())
-                .map_err(diverged)
-        })
-        .await
+        self.release_service_bindings(store, set, |work| unpin(runtime, work))
+            .await
     }
+}
+
+fn unpin(runtime: &mut Runtime, work: PermanentWork) -> Result<(), VolumeFault> {
+    runtime
+        .discard_unused_directory_bindings(execution(work)?)
+        .map(|_| ())
+        .map_err(diverged)
 }
 
 fn execution(work: PermanentWork) -> Result<Execution, VolumeFault> {
