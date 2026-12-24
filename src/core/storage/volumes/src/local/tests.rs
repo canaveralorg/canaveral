@@ -672,6 +672,74 @@ fn disk_full_allows_detach_and_delete_and_restores_headroom() {
 }
 
 #[test]
+fn disk_full_during_grow_preserves_data_and_recovers_the_same_request() {
+    let original = 8 * BLOCK;
+    let target = 16 * BLOCK;
+    for (fault, size_at_failure) in [
+        (Hook::JournalWrite, original),
+        (Hook::Sync(FsEvent::DataSync), target),
+    ] {
+        let (_dir, engine) = fixture();
+        provision(&engine);
+        let mut holder = attach(&engine);
+        let disk = File::from(holder.disk().unwrap().try_clone_to_owned().unwrap());
+        let mut contents: Vec<u8> = (0..original).map(|i| (i % 251) as u8).collect();
+        disk.write_all_at(&contents, 0).unwrap();
+        drop(disk);
+        assert_eq!(detach(&engine, req(3, 2), &mut holder), detached(2));
+
+        let grow = req(4, 2);
+        contents.resize(target as usize, 0);
+        let check_bytes = |engine: &LocalVolumes, size: u64| {
+            let actual = std::fs::read(path(engine)).unwrap();
+            assert_eq!(actual.len(), size as usize, "{fault:?}");
+            assert!(actual == contents[..size as usize], "{fault:?}");
+        };
+        let check_ready = |engine: &LocalVolumes| {
+            let Outcome::Observed(copy) = engine.observe(grow, NO).unwrap() else {
+                panic!("expected a volume observation after {fault:?}")
+            };
+            assert_eq!(copy.state, VolumeState::Ready);
+            assert_eq!(copy.usage.unwrap().logical, size_at_failure);
+        };
+
+        // The disk is still full on the first retry. A failed intent leaves
+        // the old size usable, while a failed data flush holds the resize.
+        for _ in 0..2 {
+            engine.root.faults.borrow_mut().push(fault);
+            let error = engine.grow(grow, target, NO).unwrap_err();
+            assert!(no_space(&error), "{fault:?}: {error}");
+            assert_eq!(
+                error.to_string(),
+                io::Error::from(rustix::io::Errno::NOSPC).to_string()
+            );
+            check_bytes(&engine, size_at_failure);
+            if fault == Hook::JournalWrite {
+                check_ready(&engine);
+            } else {
+                assert!(matches!(engine.observe(grow, NO), Err(Error::Busy)));
+            }
+        }
+        let restored = reopen(&engine).unwrap();
+        check_ready(&restored);
+        check_bytes(&restored, size_at_failure);
+
+        // Recovery completes a durable intent. Only the request that failed
+        // before publication still needs a resize when the caller retries.
+        events(&restored);
+        let result = restored.grow(grow, target, NO).unwrap();
+        assert_eq!(
+            events(&restored).contains(&FsEvent::Size),
+            fault == Hook::JournalWrite
+        );
+        assert!(matches!(result, Outcome::Grown(usage, _) if usage.logical == target));
+        check_bytes(&restored, target);
+        assert_eq!(restored.grow(grow, target, NO).unwrap(), result);
+        assert!(!events(&restored).contains(&FsEvent::Size));
+    }
+}
+
+#[test]
 fn detach_writeback_errors_leave_the_copy_held() {
     for fault in [Hook::Sync(FsEvent::DataSync), Hook::MarkerSync] {
         let (_dir, engine) = fixture();

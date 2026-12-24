@@ -12174,7 +12174,9 @@ coverage:
       - feature:local-volume-disk-full-headroom
     checks:
       - job: core/storage-local
-        tests: [canaveral_volume::local::tests::disk_full_allows_detach_and_delete_and_restores_headroom]
+        tests:
+          - canaveral_volume::local::tests::disk_full_allows_detach_and_delete_and_restores_headroom
+          - canaveral_volume::local::tests::disk_full_during_grow_preserves_data_and_recovers_the_same_request
   - capabilities:
       - feature:local-volume-writeback-failure
     checks:
