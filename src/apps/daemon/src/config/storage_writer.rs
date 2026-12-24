@@ -211,6 +211,15 @@ async fn stop(f: &Fixture, work: PermanentWork) {
 
 #[tokio::test]
 async fn service_writer_changes_only_after_committed_stop_and_detach() {
+    writer_handoff(false).await;
+}
+
+#[tokio::test]
+async fn a_delayed_release_confirmation_leaves_the_replacement_writer_alone() {
+    writer_handoff(true).await;
+}
+
+async fn writer_handoff(delayed: bool) {
     let f = service_host().await;
     let mut host = Fake(FakeVolumes::default()).host(f.node);
     f.provision(&mut host).await;
@@ -270,12 +279,14 @@ async fn service_writer_changes_only_after_committed_stop_and_detach() {
             .unwrap(),
         Pending
     ));
-    assert!(matches!(
-        host.service_volume(&f.store, &mut live, Release)
-            .await
-            .unwrap(),
-        Released
-    ));
+    if !delayed {
+        assert!(matches!(
+            host.service_volume(&f.store, &mut live, Release)
+                .await
+                .unwrap(),
+            Released
+        ));
+    }
     assert!(mount.lock().unwrap().is_empty());
     assert_eq!(grant(second).await, Applied::Empty);
     assert!(matches!(
@@ -289,6 +300,16 @@ async fn service_writer_changes_only_after_committed_stop_and_detach() {
         .await
         .unwrap();
     assert!(matches!(ready, Ready((work, _, _)) if *work == second));
+    if delayed {
+        // The replacement acquired a new epoch before the old executor
+        // returned to observe its committed detach.
+        assert!(matches!(
+            host.service_volume(&f.store, &mut live, Release)
+                .await
+                .unwrap(),
+            Released
+        ));
+    }
     let stale = host
         .service_volume(&f.store, &mut live, Prepare(&mount))
         .await

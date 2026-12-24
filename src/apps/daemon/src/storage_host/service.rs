@@ -138,6 +138,22 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
             return Ok(Held(VolumeHold::Stale));
         }
         let identity = (copy.id, copy.engine_generation, copy.epoch);
+        // A successor can take the same copy between our detach report and
+        // its confirmation, including after a lost reply. Only retire a
+        // locally released writer. Never dispatch against the newer grant.
+        if releasing
+            && slot.writer.as_ref().is_some_and(|writer| {
+                let (id, generation, epoch) = writer.copy;
+                writer.state == WriterState::Released
+                    && copy.id == id
+                    && copy.engine_generation == generation
+                    && copy.epoch > epoch
+                    && copy.attachment.is_none_or(|a| a.work != slot.work)
+            })
+        {
+            slot.writer = None;
+            return Ok(Released);
+        }
         if slot
             .writer
             .as_ref()
