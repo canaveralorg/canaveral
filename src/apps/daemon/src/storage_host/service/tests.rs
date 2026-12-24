@@ -603,6 +603,45 @@ async fn confirm_restart_holds_writer(loss: LostReport) {
 }
 
 #[tokio::test]
+async fn discovery_must_still_match_the_copy_before_requesting_a_mount() {
+    let f = Fixture::new();
+    let driver = Driver::default();
+    let mut host = f.host(driver.clone());
+    let copy = f.committed.lock().unwrap().copy;
+    let expected = super::ServiceVolumeCopy {
+        object: f.object,
+        copy_id: copy.id,
+        generation: 1,
+        epoch: copy.epoch,
+    };
+    for stale in [
+        super::ServiceVolumeCopy {
+            copy_id: Uuid::nil(),
+            ..expected
+        },
+        super::ServiceVolumeCopy {
+            generation: 2,
+            ..expected
+        },
+        super::ServiceVolumeCopy {
+            epoch: copy.epoch + 1,
+            ..expected
+        },
+    ] {
+        let mut slot = f.slot();
+        slot.expected = Some(stale);
+        assert_eq!(
+            host.service_volume(&f, &mut slot, ServiceVolumeAction::Prepare(&()))
+                .await
+                .unwrap(),
+            ServiceVolumeStep::Held(VolumeHold::Stale)
+        );
+    }
+    assert_eq!(driver.0.lock().unwrap().acquired, 0);
+    assert!(f.committed.lock().unwrap().copy.dispatch.is_none());
+}
+
+#[tokio::test]
 async fn a_volume_copy_on_another_incarnation_has_no_mount_effect() {
     let f = Fixture::new();
     let driver = Driver::default();

@@ -1,16 +1,18 @@
 use super::{HostResult, StorageHost, VolumeDriver, VolumeFault, VolumeHold};
 use canaveral_domain::{
     volume_engine_id, volume_object, Applied, Collection, ErrorCode, Mutation, NodeActor, Object,
-    PermanentKind, PermanentWork, QueryKind, Store, StoreError, Version, View, VolumeAccess,
-    VolumeCopy, VolumeDispatch, VolumeEngineFloor, VolumeEvent, VolumeExposure, VolumeOperation,
-    VolumeReport, VolumeState,
+    PermanentKind, PermanentWork, QueryKind, ServiceVolumeCopy, Store, StoreError, Version, View,
+    VolumeAccess, VolumeCopy, VolumeDispatch, VolumeEngineFloor, VolumeEvent, VolumeExposure,
+    VolumeOperation, VolumeReport, VolumeState,
 };
 use uuid::Uuid;
 
 #[cfg(any(test, target_os = "linux"))]
 mod bindings;
 #[cfg(any(test, target_os = "linux"))]
-pub use bindings::ServiceVolumeSet;
+pub use bindings::{
+    ServiceVolumeAdmission, ServiceVolumeRuns, ServiceVolumeScan, ServiceVolumeSet,
+};
 
 /// The executor's volume effects. Only the live holder can mount or release
 /// a writer. Release must flush and unmount before giving up the disk lock.
@@ -49,6 +51,9 @@ pub trait ServiceVolumeDriver: VolumeDriver {
 pub struct ServiceVolumeSlot<H> {
     work: PermanentWork,
     object: Object,
+    // Discovery pins the store generation, distinct from the engine's
+    // generation held by a live writer.
+    expected: Option<ServiceVolumeCopy>,
     writer: Option<Writer<H>>,
 }
 
@@ -77,6 +82,7 @@ impl<H> ServiceVolumeSlot<H> {
         Some(Self {
             work,
             object: volume_object(project, volume_id),
+            expected: None,
             writer: None,
         })
     }
@@ -89,6 +95,7 @@ pub enum ServiceVolumeAction<'a, M> {
     Release,
 }
 
+#[derive(Debug, Eq, PartialEq)]
 pub enum ServiceVolumeStep<T> {
     Pending,
     Ready(T),
@@ -194,6 +201,14 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
                 return Ok(Released);
             }
             return Ok(Rejected(ErrorCode::VolumeWriterBusy));
+        }
+        if slot.expected.is_some_and(|expected| {
+            expected.object != object
+                || expected.copy_id != copy.id
+                || expected.generation != volume.generation
+                || expected.epoch != copy.epoch
+        }) {
+            return Ok(Held(VolumeHold::Stale));
         }
 
         let attach = VolumeOperation::Attach {

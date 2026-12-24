@@ -14,6 +14,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+#[path = "storage_volume_discovery.rs"]
+mod discovery;
+
 #[derive(Default)]
 pub struct SimulatedMounts {
     writers: Mutex<BTreeMap<Uuid, PermanentWork>>,
@@ -92,7 +95,11 @@ async fn read(f: &Fixture, actor: Actor, kind: QueryKind) -> View {
 }
 
 async fn permit(f: &Fixture, id: u128, member: &str, volumes: serde_json::Value) -> PermanentWork {
-    let node = f.node;
+    let object = create_service(f, id, member, volumes).await;
+    local_permit(f, object).await
+}
+
+async fn create_service(f: &Fixture, id: u128, member: &str, volumes: serde_json::Value) -> Object {
     let object = Object {
         collection: Collection::Permanent {
             project: f.object.collection.project().unwrap(),
@@ -122,6 +129,11 @@ async fn permit(f: &Fixture, id: u128, member: &str, volumes: serde_json::Value)
         None,
     )
     .await;
+    object
+}
+
+async fn local_permit(f: &Fixture, object: Object) -> PermanentWork {
+    let node = f.node;
     let View::CapacityLedger(ledger) =
         read(f, Actor::Internal, QueryKind::CapacityLedger { node }).await
     else {
@@ -413,6 +425,19 @@ async fn two_volumes(
     PermanentWork,
     Uuid,
 ) {
+    let (f, host, object, cache) = provision_pair(member).await;
+    let work = local_permit(&f, object).await;
+    commit(
+        &f.store,
+        Actor::Node(f.node),
+        Mutation::GrantVolumeAttachments { work },
+        None,
+    )
+    .await;
+    (f, host, work, cache)
+}
+
+async fn provision_pair(member: &str) -> (Fixture, super::StorageHost<FakeVolumes>, Object, Uuid) {
     let f = service_host().await;
     let mut host = Fake(FakeVolumes::default()).host(f.node);
     f.provision(&mut host).await;
@@ -443,7 +468,7 @@ async fn two_volumes(
             ..
         }
     ));
-    let work = permit(
+    let service = create_service(
         &f,
         30,
         member,
@@ -452,14 +477,7 @@ async fn two_volumes(
         ]),
     )
     .await;
-    commit(
-        &f.store,
-        Actor::Node(f.node),
-        Mutation::GrantVolumeAttachments { work },
-        None,
-    )
-    .await;
-    (f, host, work, cache)
+    (f, host, service, cache)
 }
 
 #[tokio::test]

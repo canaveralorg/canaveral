@@ -16252,6 +16252,8 @@ coverage:
           - canaverald::storage_compose::substitution::writer::service_writer_changes_only_after_committed_stop_and_detach
           - canaverald::storage_compose::substitution::writer::a_delayed_release_confirmation_leaves_the_replacement_writer_alone
           - canaverald::storage_compose::substitution::writer::service_volume_set_binds_only_verified_writers_for_the_committed_permit
+          - canaverald::storage_compose::substitution::writer::discovery::discovery_keeps_live_writers_through_launch_and_lost_final_reports
+          - canaverald::storage_compose::substitution::writer::discovery::discovery_resumes_only_remaining_unused_grants_after_a_lost_cancellation
           - canaverald::storage_compose::substitution::writer::service_volume_release_keeps_busy_writers_and_skips_a_new_owner_on_retry
           - canaverald::storage_compose::substitution::writer::stop_before_prepare_closes_only_the_complete_unused_set
           - canaverald::storage_compose::substitution::writer::an_edit_before_prepare_releases_the_original_grants
@@ -16262,6 +16264,7 @@ coverage:
           - canaverald::storage_host::service::tests::restart_after_lost_attach_report_cannot_remount_or_release_the_writer
           - canaverald::storage_host::service::tests::a_volume_mount_error_keeps_the_writer_until_committed_stop
           - canaverald::storage_host::service::tests::a_volume_copy_on_another_incarnation_has_no_mount_effect
+          - canaverald::storage_host::service::tests::discovery_must_still_match_the_copy_before_requesting_a_mount
           - canaverald::storage_host::service::tests::replay_holds_an_unverifiable_mount_without_mounting_again
 
 unhosted:
