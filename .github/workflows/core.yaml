@@ -419,7 +419,7 @@ jobs:
 
   installer:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['installer'] == true
-    name: Installer default daemon (${{ matrix.os }})
+    name: Installer crate (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -443,7 +443,6 @@ jobs:
       - run: cargo fmt -p canaveral-install --check
       - run: cargo clippy -p canaveral-install --all-targets --all-features --locked -- -D warnings
       - run: cargo test -p canaveral-install --all-features --locked
-      - run: cargo test -p canaverald --bin canaverald --test install_commands --test installer --locked
       - run: node tools/ci/check-coverage.mjs --job core/installer
 
   installer-no-default:

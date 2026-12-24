@@ -20,12 +20,6 @@ export const rustRuns = [
     localCheck: true,
   },
   {
-    job: unix,
-    command: 'cargo test -p canaverald --bin canaverald --test install_commands --test installer --locked',
-    targets: ['canaverald-bin', 'install_commands', 'installer'],
-    platformJob: true,
-  },
-  {
     job: unixNoDefault,
     command: 'cargo test -p canaverald --no-default-features --locked',
     targets: ['install_commands'],

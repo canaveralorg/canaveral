@@ -6588,7 +6588,7 @@ coverage:
       - daemon:install
       - daemon:uninstall
     checks:
-      - job: core/installer
+      - job: core/foundation
         tests:
           - installer::installer_commands_use_the_real_daemon_in_a_fake_root
           - canaverald-bin::install_cli::tests::dispatch_preserves_the_explicit_install_and_removal_choices
@@ -6602,7 +6602,7 @@ coverage:
       - installer-cli:install --network-config
       - installer-cli:install --stage
     checks:
-      - job: core/installer
+      - job: core/foundation
         tests:
           - canaverald-bin::install_cli::tests::install_dispatches_the_staged_role_and_network
   - capabilities:
@@ -6731,7 +6731,7 @@ coverage:
   - capabilities:
       - installer-cli:install --allow-state-format-change
     checks:
-      - job: core/installer
+      - job: core/foundation
         tests:
           - canaverald-bin::install_cli::tests::dispatch_preserves_the_explicit_install_and_removal_choices
           - canaverald-bin::install_cli::tests::install_state_format_opt_in_is_explicit
@@ -6742,7 +6742,7 @@ coverage:
       - installer-cli:uninstall --purge
       - installer-cli:uninstall --purge-all-state-without-confirmation
     checks:
-      - job: core/installer
+      - job: core/foundation
         tests:
           - canaverald-bin::install_cli::tests::dispatch_preserves_the_explicit_install_and_removal_choices
           - canaverald-bin::install_cli::tests::uninstall_modes_are_mutually_exclusive_and_default_to_keep_state
@@ -6764,7 +6764,7 @@ coverage:
         tests:
           - durable::state_format_version_is_a_standalone_probe
           - durable::system_install_contract
-      - job: core/installer
+      - job: core/foundation
         tests:
           - installer::installer_commands_use_the_real_daemon_in_a_fake_root
   - capabilities:
@@ -6842,7 +6842,7 @@ coverage:
       - job: core/installer
         tests:
           - canaveral_install::tests::purge_requires_confirmation
-      - job: core/installer
+      - job: core/foundation
         tests:
           - installer::installer_commands_use_the_real_daemon_in_a_fake_root
   - capabilities:
@@ -6877,9 +6877,9 @@ coverage:
         tests:
           - canaveral_install::tests::lab_settings_validate_only_on_replicated_control
           - canaveral_install::tests::only_a_linux_lab_build_installs_lab_settings_into_the_exact_unit
-          - canaverald-bin::install_cli::tests::install_dispatches_the_staged_role_and_network
       - job: core/foundation
         tests:
+          - canaverald-bin::install_cli::tests::install_dispatches_the_staged_role_and_network
           - canaverald-bin::config::compose::tests::lab_settings_come_only_from_the_file_of_a_linux_lab_control_replica
   - capabilities:
       - installer-error:Io
@@ -6912,7 +6912,7 @@ coverage:
           - canaveral_install::tests::fresh_install
           - canaveral_install::tests::setup_credential_not_logged
           - canaveral_install::host::native::tests::native_setup_file_rejects_hardlinks_and_symlinks
-      - job: core/installer
+      - job: core/foundation
         tests:
           - installer::installer_commands_use_the_real_daemon_in_a_fake_root
           - canaverald-bin::install_cli::tests::reports_each_install_result_without_serializing_credential_contents
@@ -6952,7 +6952,7 @@ coverage:
           - canaveral_install::tests::dedicated_group_is_retained_with_state_and_purged_after_account
           - canaveral_install::tests::interrupted_upgrade_and_purge_retry
           - canaveral_install::tests::keep_state_uninstall_refuses_after_upgrade_definition_is_published
-      - job: core/installer
+      - job: core/foundation
         tests:
           - installer::installer_commands_use_the_real_daemon_in_a_fake_root
   - capabilities:
@@ -6971,7 +6971,7 @@ coverage:
           - canaveral_install::tests::fresh_install
           - canaveral_install::tests::service_definitions_lint_when_available
           - canaveral_install::tests::systemd_allows_global_drop_ins_and_refuses_unit_and_alias_drop_ins
-      - job: core/installer
+      - job: core/foundation
         tests:
           - installer::installer_commands_use_the_real_daemon_in_a_fake_root
   - capabilities:
@@ -7036,6 +7036,8 @@ coverage:
       - job: core/installer
         tests:
           - canaveral_install::host::native::tests::native_source_image_is_the_verified_running_executable
+      - job: core/foundation
+        tests:
           - installer::installer_commands_use_the_real_daemon_in_a_fake_root
   - capabilities:
       - feature:installer-boot-consistency
@@ -7064,7 +7066,7 @@ coverage:
         tests:
           - canaveral_install::host::native::probe_tests::state_format_command_caps_both_output_streams_and_times_out
           - canaveral_install::host::native::tests::native_setup_file_rejects_hardlinks_and_symlinks
-      - job: core/installer
+      - job: core/foundation
         tests:
           - installer::installer_commands_use_the_real_daemon_in_a_fake_root
   - capabilities:
@@ -7078,7 +7080,7 @@ coverage:
           - canaveral_install::host::native::probe_tests::api_probe_honors_deadline_when_peer_never_replies
           - canaveral_install::host::native::probe_tests::api_probe_requires_a_complete_status_line_within_the_byte_limit
           - canaveral_install::tests::upgrade_rolls_back_on_failed_health_check
-      - job: core/installer
+      - job: core/foundation
         tests:
           - installer::installer_commands_use_the_real_daemon_in_a_fake_root
   - capabilities:
