@@ -1,42 +1,10 @@
 use crate::{ContainerSpec, VolumeMount};
+use canaveral_domain::service_volume_destination_valid as destination_valid;
 use std::collections::BTreeSet;
 
 pub(crate) struct DirectoryMount<'a> {
     pub(crate) mount: &'a VolumeMount,
     pub(crate) source: &'a str,
-}
-
-fn destination_valid(destination: &str) -> bool {
-    let Some(name) = destination.strip_prefix('/') else {
-        return false;
-    };
-    (1..=63).contains(&name.len())
-        && name.as_bytes()[0].is_ascii_lowercase()
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-        && !matches!(
-            name,
-            "bin"
-                | "boot"
-                | "dev"
-                | "etc"
-                | "home"
-                | "lib"
-                | "lib32"
-                | "lib64"
-                | "libx32"
-                | "lost-found"
-                | "opt"
-                | "proc"
-                | "root"
-                | "run"
-                | "sbin"
-                | "sys"
-                | "tmp"
-                | "usr"
-                | "var"
-        )
 }
 
 /// OCI rendering accepts only a complete, exact set in declaration order.

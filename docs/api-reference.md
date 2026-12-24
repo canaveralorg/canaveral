@@ -5463,6 +5463,7 @@ Messages: to the API none, from the API none.
 | `ServiceResource` | `canaveral_sdk::types::ServiceResource` |
 | `ServiceSpec` | `canaveral_sdk::types::ServiceSpec` |
 | `ServiceStreamTail` | `canaveral_sdk::types::ServiceStreamTail` |
+| `ServiceVolumeRef` | `canaveral_sdk::types::ServiceVolumeRef` |
 | `ServiceWrite` | `canaveral_sdk::types::ServiceWrite` |
 | `Session` | `canaveral_sdk::types::Session` |
 | `SessionCreated` | `canaveral_sdk::types::SessionCreated` |

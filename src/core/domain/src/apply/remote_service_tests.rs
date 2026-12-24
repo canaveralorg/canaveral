@@ -350,7 +350,10 @@ fn a_service_waits_for_its_unavailable_volume_host_even_with_an_eligible_peer() 
     let PermanentConfig::Service(spec) = &mut desired.workload else {
         unreachable!()
     };
-    spec.containers[0].volumes.push(VolumeRef { id: volume.id });
+    spec.containers[0].volumes.push(ServiceVolumeRef {
+        id: volume.id,
+        destination: Some("/data".into()),
+    });
     desired.name = "with-volume".into();
     resource_reply(run(
         &mut tx,
@@ -3501,7 +3504,10 @@ fn every_placement_block_reason_is_reachable_and_shown() {
     // A volume that cannot be attached blocks the replica before any host.
     let mut stored = value.clone();
     if let PermanentConfig::Service(service) = &mut stored.spec.workload {
-        service.containers[0].volumes = vec![VolumeRef { id: id(4_042) }];
+        service.containers[0].volumes = vec![ServiceVolumeRef {
+            id: id(4_042),
+            destination: None,
+        }];
     }
     put_resource(
         &mut tx,

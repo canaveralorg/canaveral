@@ -4824,7 +4824,7 @@ pub struct PermanentContainer {
     #[serde(rename = "secrets")]
     pub secrets: Vec<SecretRef>,
     #[serde(rename = "volumes")]
-    pub volumes: Vec<VolumeRef>,
+    pub volumes: Vec<ServiceVolumeRef>,
 }
 
 impl Fits for PermanentContainer {
@@ -6336,6 +6336,22 @@ impl Fits for ServiceStreamTail {
         true
             && self.text.fits()
             && self.truncated.fits()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ServiceVolumeRef {
+    #[serde(rename = "destination", default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    #[serde(rename = "id")]
+    pub id: Id,
+}
+
+impl Fits for ServiceVolumeRef {
+    fn fits(&self) -> bool {
+        true
+            && self.destination.fits()
+            && self.id.fits()
     }
 }
 
@@ -7872,6 +7888,7 @@ pub fn round_trip(
         "ServiceSpec" => again::<ServiceSpec>(value),
         "ServiceSpecWorkload" => again::<ServiceSpecWorkload>(value),
         "ServiceStreamTail" => again::<ServiceStreamTail>(value),
+        "ServiceVolumeRef" => again::<ServiceVolumeRef>(value),
         "ServiceWrite" => again::<ServiceWrite>(value),
         "Session" => again::<Session>(value),
         "SessionCreated" => again::<SessionCreated>(value),
