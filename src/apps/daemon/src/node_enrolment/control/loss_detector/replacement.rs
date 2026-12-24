@@ -110,22 +110,32 @@ async fn silence_to_replacement_survives_turnover_and_reopen() {
     Detector::default()
         .turn_interval(store, &None::<BootClock>, None, true, true)
         .await;
-    assert!(!store
-        .loss_detector_state()
-        .await
-        .unwrap()
-        .0
-        .iter()
-        .find(|host| host.node == source)
-        .unwrap()
-        .liveness
-        .suspect());
-
-    for tick in [0, 5, 10] {
-        interval(store, tick * SECOND)
+    let source_liveness = || async {
+        store
+            .loss_detector_state()
             .await
-            .complete(store, (ORIGIN, Instant((tick + 5) * SECOND)))
-            .await;
+            .unwrap()
+            .0
+            .iter()
+            .find(|host| host.node == source)
+            .unwrap()
+            .liveness
+    };
+    let initial_liveness = source_liveness().await;
+    assert_eq!(initial_liveness.silent_intervals, 0);
+    assert!(!initial_liveness.suspect());
+
+    // Completing a detector interval is best effort. Check the applied
+    // observation before advancing simulated time or installing the profile.
+    for count in 1_u8..=3 {
+        let end = u64::from(count) * 5 * SECOND;
+        let silence = interval(store, end - 5 * SECOND).await;
+        assert_eq!(silence.authority, authority);
+        silence.complete(store, (ORIGIN, Instant(end))).await;
+        let observed = source_liveness().await;
+        assert_eq!(observed.renewal_revision, initial_liveness.renewal_revision);
+        assert_eq!(observed.silent_intervals, count, "silence interval {count}");
+        assert_eq!(observed.suspect(), count == 3);
     }
     let profile = LossTimingProfile {
         version: 1,

@@ -125,6 +125,23 @@ test('all references to split Rust suites point to a job that runs their target'
   }
 });
 
+test('Foundation runs the default daemon and installer targets once on each Unix runner', () => {
+  const core = parse(readFileSync(new URL('../../.github/workflows/core.yaml', import.meta.url), 'utf8'));
+  const commands = jobCommands({ jobs: {} }, core);
+  const foundation = 'core/foundation';
+  const installer = 'core/installer';
+  const daemon = rustRuns.find(run => run.job === foundation && run.targets.includes('canaverald-bin'));
+  for (const target of ['canaverald-bin', 'install_commands', 'installer']) {
+    assert.deepEqual(rustRuns.filter(run => [foundation, installer].includes(run.job) && run.targets.includes(target)), [daemon]);
+  }
+  assert.deepEqual(registeredRunners[foundation], ['ubuntu-24.04', 'macos-15']);
+  assert.deepEqual(registeredRunners[installer], registeredRunners[foundation]);
+  assert.deepEqual(commands[foundation].filter(run => run === daemon.command),
+    ['cargo test -p canaverald -p canaveral-domain-access -p canaveral-cli --locked']);
+  assert.deepEqual(commands[installer].filter(run => run.startsWith('cargo test ')),
+    ['cargo test -p canaveral-install --all-features --locked']);
+});
+
 test('pinned hosted evidence rejects omitted capabilities and unrelated tests', () => {
   const setup = fixture();
   const job = 'core/foundation';
