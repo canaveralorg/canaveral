@@ -124,19 +124,18 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
                 }
                 Err(ErrorCode::NotFound) => true,
                 Ok(_) => return Err(StoreError::Corrupt.into()),
-                Err(_) => {
-                    retry = true;
-                    false
-                }
+                Err(_) => false,
             };
             if gone {
                 set.slots.remove(i);
             } else {
+                // A timed-out detach can still commit after this read.
+                // Keep confirming until this permit no longer owns the slot.
+                retry = true;
                 i += 1;
             }
         }
-        // Remove the ticket only after the reads complete. A refused read
-        // retries behind other permits, without blocking their discovery.
+        // Rotate unconfirmed releases behind the other permits.
         runs.confirming.pop_front();
         if retry {
             runs.confirming.push_back(id);

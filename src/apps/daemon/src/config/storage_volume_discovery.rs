@@ -9,7 +9,7 @@ use crate::storage_host::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use canaveral_container::{launch, AttachmentId, VolumeMount};
 use canaveral_domain::*;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Mutex};
 use uuid::Uuid;
 
 const HOST_KEY: &str = "volume-fixture-host";
@@ -176,15 +176,25 @@ async fn dispatch(f: &Fixture) -> Option<RemoteDispatch> {
     dispatch.map(|d| *d)
 }
 
-// Lose the last mount or unmount acknowledgement after committing it.
-// In either case the next discovery page no longer contains that work.
-struct LoseReport<'a>(&'a MemoryStore, Uuid);
+// With a delay, the caller times out before commit. Otherwise lose the
+// acknowledgement after commit, when the work has left the discovery page.
+struct LoseReport<'a> {
+    store: &'a MemoryStore,
+    object: Uuid,
+    delay: Option<&'a Mutex<Option<Command>>>,
+}
 impl Store for LoseReport<'_> {
     async fn propose(&self, command: Command) -> StorageResult<Outcome> {
         let lose = matches!(&command, Command::V2(CommandV2 {
             mutation: Mutation::ReportVolume { object, .. }, ..
-        }) if object.id == self.1);
-        let result = self.0.propose(command).await?;
+        }) if object.id == self.object);
+        if lose {
+            if let Some(delay) = self.delay {
+                assert!(delay.lock().unwrap().replace(command).is_none());
+                return Err(StoreError::Unavailable);
+            }
+        }
+        let result = self.store.propose(command).await?;
         if lose {
             assert!(matches!(
                 result,
@@ -196,12 +206,12 @@ impl Store for LoseReport<'_> {
     }
 
     async fn read(&self, query: Query) -> ReadResult<Versioned<View>> {
-        let result = self.0.read(query).await?;
+        let result = self.store.read(query).await?;
         // A refusal to read back the final detach proves nothing. The
         // executor must retain the confirmation until a later scan.
         if matches!(&result, Ok(Versioned { value: View::VolumeCopy {
             volume, copy: Some(copy)
-        }, .. }) if volume.id == self.1 && copy.attachment.is_none())
+        }, .. }) if volume.id == self.object && copy.attachment.is_none())
         {
             return Ok(Err(ErrorCode::VolumeReportAuthority));
         }
@@ -209,7 +219,7 @@ impl Store for LoseReport<'_> {
     }
 
     async fn changes(&self, scope: Scope, cursor: Cursor) -> ReadResult<Batch> {
-        self.0.changes(scope, cursor).await
+        self.store.changes(scope, cursor).await
     }
 }
 
@@ -254,7 +264,11 @@ async fn discovery_keeps_live_writers_through_launch_and_lost_final_reports() {
             .unwrap(),
         End
     );
-    let lost = LoseReport(&f.store, last);
+    let lost = LoseReport {
+        store: &f.store,
+        object: last,
+        delay: None,
+    };
     assert!(matches!(
         host.scan_service_volumes(&lost, &mut runs, admission(), &mounts, no_release)
             .await,
@@ -347,6 +361,96 @@ async fn discovery_keeps_live_writers_through_launch_and_lost_final_reports() {
         End
     );
     assert!(!runs.is_empty());
+    host.scan_service_volumes(&f.store, &mut runs, admission(), &mounts, already_unpinned)
+        .await
+        .unwrap();
+    assert!(runs.is_empty());
+}
+
+#[tokio::test]
+async fn discovery_releases_the_next_writer_after_a_late_detach_commit() {
+    let (f, mut host, object, cache) = provision_pair("main").await;
+    let work = admit(&f, object).await;
+    let admission = || ServiceVolumeAdmission {
+        enrolment_key: HOST_KEY.into(),
+        controller: f.node,
+        time: SAMPLE,
+    };
+    let mut runs = ServiceVolumeRuns::default();
+    let mounts = Mounts::default();
+    let no_release = |_| panic!("no stop proof");
+    for expected in [
+        Visited {
+            work,
+            step: Pending,
+        },
+        End,
+        Visited {
+            work,
+            step: Pending,
+        },
+        End,
+    ] {
+        assert_eq!(
+            host.scan_service_volumes(&f.store, &mut runs, admission(), &mounts, no_release)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    let offer = dispatch(&f).await.unwrap();
+    assert!(runs.for_dispatch(&offer).is_some());
+    stop(&f, work).await;
+    let first = f.object.id.min(cache);
+    let last = f.object.id.max(cache);
+    let pending = Mutex::new(None);
+    let delayed = LoseReport {
+        store: &f.store,
+        object: first,
+        delay: Some(&pending),
+    };
+    let mut unpinned = Vec::new();
+    assert!(matches!(
+        host.scan_service_volumes(&delayed, &mut runs, admission(), &mounts, |work| {
+            unpinned.push(work);
+            Ok(())
+        })
+        .await,
+        Err(StorageHostError::Store(StoreError::Unavailable))
+    ));
+    assert_eq!(unpinned, [work]);
+    let already_unpinned = |_| panic!("duplicate unpin");
+    // The first confirmation sees the old attachment. Its queued detach
+    // commits only after that read, before the next release page.
+    assert_eq!(
+        host.scan_service_volumes(&f.store, &mut runs, admission(), &mounts, already_unpinned)
+            .await
+            .unwrap(),
+        End
+    );
+    assert_eq!(owner_of(&f, first).await, Some(work));
+    assert_eq!(
+        *mounts.writers.lock().unwrap(),
+        BTreeMap::from([(last, work)])
+    );
+    let command = pending.into_inner().unwrap().unwrap();
+    assert!(matches!(
+        f.store.propose(command).await.unwrap(),
+        Outcome::V1(Applied::Resource(_) | Applied::Empty)
+    ));
+    assert_eq!(owner_of(&f, first).await, None);
+    assert_eq!(owner_of(&f, last).await, Some(work));
+    assert_eq!(
+        host.scan_service_volumes(&f.store, &mut runs, admission(), &mounts, already_unpinned)
+            .await
+            .unwrap(),
+        Visited {
+            work,
+            step: Pending
+        }
+    );
+    assert_eq!(owner_of(&f, last).await, None);
+    assert!(mounts.writers.lock().unwrap().is_empty());
     host.scan_service_volumes(&f.store, &mut runs, admission(), &mounts, already_unpinned)
         .await
         .unwrap();

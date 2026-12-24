@@ -16253,6 +16253,7 @@ coverage:
           - canaverald::storage_compose::substitution::writer::a_delayed_release_confirmation_leaves_the_replacement_writer_alone
           - canaverald::storage_compose::substitution::writer::service_volume_set_binds_only_verified_writers_for_the_committed_permit
           - canaverald::storage_compose::substitution::writer::discovery::discovery_keeps_live_writers_through_launch_and_lost_final_reports
+          - canaverald::storage_compose::substitution::writer::discovery::discovery_releases_the_next_writer_after_a_late_detach_commit
           - canaverald::storage_compose::substitution::writer::discovery::discovery_resumes_only_remaining_unused_grants_after_a_lost_cancellation
           - canaverald::storage_compose::substitution::writer::service_volume_release_keeps_busy_writers_and_skips_a_new_owner_on_retry
           - canaverald::storage_compose::substitution::writer::stop_before_prepare_closes_only_the_complete_unused_set
