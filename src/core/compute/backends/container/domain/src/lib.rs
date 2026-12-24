@@ -348,6 +348,8 @@ impl ServiceSpec {
         let mut names = BTreeSet::new();
         let mut ports = BTreeSet::new();
         let mut numbers = BTreeSet::new();
+        // The runner consumes each writable binding once across the replica.
+        let mut volume_ids = BTreeSet::new();
         Ok(self.containers.iter().all(|container| {
             label(&container.name)
                 && names.insert(&container.name)
@@ -361,6 +363,10 @@ impl ServiceSpec {
                         && numbers.insert(port.port)
                 })
                 && attachments(&container.volumes, &container.secrets)
+                && container
+                    .volumes
+                    .iter()
+                    .all(|volume| volume_ids.insert(volume.id))
                 && container.process_valid()
                 && container.health_check.as_ref().is_none_or(|check| {
                     (1..=3600).contains(&check.interval_seconds)
