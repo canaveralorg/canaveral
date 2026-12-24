@@ -1863,6 +1863,40 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    fn check_handoff_record(layout: &Layout, id: Uuid, held: &FileLock) -> (File, File) {
+        // Use the store's checked directories, then reopen by name after the yield.
+        // A detached directory or a replacement record must not satisfy the check.
+        let journal = layout.journal_directory(id).unwrap().unwrap();
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+        let mut mine = open_at(&journal, "mine", flags, Mode::RUSR | Mode::WUSR).unwrap();
+        let marker = Uuid::new_v4();
+        mine.write_all(marker.as_bytes()).unwrap();
+        std::thread::yield_now();
+
+        let (journals, current) = layout
+            .journal_held(id)
+            .unwrap()
+            .expect("journal disappeared");
+        assert!(
+            held.is_at(&journals, &id.to_string()).unwrap(),
+            "lock replaced"
+        );
+        assert!(
+            same_identity(&journal.metadata().unwrap(), &current.metadata().unwrap()),
+            "journal replaced"
+        );
+        let (identity, bytes) =
+            read_identified_at(&current, "mine", marker.as_bytes().len() as u64)
+                .expect("cannot read the holder's record");
+        assert_eq!(
+            identity,
+            identity_of(&mine.metadata().unwrap()),
+            "record replaced"
+        );
+        assert_eq!(bytes.as_slice(), marker.as_bytes());
+        (journals, current)
+    }
+
     /// Four holders take the lock, write a record and drop the records, `rounds` times.
     fn forget_while_others_lock(layout: &Layout, id: Uuid, rounds: usize) {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -1877,12 +1911,10 @@ mod tests {
                             Err(error) => panic!("{error}"),
                         };
                         assert!(!inside.swap(true, SeqCst), "two holders");
-                        let mine = layout.journal(id).join("mine");
-                        fs::write(&mine, "").unwrap();
-                        std::thread::yield_now();
-                        assert!(mine.exists(), "an earlier holder deleted this record");
+                        let (journals, current) = check_handoff_record(layout, id, &held);
                         inside.store(false, SeqCst);
-                        layout.forget(id).unwrap();
+                        // As in Removal::forget, retire the checked directory itself.
+                        layout.forget_held(id, &journals, &current).unwrap();
                         done.fetch_add(1, SeqCst);
                         drop(held);
                     }
