@@ -469,6 +469,7 @@
     "src/core/domain/src/lib.rs",
     "src/core/domain/src/persistence.rs",
     "src/core/domain/tests/command_v2.json",
+    "src/core/domain/tests/fixtures/control-ca-1.b64",
     "src/core/networking/workloads/Cargo.toml",
     "src/core/networking/workloads/tests/project_network_native.rs",
     "src/core/cluster/store/src/lib.rs",
