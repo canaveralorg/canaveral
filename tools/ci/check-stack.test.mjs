@@ -131,7 +131,7 @@ test('checks crate features, source coverage, dependency graphs and policies', t
   const covers = (list, tool) => list.filter(check => check.args[0] === 'tools/ci/' + tool + '.mjs').length;
   assert.equal(covers(checks, 'check-coverage'), 1);
   assert.equal(covers(checks, 'dependency-graph'), 1);
-  const policyRuns = list => list.filter(check => check.args[0] === 'deny').map(check => check.directory);
+  const policyRuns = list => list.filter(check => check.args[0] === 'deny');
   assert.deepEqual(policyRuns(checks), []);
   for (const path of ['deny.toml', 'Cargo.toml', 'Cargo.lock', 'src/apps/console/Cargo.toml', 'src/core/api/openapi.yaml']) {
     const previous = git('rev-parse', 'HEAD');
@@ -139,7 +139,13 @@ test('checks crate features, source coverage, dependency graphs and policies', t
     const api = path.endsWith('.yaml');
     if (path !== 'deny.toml') assert.equal(covers(plan.checks, 'dependency-graph'), 1, path);
     if (api) assert.equal(covers(plan.checks, 'check-coverage'), 1, path);
-    assert.deepEqual(policyRuns(plan.checks), api || path.includes('console') ? ['src/apps/console'] : ['.'], path);
+    const consolePolicy = api || path.includes('console');
+    const policies = consolePolicy ? [] : ['advisories', 'licenses', 'sources', 'bans'];
+    assert.deepEqual(policyRuns(plan.checks), [{
+      command: 'cargo',
+      args: ['deny', '--locked', '--offline', 'check', ...policies],
+      directory: consolePolicy ? 'src/apps/console' : '.',
+    }], path);
   }
 });
 
