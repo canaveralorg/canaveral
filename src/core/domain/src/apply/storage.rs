@@ -621,7 +621,10 @@ pub(super) fn update_references(
     }
 }
 
-fn execution_volumes(reader: &impl Reader, work: PermanentWork) -> StorageResult<Vec<Object>> {
+pub(super) fn execution_volumes(
+    reader: &impl Reader,
+    work: PermanentWork,
+) -> StorageResult<Vec<Object>> {
     Ok(view(reader)
         .get(&ExecutionVolumesKey::new(work.permit.id))?
         .flatten()

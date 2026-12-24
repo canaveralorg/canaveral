@@ -316,6 +316,9 @@ pub struct PermanentExecution {
     pub refresh_service_readiness: bool,
     pub retiring_replica: Option<u16>,
     pub volumes: crate::VolumeRequirements,
+    /// Outstanding grants for the service permit held by the querying node.
+    /// These can outlive the desired spec that named them. In-process only.
+    pub granted_volumes: Vec<Object>,
     /// The current permit's virtual machine run has a restart-eligible exit
     /// whose back-off has passed at the committed clock. An in-process view
     /// only: it is never serialized. Always false for services and routes.

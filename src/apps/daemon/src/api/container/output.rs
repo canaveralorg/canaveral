@@ -358,6 +358,7 @@ mod tests {
                         refresh_service_readiness: false,
                         retiring_replica: None,
                         restart_due: false,
+                        granted_volumes: vec![],
                         volumes: VolumeRequirements {
                             node: None,
                             access: VolumeAccess::Ready,

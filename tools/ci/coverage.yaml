@@ -16237,9 +16237,15 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald::storage_compose::substitution::writer::service_writer_changes_only_after_committed_stop_and_detach
+          - canaverald::storage_compose::substitution::writer::a_delayed_release_confirmation_leaves_the_replacement_writer_alone
           - canaverald::storage_compose::substitution::writer::service_volume_set_binds_only_verified_writers_for_the_committed_permit
+          - canaverald::storage_compose::substitution::writer::service_volume_release_keeps_busy_writers_and_skips_a_new_owner_on_retry
+          - canaverald::storage_compose::substitution::writer::stop_before_prepare_closes_only_the_complete_unused_set
+          - canaverald::storage_compose::substitution::writer::an_edit_before_prepare_releases_the_original_grants
+          - canaverald::storage_compose::substitution::writer::a_lost_unused_grant_reply_and_regrant_do_not_block_the_next_volume
           - canaverald::storage_compose::substitution::writer::service_volume_set_checks_guest_paths_and_member_names_before_mounting
           - canaverald::storage_host::service::tests::lost_attach_and_detach_reports_replay_without_repeating_mount_effects
+          - canaverald::storage_host::service::tests::a_new_epoch_confirms_only_a_locally_released_writer_of_the_same_copy
           - canaverald::storage_host::service::tests::restart_after_lost_attach_report_cannot_remount_or_release_the_writer
           - canaverald::storage_host::service::tests::a_volume_mount_error_keeps_the_writer_until_committed_stop
           - canaverald::storage_host::service::tests::a_volume_copy_on_another_incarnation_has_no_mount_effect

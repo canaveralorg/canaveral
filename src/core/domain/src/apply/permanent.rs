@@ -2030,6 +2030,21 @@ pub(super) fn execution(
     };
     Ok(PermanentExecution {
         restart_due,
+        granted_volumes: match permit {
+            Some(permit)
+                if permit.node == actor && resource.spec.kind() == PermanentKind::Service =>
+            {
+                storage::execution_volumes(
+                    reader,
+                    PermanentWork {
+                        object,
+                        replica,
+                        permit,
+                    },
+                )?
+            }
+            _ => Vec::new(),
+        },
         volumes: storage::requirements(
             reader,
             resource_object(&resource),

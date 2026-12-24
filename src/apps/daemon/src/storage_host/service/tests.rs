@@ -183,6 +183,13 @@ impl Fixture {
                 },
             },
             restart_due: false,
+            granted_volumes: state
+                .copy
+                .attachment
+                .filter(|a| a.work == self.work)
+                .map(|_| self.object)
+                .into_iter()
+                .collect(),
         }))
     }
 }
@@ -470,6 +477,77 @@ async fn lost_attach_and_detach_reports_replay_without_repeating_mount_effects()
         Released
     ));
     assert_eq!(driver.0.lock().unwrap().released, 1);
+}
+
+#[tokio::test]
+async fn a_new_epoch_confirms_only_a_locally_released_writer_of_the_same_copy() {
+    use ServiceVolumeAction::{Prepare, Release};
+    use ServiceVolumeStep::*;
+    let f = Fixture::new();
+    let driver = Driver::default();
+    let mut host = f.host(driver.clone());
+    let mut slot = f.slot();
+    assert!(matches!(
+        host.service_volume(&f, &mut slot, Prepare(&()))
+            .await
+            .unwrap(),
+        Pending
+    ));
+    let original = f.committed.lock().unwrap().copy;
+    let mut newer = original;
+    newer.epoch += 1;
+    newer.attachment.as_mut().unwrap().work.permit.id += 1;
+    f.committed.lock().unwrap().copy = newer;
+    assert!(matches!(
+        host.service_volume(&f, &mut slot, Release).await.unwrap(),
+        Held(VolumeHold::Stale)
+    ));
+    assert_eq!(driver.0.lock().unwrap().released, 0);
+
+    f.committed.lock().unwrap().copy = original;
+    f.stop();
+    f.lose(LostReport::AfterCommit);
+    assert!(matches!(
+        host.service_volume(&f, &mut slot, Release).await,
+        Err(StorageHostError::Store(StoreError::Unavailable))
+    ));
+    for changed in [
+        VolumeCopy {
+            id: Uuid::from_u128(99),
+            ..newer
+        },
+        VolumeCopy {
+            engine_generation: newer.engine_generation + 1,
+            ..newer
+        },
+        VolumeCopy {
+            attachment: original.attachment,
+            ..newer
+        },
+        VolumeCopy {
+            stale: true,
+            ..newer
+        },
+    ] {
+        f.committed.lock().unwrap().copy = changed;
+        assert!(matches!(
+            host.service_volume(&f, &mut slot, Release).await.unwrap(),
+            Held(VolumeHold::Stale)
+        ));
+    }
+    f.committed.lock().unwrap().copy = newer;
+    assert!(matches!(
+        host.service_volume(&f, &mut slot, Prepare(&()))
+            .await
+            .unwrap(),
+        Held(VolumeHold::Stale)
+    ));
+    assert!(matches!(
+        host.service_volume(&f, &mut slot, Release).await.unwrap(),
+        Released
+    ));
+    assert_eq!(driver.0.lock().unwrap().released, 1);
+    assert_eq!(f.committed.lock().unwrap().copy, newer);
 }
 
 #[tokio::test]

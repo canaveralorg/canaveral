@@ -9,6 +9,8 @@ use uuid::Uuid;
 
 #[cfg(any(test, target_os = "linux"))]
 mod bindings;
+#[cfg(any(test, target_os = "linux"))]
+pub use bindings::ServiceVolumeSet;
 
 /// The executor's volume effects. Only the live holder can mount or release
 /// a writer. Release must flush and unmount before giving up the disk lock.
@@ -105,6 +107,17 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
         slot: &'a mut ServiceVolumeSlot<D::Holder>,
         action: ServiceVolumeAction<'_, D::Mount>,
     ) -> HostResult<ServiceVolumeStep<&'a D::Holder>> {
+        self.step_service_volume(store, slot, action, || Ok(()))
+            .await
+    }
+
+    async fn step_service_volume<'a>(
+        &mut self,
+        store: &impl Store,
+        slot: &'a mut ServiceVolumeSlot<D::Holder>,
+        action: ServiceVolumeAction<'_, D::Mount>,
+        before_release: impl FnOnce() -> Result<(), VolumeFault>,
+    ) -> HostResult<ServiceVolumeStep<&'a D::Holder>> {
         use ServiceVolumeStep::*;
         if slot.work.node() != self.node {
             return Ok(Rejected(ErrorCode::VolumeReportAuthority));
@@ -138,6 +151,22 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
             return Ok(Held(VolumeHold::Stale));
         }
         let identity = (copy.id, copy.engine_generation, copy.epoch);
+        // A successor can take the same copy between our detach report and
+        // its confirmation, including after a lost reply. Only retire a
+        // locally released writer. Never dispatch against the newer grant.
+        if releasing
+            && slot.writer.as_ref().is_some_and(|writer| {
+                let (id, generation, epoch) = writer.copy;
+                writer.state == WriterState::Released
+                    && copy.id == id
+                    && copy.engine_generation == generation
+                    && copy.epoch > epoch
+                    && copy.attachment.is_none_or(|a| a.work != slot.work)
+            })
+        {
+            slot.writer = None;
+            return Ok(Released);
+        }
         if slot
             .writer
             .as_ref()
@@ -158,6 +187,12 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
             return Ok(Held(VolumeHold::Attachment));
         };
         if attachment.work != slot.work {
+            // An unused grant can close in Begin without a report. If
+            // that reply was lost, a new owner proves this slot has no
+            // remaining grant. Do not send a detach for the new owner.
+            if releasing && slot.writer.is_none() {
+                return Ok(Released);
+            }
             return Ok(Rejected(ErrorCode::VolumeWriterBusy));
         }
 
@@ -270,7 +305,13 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
             {
                 dispatch
             }
-            Applied::Empty | Applied::Resource(_) if releasing => return Ok(Pending),
+            // The domain closes an unused grant directly. There was no
+            // writer, detach dispatch or later report to wait for.
+            Applied::Empty | Applied::Resource(_)
+                if releasing && attachment.first_dispatch.is_none() && slot.writer.is_none() =>
+            {
+                return Ok(Released);
+            }
             Applied::Rejected(code) => return Ok(Rejected(code)),
             _ => return Err(StoreError::Corrupt.into()),
         };
@@ -349,6 +390,12 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
                     return Ok(Held(VolumeHold::Attachment));
                 };
                 if writer.state != WriterState::Released {
+                    // A directory pin can keep the mount busy. Wait until
+                    // the committed stop authorizes this exact detach
+                    // before asking the runtime to drop its pins.
+                    if let Err(fault) = before_release() {
+                        return Ok(Held(VolumeHold::Fault(fault)));
+                    }
                     if let Err(fault) =
                         self.driver
                             .release_writer(self.node, &mut writer.holder, &copy, floor)

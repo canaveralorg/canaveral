@@ -4,11 +4,10 @@ use super::{
 };
 use crate::storage_host::{
     local::{diverged, fault, floors, nonzero, LocalVolumeDriver},
-    HostResult, ServiceVolumeDriver, ServiceVolumeSlot, ServiceVolumeStep, StorageHost,
-    VolumeFault,
+    HostResult, ServiceVolumeDriver, ServiceVolumeSet, ServiceVolumeStep, StorageHost, VolumeFault,
 };
 use canaveral_container::{
-    registry::RegistryProject, MemberName, Runtime, VerifiedTool, VolumeMount,
+    registry::RegistryProject, Execution, MemberName, Runtime, VerifiedTool, VolumeMount,
 };
 use canaveral_domain::{
     permanent_assignment, volume_engine_id, Collection, NodeActor, Object, PermanentWork, Store,
@@ -45,16 +44,52 @@ impl StorageHost<LocalVolumeDriver> {
     pub async fn bind_service_volumes(
         &mut self,
         store: &impl Store,
-        work: PermanentWork,
-        slots: &mut [ServiceVolumeSlot<ServiceVolume>],
+        set: &mut ServiceVolumeSet<ServiceVolume>,
         mount: &ServiceMount,
         runtime: &mut Runtime,
     ) -> HostResult<ServiceVolumeStep<BTreeMap<Uuid, VolumeMount>>> {
-        self.prepare_service_bindings(store, work, slots, mount, |holder, member, path| {
+        self.prepare_service_bindings(store, set, mount, |holder, member, path| {
             holder.bind(runtime, member, path)
         })
         .await
     }
+
+    /// Ask the same runtime to discard unused directory pins. Its journal
+    /// rejects a live or pending execution even with committed stop evidence.
+    pub async fn release_service_volumes(
+        &mut self,
+        store: &impl Store,
+        set: &mut ServiceVolumeSet<ServiceVolume>,
+        runtime: &mut Runtime,
+    ) -> HostResult<ServiceVolumeStep<()>> {
+        self.release_service_bindings(store, set, |work| {
+            runtime
+                .discard_unused_directory_bindings(execution(work)?)
+                .map(|_| ())
+                .map_err(diverged)
+        })
+        .await
+    }
+}
+
+fn execution(work: PermanentWork) -> Result<Execution, VolumeFault> {
+    let project = work
+        .object
+        .collection
+        .project()
+        .ok_or_else(|| diverged("missing service project"))?;
+    Ok(Execution {
+        organisation: project.organisation_id.try_into().map_err(diverged)?,
+        workload: permanent_assignment(work.object, work.replica)
+            .try_into()
+            .map_err(diverged)?,
+        generation: nonzero(work.generation())?,
+        slot: work.replica,
+        node_incarnation: nonzero(work.node().incarnation)?,
+        permit: Uuid::from_u128(work.permit.id.into())
+            .try_into()
+            .map_err(diverged)?,
+    })
 }
 
 impl ServiceVolumeDriver for LocalVolumeDriver {
@@ -287,22 +322,10 @@ impl ServiceVolume {
             organisation: project.organisation_id.try_into().map_err(diverged)?,
             project: project.project_id.try_into().map_err(diverged)?,
         };
-        let execution = canaveral_container::Execution {
-            organisation: project.organisation,
-            workload: permanent_assignment(self.work.object, self.work.replica)
-                .try_into()
-                .map_err(diverged)?,
-            generation: nonzero(self.work.generation())?,
-            slot: self.work.replica,
-            node_incarnation: nonzero(self.work.node().incarnation)?,
-            permit: Uuid::from_u128(self.work.permit.id.into())
-                .try_into()
-                .map_err(diverged)?,
-        };
         runtime
             .bind_directory(
                 project,
-                execution,
+                execution(self.work)?,
                 member,
                 destination,
                 self.mounted_path().map_err(io_fault)?,
