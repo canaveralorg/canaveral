@@ -16227,6 +16227,8 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::a_service_waits_for_its_unavailable_volume_host_even_with_an_eligible_peer
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::volume_cleanup::refused_launch_keeps_the_permit_until_its_volume_detaches
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::volume_cleanup::withdrawn_offer_keeps_the_permit_until_its_volume_detaches
       - job: core/container
         tests:
           - canaveral_container::launch::tests::a_replica_uses_exactly_one_writable_binding_per_declared_volume

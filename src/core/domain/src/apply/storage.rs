@@ -646,8 +646,12 @@ pub(super) fn mark_stopped(
     Ok(())
 }
 
+pub(super) fn has_grants(reader: &impl Reader, permit: ReportPermit) -> StorageResult<bool> {
+    view(reader).contains(&ExecutionVolumesKey::new(permit.id))
+}
+
 pub(super) fn ensure_detached(reader: &impl Reader, permit: ReportPermit) -> Decision<()> {
-    if view(reader).contains(&ExecutionVolumesKey::new(permit.id))? {
+    if has_grants(reader, permit)? {
         return Err(ErrorCode::VolumeWriterBusy.into());
     }
     Ok(())
@@ -1302,7 +1306,7 @@ fn attach_authority(reader: &impl Reader, copy: &VolumeCopy) -> Decision<Permane
     Ok(work)
 }
 
-fn consumer_stopped(reader: &impl Reader, work: PermanentWork) -> StorageResult<bool> {
+pub(super) fn consumer_stopped(reader: &impl Reader, work: PermanentWork) -> StorageResult<bool> {
     // Compared as stored, so a row of another shape reads as not stopped.
     let key = ConsumerStoppedKey::new(work.permit.id).record_key();
     Ok(view(reader).committed().get(&key)? == Some(Record::ExecutionRevision(work.permit.id)))

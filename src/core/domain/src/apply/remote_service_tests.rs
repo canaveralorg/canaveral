@@ -240,8 +240,18 @@ fn dispatch(
     (dispatch, next_after)
 }
 
-#[test]
-fn a_service_waits_for_its_unavailable_volume_host_even_with_an_eligible_peer() {
+#[path = "remote_service_tests/volume_cleanup.rs"]
+mod volume_cleanup;
+
+struct ServiceWithVolume {
+    tx: MemoryTransaction,
+    owner: Actor,
+    other_service: Object,
+    service: Object,
+    volume: Object,
+}
+
+fn service_with_volume() -> ServiceWithVolume {
     let (mut tx, other_service, owner, mut desired) = fixture_with_hosts(&[HOST, SECOND], 1, None);
     let project = other_service.collection.project().unwrap();
     let service = object(project, PermanentKind::Service, 1_402);
@@ -367,6 +377,23 @@ fn a_service_waits_for_its_unavailable_volume_host_even_with_an_eligible_peer() 
 
     attest(&mut tx, HOST);
     attest(&mut tx, SECOND);
+    ServiceWithVolume {
+        tx,
+        owner,
+        other_service,
+        service,
+        volume,
+    }
+}
+
+#[test]
+fn a_service_waits_for_its_unavailable_volume_host_even_with_an_eligible_peer() {
+    let ServiceWithVolume {
+        mut tx,
+        other_service,
+        service,
+        ..
+    } = service_with_volume();
     let planned = placement(&tx, service, 0);
     assert!(
         matches!(

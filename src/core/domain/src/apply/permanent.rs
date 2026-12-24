@@ -808,13 +808,18 @@ pub(super) fn clean_retired_remote_run(
             return Ok(());
         }
     }
-    let change = if receipt.is_some() {
-        RunChange::Update(PermanentRunUpdate::Cleaned)
-    } else {
-        RunChange::CleanUnstarted
+    let waiting_for_detach = storage::has_grants(reader, work.permit)?;
+    if waiting_for_detach && storage::consumer_stopped(reader, work)? {
+        return Ok(());
+    }
+    let change = RunChange::CleanRemote {
+        unstarted: receipt.is_none(),
+        waiting_for_detach,
     };
     change_run(plan, reader, &mut value, work, change)?;
-    storage::ensure_detached(reader, work.permit)?;
+    if waiting_for_detach {
+        return Ok(());
+    }
     plan.put(
         RecordKey::PermanentPermit(work.object, work.replica),
         Record::Pruned,
@@ -1394,7 +1399,10 @@ pub(super) fn retire_absent_remote_run(
 enum RunChange {
     Update(PermanentRunUpdate),
     RemoteExit(PermanentObservation),
-    CleanUnstarted,
+    CleanRemote {
+        unstarted: bool,
+        waiting_for_detach: bool,
+    },
     RetireAbsent {
         sequence: Version,
         promote_committed_exit: bool,
@@ -1561,11 +1569,13 @@ fn apply_run_update(
             }
             PermanentRunUpdate::Observe(sample)
         }
-        RunChange::CleanUnstarted => {
-            if !unobserved || run.hold.is_some() {
-                return Err(ErrorCode::PermanentBusy.into());
+        RunChange::CleanRemote { unstarted, .. } => {
+            if unstarted {
+                if !unobserved || run.hold.is_some() {
+                    return Err(ErrorCode::PermanentBusy.into());
+                }
+                run.retiring = true;
             }
-            run.retiring = true;
             PermanentRunUpdate::Cleaned
         }
         RunChange::RetireAbsent { sequence, .. } => {
@@ -1693,6 +1703,18 @@ fn apply_run_update(
                 && crate::cluster_records::live_vm_admission(&plan.view(reader), work)?.is_some()
             {
                 return Err(ErrorCode::PermanentBusy.into());
+            }
+            if matches!(
+                change,
+                RunChange::CleanRemote {
+                    waiting_for_detach: true,
+                    ..
+                }
+            ) {
+                // Detach needs committed stop evidence. Keep this permit and
+                // its retired run until the host confirms every release.
+                storage::mark_stopped(plan, reader, work)?;
+                return Ok((Some(run), false, false));
             }
             if value.is_some()
                 && unobserved
