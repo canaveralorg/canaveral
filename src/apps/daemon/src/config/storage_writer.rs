@@ -4,7 +4,7 @@
 use super::{apply, commit, Fake, FakeVolumes, Fixture, Root, BLOCK};
 use crate::storage_host::{
     ServiceVolumeAction::{Prepare, Release},
-    ServiceVolumeDriver, ServiceVolumeSlot,
+    ServiceVolumeDriver, ServiceVolumeSet, ServiceVolumeSlot,
     ServiceVolumeStep::{Held, Pending, Ready, Rejected, Released},
     VolumeFault, VolumeHold,
 };
@@ -14,7 +14,13 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
-type Mounts = Arc<Mutex<BTreeMap<Uuid, PermanentWork>>>;
+#[derive(Default)]
+pub struct SimulatedMounts {
+    writers: Mutex<BTreeMap<Uuid, PermanentWork>>,
+    busy: Mutex<Option<Uuid>>,
+}
+
+type Mounts = Arc<SimulatedMounts>;
 
 impl ServiceVolumeDriver for FakeVolumes {
     type Holder = (PermanentWork, Uuid, Option<Mounts>);
@@ -44,13 +50,13 @@ impl ServiceVolumeDriver for FakeVolumes {
         mount: &Self::Mount,
     ) -> Result<(), VolumeFault> {
         assert!(binding.is_none());
-        assert_eq!(mount.lock().unwrap().insert(*id, *work), None);
+        assert_eq!(mount.writers.lock().unwrap().insert(*id, *work), None);
         *binding = Some(Arc::clone(mount));
         Ok(())
     }
 
     fn verify_mount(&self, (work, id, binding): &Self::Holder) -> Result<(), VolumeFault> {
-        if binding.as_ref().unwrap().lock().unwrap().get(id) == Some(work) {
+        if binding.as_ref().unwrap().writers.lock().unwrap().get(id) == Some(work) {
             Ok(())
         } else {
             Err(VolumeFault::Behind)
@@ -67,8 +73,11 @@ impl ServiceVolumeDriver for FakeVolumes {
         let dispatch = copy.dispatch.unwrap();
         assert_eq!(dispatch.consumer, Some(*work));
         assert!(dispatch.proof_id.is_some());
+        if *binding.as_ref().unwrap().busy.lock().unwrap() == Some(*id) {
+            return Err(VolumeFault::Busy);
+        }
         let mount = binding.take().unwrap();
-        assert_eq!(mount.lock().unwrap().remove(id), Some(*work));
+        assert_eq!(mount.writers.lock().unwrap().remove(id), Some(*work));
         Ok(())
     }
 }
@@ -266,7 +275,10 @@ async fn writer_handoff(delayed: bool) {
             .unwrap(),
         Rejected(ErrorCode::VolumeNotReady)
     ));
-    assert_eq!(mount.lock().unwrap().get(&f.object.id), Some(&first));
+    assert_eq!(
+        mount.writers.lock().unwrap().get(&f.object.id),
+        Some(&first)
+    );
 
     stop(&f, first).await;
     assert_eq!(
@@ -287,7 +299,7 @@ async fn writer_handoff(delayed: bool) {
             Released
         ));
     }
-    assert!(mount.lock().unwrap().is_empty());
+    assert!(mount.writers.lock().unwrap().is_empty());
     assert_eq!(grant(second).await, Applied::Empty);
     assert!(matches!(
         host.service_volume(&f.store, &mut competing, Prepare(&mount))
@@ -315,7 +327,10 @@ async fn writer_handoff(delayed: bool) {
         .await
         .unwrap();
     assert!(matches!(stale, Rejected(ErrorCode::VolumeWriterBusy)));
-    assert_eq!(mount.lock().unwrap().get(&f.object.id), Some(&second));
+    assert_eq!(
+        mount.writers.lock().unwrap().get(&f.object.id),
+        Some(&second)
+    );
 }
 
 fn never_bind(
@@ -344,10 +359,13 @@ async fn service_volume_set_checks_guest_paths_and_member_names_before_mounting(
             None,
         )
         .await;
-        let mut slots = [ServiceVolumeSlot::new(work, f.object.id).unwrap()];
+        let mut set = ServiceVolumeSet::new(
+            work,
+            vec![ServiceVolumeSlot::new(work, f.object.id).unwrap()],
+        );
         let mounts = Mounts::default();
         let result = host
-            .prepare_service_bindings(&f.store, work, &mut slots, &mounts, never_bind)
+            .prepare_service_bindings(&f.store, &mut set, &mounts, never_bind)
             .await
             .unwrap();
         if destination.is_none() {
@@ -355,12 +373,44 @@ async fn service_volume_set_checks_guest_paths_and_member_names_before_mounting(
         } else {
             assert!(matches!(result, Rejected(ErrorCode::InvalidRequest)));
         }
-        assert!(mounts.lock().unwrap().is_empty());
+        // A grant can predate validation of the launch inputs. The domain
+        // requires the permit to end even when no writer was dispatched.
+        let never_bound = |_| panic!("no directory was pinned");
+        assert!(matches!(
+            host.release_service_bindings(&f.store, &mut set, never_bound)
+                .await
+                .unwrap(),
+            Rejected(ErrorCode::VolumeWriterBusy)
+        ));
+        stop(&f, work).await;
+        assert!(matches!(
+            host.release_service_bindings(&f.store, &mut set, never_bound)
+                .await
+                .unwrap(),
+            Released
+        ));
+        let View::VolumeCopy {
+            copy: Some(copy), ..
+        } = read(
+            &f,
+            Actor::Node(f.node),
+            QueryKind::VolumeCopy { object: f.object },
+        )
+        .await
+        else {
+            panic!("missing unmounted copy");
+        };
+        assert!(copy.attachment.is_none());
+        assert!(mounts.writers.lock().unwrap().is_empty());
     }
 }
 
-#[tokio::test]
-async fn service_volume_set_binds_only_verified_writers_for_the_committed_permit() {
+async fn two_volumes() -> (
+    Fixture,
+    super::StorageHost<FakeVolumes>,
+    PermanentWork,
+    Uuid,
+) {
     let f = service_host().await;
     let mut host = Fake(FakeVolumes::default()).host(f.node);
     f.provision(&mut host).await;
@@ -407,17 +457,30 @@ async fn service_volume_set_binds_only_verified_writers_for_the_committed_permit
         None,
     )
     .await;
+    (f, host, work, cache)
+}
+
+#[tokio::test]
+async fn service_volume_set_binds_only_verified_writers_for_the_committed_permit() {
+    let (f, mut host, work, cache) = two_volumes().await;
+    let data = f.object.id;
     let slot = |work, id| ServiceVolumeSlot::new(work, id).unwrap();
     let mounts = Mounts::default();
-    let mut slots = [slot(work, cache), slot(work, data)];
 
     // Neither a missing slot nor a repeated one authorizes even the first mount.
-    for mut incomplete in [
+    for slots in [
         vec![slot(work, data)],
         vec![slot(work, cache), slot(work, cache)],
     ] {
+        let mut incomplete = ServiceVolumeSet::new(work, slots);
         assert!(matches!(
-            host.prepare_service_bindings(&f.store, work, &mut incomplete, &mounts, never_bind)
+            host.prepare_service_bindings(&f.store, &mut incomplete, &mounts, never_bind)
+                .await
+                .unwrap(),
+            Held(VolumeHold::Attachment)
+        ));
+        assert!(matches!(
+            host.release_service_bindings(&f.store, &mut incomplete, |_| panic!("unchecked set"))
                 .await
                 .unwrap(),
             Held(VolumeHold::Attachment)
@@ -425,46 +488,48 @@ async fn service_volume_set_binds_only_verified_writers_for_the_committed_permit
     }
     let mut stale = work;
     stale.permit.id += 1;
-    let mut mixed = [slot(work, data), slot(stale, cache)];
+    let mut mixed = ServiceVolumeSet::new(work, vec![slot(work, data), slot(stale, cache)]);
     assert!(matches!(
-        host.prepare_service_bindings(&f.store, work, &mut mixed, &mounts, never_bind)
+        host.prepare_service_bindings(&f.store, &mut mixed, &mounts, never_bind)
             .await
             .unwrap(),
         Rejected(ErrorCode::PermanentReportStale)
     ));
-    assert!(mounts.lock().unwrap().is_empty());
+    assert!(mounts.writers.lock().unwrap().is_empty());
 
     // One writer's report already committed. Waiting for the entire replica
     // on that first slot must not starve the second writer.
+    let mut first = slot(work, cache);
     assert!(matches!(
-        host.service_volume(&f.store, &mut slots[0], Prepare(&mounts))
+        host.service_volume(&f.store, &mut first, Prepare(&mounts))
             .await
             .unwrap(),
         Pending
     ));
+    let mut set = ServiceVolumeSet::new(work, vec![first, slot(work, data)]);
     assert!(matches!(
-        host.prepare_service_bindings(&f.store, work, &mut slots, &mounts, never_bind)
+        host.prepare_service_bindings(&f.store, &mut set, &mounts, never_bind)
             .await
             .unwrap(),
         Pending
     ));
     assert_eq!(
-        *mounts.lock().unwrap(),
+        *mounts.writers.lock().unwrap(),
         BTreeMap::from([(data, work), (cache, work)])
     );
-    assert_eq!(mounts.lock().unwrap().remove(&data), Some(work));
+    assert_eq!(mounts.writers.lock().unwrap().remove(&data), Some(work));
     assert!(matches!(
-        host.prepare_service_bindings(&f.store, work, &mut slots, &mounts, never_bind)
+        host.prepare_service_bindings(&f.store, &mut set, &mounts, never_bind)
             .await
             .unwrap(),
         Held(VolumeHold::Fault(VolumeFault::Behind))
     ));
-    mounts.lock().unwrap().insert(data, work);
+    mounts.writers.lock().unwrap().insert(data, work);
 
     // Committed reports alone never reconstruct the lost live holders.
-    let mut empty = [slot(work, cache), slot(work, data)];
+    let mut empty = ServiceVolumeSet::new(work, vec![slot(work, cache), slot(work, data)]);
     assert!(matches!(
-        host.prepare_service_bindings(&f.store, work, &mut empty, &mounts, never_bind)
+        host.prepare_service_bindings(&f.store, &mut empty, &mounts, never_bind)
             .await
             .unwrap(),
         Held(VolumeHold::Attachment)
@@ -485,26 +550,20 @@ async fn service_volume_set_binds_only_verified_writers_for_the_committed_permit
     // attempt must reuse the live writers, never mount either one twice.
     let mut attempted = Vec::new();
     let failed = host
-        .prepare_service_bindings(
-            &f.store,
-            work,
-            &mut slots,
-            &mounts,
-            |holder, member, path| {
-                attempted.push(holder.1);
-                if holder.1 == data {
-                    return Err(VolumeFault::Busy);
-                }
-                bind(holder, member, path)
-            },
-        )
+        .prepare_service_bindings(&f.store, &mut set, &mounts, |holder, member, path| {
+            attempted.push(holder.1);
+            if holder.1 == data {
+                return Err(VolumeFault::Busy);
+            }
+            bind(holder, member, path)
+        })
         .await
         .unwrap();
     assert!(matches!(failed, Held(VolumeHold::Fault(VolumeFault::Busy))));
     assert_eq!(attempted, [cache, data]);
 
     let Ready(bindings) = host
-        .prepare_service_bindings(&f.store, work, &mut slots, &mounts, bind)
+        .prepare_service_bindings(&f.store, &mut set, &mounts, bind)
         .await
         .unwrap()
     else {
@@ -549,20 +608,164 @@ async fn service_volume_set_binds_only_verified_writers_for_the_committed_permit
 
     stop(&f, work).await;
     assert!(matches!(
-        host.prepare_service_bindings(&f.store, work, &mut slots, &mounts, never_bind)
+        host.prepare_service_bindings(&f.store, &mut set, &mounts, never_bind)
             .await
             .unwrap(),
         Rejected(ErrorCode::PermanentReportStale)
     ));
-    for slot in &mut slots {
+    // A replacement executor with the right IDs but no live holders
+    // cannot clear another executor's directory pins or writer locks.
+    assert!(matches!(
+        host.release_service_bindings(&f.store, &mut empty, |_| panic!("lost holders"))
+            .await
+            .unwrap(),
+        Held(VolumeHold::Attachment)
+    ));
+    assert_eq!(mounts.writers.lock().unwrap().len(), 2);
+    assert!(matches!(
+        host.release_service_bindings(&f.store, &mut set, |owner| {
+            assert_eq!(owner, work);
+            Ok(())
+        })
+        .await
+        .unwrap(),
+        Pending
+    ));
+    assert!(matches!(
+        host.release_service_bindings(&f.store, &mut set, |_| panic!("already unpinned"))
+            .await
+            .unwrap(),
+        Released
+    ));
+    assert!(mounts.writers.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn service_volume_release_keeps_busy_writers_and_skips_a_new_owner_on_retry() {
+    let (f, mut host, work, cache) = two_volumes().await;
+    let data = f.object.id;
+    let mounts = Mounts::default();
+    let mut set = ServiceVolumeSet::new(
+        work,
+        vec![
+            ServiceVolumeSlot::new(work, cache).unwrap(),
+            ServiceVolumeSlot::new(work, data).unwrap(),
+        ],
+    );
+    assert!(matches!(
+        host.prepare_service_bindings(&f.store, &mut set, &mounts, never_bind)
+            .await
+            .unwrap(),
+        Pending
+    ));
+    // Both mounts exist, but binding the second directory failed. Cleanup
+    // must reclaim the first pin, even though no replica was returned.
+    let mut pins = Vec::new();
+    assert!(matches!(
+        host.prepare_service_bindings(&f.store, &mut set, &mounts, |holder, _, path| {
+            if holder.1 == data {
+                return Err(VolumeFault::Busy);
+            }
+            pins.push(holder.1);
+            Ok(VolumeMount {
+                attachment: AttachmentId(holder.1.try_into().unwrap()),
+                destination: path.into(),
+                read_only: false,
+            })
+        })
+        .await
+        .unwrap(),
+        Held(VolumeHold::Fault(VolumeFault::Busy))
+    ));
+    assert_eq!(pins, [cache]);
+    assert!(matches!(
+        host.release_service_bindings(&f.store, &mut set, |_| panic!("no stop proof"))
+            .await
+            .unwrap(),
+        Rejected(ErrorCode::VolumeNotReady)
+    ));
+    stop(&f, work).await;
+    // The runtime has not yet confirmed destruction. Leave both writers
+    // intact, even though the domain now authorizes detach.
+    assert!(matches!(
+        host.release_service_bindings(&f.store, &mut set, |owner| {
+            assert_eq!(owner, work);
+            Err(VolumeFault::Busy)
+        })
+        .await
+        .unwrap(),
+        Held(VolumeHold::Fault(VolumeFault::Busy))
+    ));
+    assert_eq!(mounts.writers.lock().unwrap().len(), 2);
+
+    *mounts.busy.lock().unwrap() = Some(data);
+    assert!(matches!(
+        host.release_service_bindings(&f.store, &mut set, |owner| {
+            assert_eq!(owner, work);
+            assert_eq!(mounts.writers.lock().unwrap().len(), 2);
+            assert_eq!(pins.pop(), Some(cache));
+            Ok(())
+        })
+        .await
+        .unwrap(),
+        Held(VolumeHold::Fault(VolumeFault::Busy))
+    ));
+    assert!(pins.is_empty());
+    assert_eq!(
+        *mounts.writers.lock().unwrap(),
+        BTreeMap::from([(data, work)])
+    );
+    let replacement = permit(
+        &f,
+        31,
+        "main",
+        serde_json::json!([
+            {"id": cache, "destination": "/cache"}
+        ]),
+    )
+    .await;
+    commit(
+        &f.store,
+        Actor::Node(f.node),
+        Mutation::GrantVolumeAttachments { work: replacement },
+        None,
+    )
+    .await;
+    let mut next = ServiceVolumeSlot::new(replacement, cache).unwrap();
+    assert!(matches!(
+        host.service_volume(&f.store, &mut next, Prepare(&mounts))
+            .await
+            .unwrap(),
+        Pending
+    ));
+    let never_unpin = |_| panic!("already unpinned");
+    assert!(matches!(
+        host.release_service_bindings(&f.store, &mut set, never_unpin)
+            .await
+            .unwrap(),
+        Held(VolumeHold::Fault(VolumeFault::Busy))
+    ));
+    *mounts.busy.lock().unwrap() = None;
+    assert!(matches!(
+        host.release_service_bindings(&f.store, &mut set, never_unpin)
+            .await
+            .unwrap(),
+        Pending
+    ));
+    for _ in 0..2 {
         assert!(matches!(
-            host.service_volume(&f.store, slot, Release).await.unwrap(),
-            Pending
-        ));
-        assert!(matches!(
-            host.service_volume(&f.store, slot, Release).await.unwrap(),
+            host.release_service_bindings(&f.store, &mut set, never_unpin)
+                .await
+                .unwrap(),
             Released
         ));
     }
-    assert!(mounts.lock().unwrap().is_empty());
+    assert_eq!(
+        *mounts.writers.lock().unwrap(),
+        BTreeMap::from([(cache, replacement)])
+    );
+    assert!(matches!(
+        host.service_volume(&f.store, &mut next, Prepare(&mounts)).await.unwrap(),
+        Ready((owner, _, _)) if *owner == replacement
+    ));
 }

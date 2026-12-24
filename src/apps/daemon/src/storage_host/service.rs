@@ -9,6 +9,8 @@ use uuid::Uuid;
 
 #[cfg(any(test, target_os = "linux"))]
 mod bindings;
+#[cfg(any(test, target_os = "linux"))]
+pub use bindings::ServiceVolumeSet;
 
 /// The executor's volume effects. Only the live holder can mount or release
 /// a writer. Release must flush and unmount before giving up the disk lock.
@@ -104,6 +106,17 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
         store: &impl Store,
         slot: &'a mut ServiceVolumeSlot<D::Holder>,
         action: ServiceVolumeAction<'_, D::Mount>,
+    ) -> HostResult<ServiceVolumeStep<&'a D::Holder>> {
+        self.step_service_volume(store, slot, action, || Ok(()))
+            .await
+    }
+
+    async fn step_service_volume<'a>(
+        &mut self,
+        store: &impl Store,
+        slot: &'a mut ServiceVolumeSlot<D::Holder>,
+        action: ServiceVolumeAction<'_, D::Mount>,
+        before_release: impl FnOnce() -> Result<(), VolumeFault>,
     ) -> HostResult<ServiceVolumeStep<&'a D::Holder>> {
         use ServiceVolumeStep::*;
         if slot.work.node() != self.node {
@@ -286,7 +299,13 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
             {
                 dispatch
             }
-            Applied::Empty | Applied::Resource(_) if releasing => return Ok(Pending),
+            // The domain closes an unused grant directly. There was no
+            // writer, detach dispatch or later report to wait for.
+            Applied::Empty | Applied::Resource(_)
+                if releasing && attachment.first_dispatch.is_none() && slot.writer.is_none() =>
+            {
+                return Ok(Released);
+            }
             Applied::Rejected(code) => return Ok(Rejected(code)),
             _ => return Err(StoreError::Corrupt.into()),
         };
@@ -365,6 +384,12 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
                     return Ok(Held(VolumeHold::Attachment));
                 };
                 if writer.state != WriterState::Released {
+                    // A directory pin can keep the mount busy. Wait until
+                    // the committed stop authorizes this exact detach
+                    // before asking the runtime to drop its pins.
+                    if let Err(fault) = before_release() {
+                        return Ok(Held(VolumeHold::Fault(fault)));
+                    }
                     if let Err(fault) =
                         self.driver
                             .release_writer(self.node, &mut writer.holder, &copy, floor)

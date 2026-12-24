@@ -15,6 +15,8 @@ pub mod fake;
 pub mod local;
 mod service;
 
+#[cfg(any(test, target_os = "linux"))]
+pub use service::ServiceVolumeSet;
 pub use service::{ServiceVolumeAction, ServiceVolumeDriver, ServiceVolumeSlot, ServiceVolumeStep};
 
 use canaveral_domain::{
