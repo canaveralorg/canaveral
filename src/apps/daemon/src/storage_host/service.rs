@@ -7,6 +7,9 @@ use canaveral_domain::{
 };
 use uuid::Uuid;
 
+#[cfg(any(test, target_os = "linux"))]
+mod bindings;
+
 /// The executor's volume effects. Only the live holder can mount or release
 /// a writer. Release must flush and unmount before giving up the disk lock.
 pub trait ServiceVolumeDriver: VolumeDriver {
@@ -84,9 +87,9 @@ pub enum ServiceVolumeAction<'a, M> {
     Release,
 }
 
-pub enum ServiceVolumeStep<'a, H> {
+pub enum ServiceVolumeStep<T> {
     Pending,
-    Ready(&'a H),
+    Ready(T),
     Released,
     Held(VolumeHold),
     Rejected(ErrorCode),
@@ -101,7 +104,7 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
         store: &impl Store,
         slot: &'a mut ServiceVolumeSlot<D::Holder>,
         action: ServiceVolumeAction<'_, D::Mount>,
-    ) -> HostResult<ServiceVolumeStep<'a, D::Holder>> {
+    ) -> HostResult<ServiceVolumeStep<&'a D::Holder>> {
         use ServiceVolumeStep::*;
         if slot.work.node() != self.node {
             return Ok(Rejected(ErrorCode::VolumeReportAuthority));
@@ -193,11 +196,13 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
                             .await?
                         {
                             Ok(View::PermanentExecution(view))
-                                if view.runnable
-                                    && view.permit == Some(work.permit)
-                                    && view.volumes.access == VolumeAccess::Ready =>
+                                if view.runnable && view.permit == Some(work.permit) =>
                             {
-                                Ready(&writer.holder)
+                                match view.volumes.access {
+                                    VolumeAccess::Ready => Ready(&writer.holder),
+                                    VolumeAccess::RequiresAttachment => Pending,
+                                    VolumeAccess::Blocked(_) => Held(VolumeHold::Attachment),
+                                }
                             }
                             Ok(View::PermanentExecution(_)) => Held(VolumeHold::Attachment),
                             Err(code) => Rejected(code),
@@ -368,7 +373,7 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
         copy: &VolumeCopy,
         dispatch: VolumeDispatch,
         event: VolumeEvent,
-    ) -> HostResult<ServiceVolumeStep<'a, D::Holder>>
+    ) -> HostResult<ServiceVolumeStep<&'a D::Holder>>
     where
         D::Holder: 'a,
     {
