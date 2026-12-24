@@ -4,13 +4,14 @@ use super::{
 };
 use crate::storage_host::{
     local::{diverged, fault, floors, nonzero, LocalVolumeDriver},
-    ServiceVolumeDriver, VolumeFault,
+    HostResult, ServiceVolumeDriver, ServiceVolumeSlot, ServiceVolumeStep, StorageHost,
+    VolumeFault,
 };
 use canaveral_container::{
     registry::RegistryProject, MemberName, Runtime, VerifiedTool, VolumeMount,
 };
 use canaveral_domain::{
-    permanent_assignment, volume_engine_id, Collection, NodeActor, Object, PermanentWork,
+    permanent_assignment, volume_engine_id, Collection, NodeActor, Object, PermanentWork, Store,
     VolumeCopy, VolumeDispatch, VolumeEngineFloor, VolumeEvent,
 };
 use canaveral_volume::{linux, Attachment, CopyFloor, Outcome};
@@ -19,6 +20,7 @@ use rustix::{
     mount::{self, MountFlags, UnmountFlags},
 };
 use std::{
+    collections::BTreeMap,
     fs::File,
     io,
     os::fd::{AsFd, AsRawFd},
@@ -34,6 +36,25 @@ const GUEST_ID: u32 = 65534;
 pub struct ServiceMount {
     pub root: PathBuf,
     pub mkfs: VerifiedTool,
+}
+
+impl StorageHost<LocalVolumeDriver> {
+    /// Only a complete, verified set can go to `replica_spec_with_volumes`.
+    /// Keep the slots and runtime pins until confirmed destruction. Rebinding
+    /// the same writer after a partial failure reuses its directory pin.
+    pub async fn bind_service_volumes(
+        &mut self,
+        store: &impl Store,
+        work: PermanentWork,
+        slots: &mut [ServiceVolumeSlot<ServiceVolume>],
+        mount: &ServiceMount,
+        runtime: &mut Runtime,
+    ) -> HostResult<ServiceVolumeStep<BTreeMap<Uuid, VolumeMount>>> {
+        self.prepare_service_bindings(store, work, slots, mount, |holder, member, path| {
+            holder.bind(runtime, member, path)
+        })
+        .await
+    }
 }
 
 impl ServiceVolumeDriver for LocalVolumeDriver {
