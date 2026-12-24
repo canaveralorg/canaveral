@@ -20,7 +20,7 @@ mod store;
 mod wire;
 
 pub use apply::{
-    apply, apply_under, ingress_limits, read_view, scan_changes, validate_setup_note,
+    apply, apply_under, ingress_limits, read_view, scan_changes, validate_setup_note, CommandRules,
     LeaseCredential, Maintenance, ReceiptQueue, PRUNE_LIMIT, RECEIPT_QUOTA, RECEIPT_REPLAY_WINDOW,
 };
 // The record layout is public only as `canaveral_domain::persistence::*`.

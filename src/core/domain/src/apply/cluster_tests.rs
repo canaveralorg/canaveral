@@ -1811,7 +1811,7 @@ fn rejected_join_claims_use_equal_lookup_sequences() {
             apply_command(
                 &mut counting,
                 &command(actor, 2, None, join_claim(id(50), "wrong-key")),
-                ProjectRules::OwnersBuild,
+                CommandRules::OwnersBuild,
             )
             .unwrap_or_else(|error| match error {
                 Failure::Rejected(code) => Applied::Rejected(code).into(),

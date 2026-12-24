@@ -605,6 +605,20 @@ pub(super) fn prepare(
     identity: Identity,
     command: &CommandV2,
 ) -> Decision<Plan> {
+    prepare_under(
+        reader,
+        identity,
+        command,
+        CommandRules::for_mutation(command),
+    )
+}
+
+pub(super) fn prepare_under(
+    reader: &impl Reader,
+    identity: Identity,
+    command: &CommandV2,
+    rules: CommandRules,
+) -> Decision<Plan> {
     let at = command.at;
     let version = command.if_match;
     match &command.mutation {
@@ -655,7 +669,7 @@ pub(super) fn prepare(
         | Mutation::FencePermanentExecution { .. }
         | Mutation::FinishServiceScaleDown { .. }
         | Mutation::ConfirmPermanentRemoval { .. } => {
-            permanent::prepare(reader, &environment::Quota, identity, command)
+            permanent::prepare_under(reader, &environment::Quota, identity, command, rules)
         }
         Mutation::RelativeTime { .. } | Mutation::AdvanceClock { .. } => {
             Err(StoreError::Corrupt.into())

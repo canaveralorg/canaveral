@@ -4,7 +4,7 @@ use crate::{
     snapshot::{self, SNAPSHOT_META},
 };
 use canaveral_domain::{
-    apply_under, Applied, Command, ErrorCode, Outcome, ProjectRules, StorageResult, StoreError,
+    apply_under, Applied, Command, CommandRules, ErrorCode, Outcome, StorageResult, StoreError,
 };
 use futures_util::{Stream, TryStreamExt};
 use openraft::{
@@ -958,7 +958,7 @@ fn apply_domain_command(
     tx: &Connection,
     mut rows: Rows<'_>,
     command: Command,
-    rules: ProjectRules,
+    rules: CommandRules,
     loss: Option<(
         &dyn crate::replication::ConsensusGate,
         &crate::replication::LossApplyEvidence,
@@ -1228,7 +1228,7 @@ impl RaftStateMachine<Types> for Backend {
                                         let evidence = crate::replication::loss_history::apply_evidence(
                                             &tx, &database, entry.log_id, intent, &request, subject,
                                         )?;
-                                        apply_domain_command(&database, &tx, rows, request.command.clone(), ProjectRules::OwnersBuild, Some((gate.as_ref(), &evidence)))?
+                                        apply_domain_command(&database, &tx, rows, request.command.clone(), CommandRules::OwnersBuild, Some((gate.as_ref(), &evidence)))?
                                     }
                                 } else if let Some(code) = crate::replication::renewal::retention_refusal(&tx, renewal_key)? {
                                     Applied::Rejected(code).into()
@@ -1238,7 +1238,7 @@ impl RaftStateMachine<Types> for Backend {
                                         tx.execute_batch("SAVEPOINT keyed_renewal").map_err(sql_error)?;
                                     }
                                     let mut quota_refused = false;
-                                    let mut outcome = apply_domain_command(&database, &tx, rows, request.command.clone(), ProjectRules::OwnersBuild, None)?;
+                                    let mut outcome = apply_domain_command(&database, &tx, rows, request.command.clone(), CommandRules::OwnersBuild, None)?;
                                     if renewal && !matches!(outcome, Outcome::V1(Applied::Rejected(_))) {
                                         retained = crate::replication::renewal::applied(
                                             &tx, &database, &request,
@@ -1514,8 +1514,8 @@ pub(crate) enum Prepared {
     Command {
         command: Box<Command>,
         forwarded_by: Option<crate::replication::PeerIdentity>,
-        /// The project rule the entry was proposed under, from its encoding.
-        rules: ProjectRules,
+        /// The rules the entry was proposed under, from its encoding.
+        rules: CommandRules,
     },
     LeaderIntent(Box<crate::replication::LeaderCommand>),
     LeaderConfirmation {
@@ -1541,15 +1541,15 @@ impl Prepared {
         Self::proposed(command, None)
     }
 
-    /// A new command, always under the current project rule.
+    /// A new command, always under the current rules for its mutation.
     pub(crate) fn proposed(
         command: Command,
         forwarded_by: Option<crate::replication::PeerIdentity>,
     ) -> Self {
         Self::Command {
+            rules: CommandRules::current(&command),
             command: Box::new(command),
             forwarded_by,
-            rules: ProjectRules::OwnersBuild,
         }
     }
 }
@@ -1572,6 +1572,11 @@ struct OwnersBuildCommand {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 enum EncodedCommand {
+    // Schema 59 recognizes destinations in raw service patches. Keep their
+    // encoding distinct from previously rejected edits in an older log.
+    ServiceEdit {
+        service_edit: OwnersBuildCommand,
+    },
     OwnersBuild {
         owners_build: OwnersBuildCommand,
     },
@@ -1618,25 +1623,34 @@ enum EncodedCommand {
 impl From<EncodedCommand> for Prepared {
     fn from(encoded: EncodedCommand) -> Self {
         match encoded {
+            EncodedCommand::ServiceEdit { service_edit } => Self::Command {
+                command: Box::new(service_edit.command),
+                forwarded_by: service_edit.forwarded_by,
+                rules: CommandRules::ServiceEdit,
+            },
             EncodedCommand::OwnersBuild {
                 owners_build:
                     OwnersBuildCommand {
                         forwarded_by,
                         command,
                     },
-            } => Self::proposed(command, forwarded_by),
+            } => Self::Command {
+                command: Box::new(command),
+                forwarded_by,
+                rules: CommandRules::OwnersBuild,
+            },
             EncodedCommand::Forwarded {
                 forwarded_by,
                 command,
             } => Self::Command {
                 command: Box::new(command),
                 forwarded_by: Some(forwarded_by),
-                rules: ProjectRules::MembersBuild,
+                rules: CommandRules::MembersBuild,
             },
             EncodedCommand::Local(command) => Self::Command {
                 command: Box::new(command),
                 forwarded_by: None,
-                rules: ProjectRules::MembersBuild,
+                rules: CommandRules::MembersBuild,
             },
             EncodedCommand::LeaderIntent { leader_intent } => Self::LeaderIntent(leader_intent),
             EncodedCommand::LeaderConfirmation {
@@ -1675,7 +1689,17 @@ impl From<Prepared> for EncodedCommand {
             Prepared::Command {
                 command,
                 forwarded_by,
-                rules: ProjectRules::OwnersBuild,
+                rules: CommandRules::ServiceEdit,
+            } => Self::ServiceEdit {
+                service_edit: OwnersBuildCommand {
+                    forwarded_by,
+                    command: *command,
+                },
+            },
+            Prepared::Command {
+                command,
+                forwarded_by,
+                rules: CommandRules::OwnersBuild,
             } => Self::OwnersBuild {
                 owners_build: OwnersBuildCommand {
                     forwarded_by,
@@ -1685,7 +1709,7 @@ impl From<Prepared> for EncodedCommand {
             Prepared::Command {
                 command,
                 forwarded_by: Some(forwarded_by),
-                rules: ProjectRules::MembersBuild,
+                rules: CommandRules::MembersBuild,
             } => Self::Forwarded {
                 forwarded_by,
                 command: *command,
@@ -1693,7 +1717,7 @@ impl From<Prepared> for EncodedCommand {
             Prepared::Command {
                 command,
                 forwarded_by: None,
-                rules: ProjectRules::MembersBuild,
+                rules: CommandRules::MembersBuild,
             } => Self::Local(*command),
             Prepared::LeaderIntent(leader_intent) => Self::LeaderIntent { leader_intent },
             Prepared::LeaderConfirmation { intent, request } => Self::LeaderConfirmation {

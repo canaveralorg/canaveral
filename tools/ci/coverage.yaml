@@ -13403,6 +13403,7 @@ coverage:
           - http::service_cli_preserves_an_explicit_volume_destination_across_edits
       - job: core/foundation-store
         tests:
+          - canaveral_store::tests::old_readers::service_volume_edits_replay_the_rule_of_the_original_entry
           - canaveral_domain::apply::cluster_tests::permanent_tests::service_volume_destinations_are_scoped_to_each_member_on_create_and_edit
           - canaveral_domain::apply::cluster_tests::permanent_tests::service_volume_destination_changes_launch_identity_and_keeps_id_only_writes
       - job: core/container

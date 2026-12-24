@@ -373,7 +373,7 @@ fn an_entry_logged_under_the_earlier_rule_keeps_its_result() {
         let Outcome::V1(outcome) = apply_under(&mut f.tx, Command::V2(entry), rules).unwrap();
         outcome
     };
-    let earlier = ProjectRules::MembersBuild;
+    let earlier = CommandRules::MembersBuild;
     let forbidden = Applied::Rejected(ErrorCode::Forbidden);
     let build = create_service(f.first, 700);
     for actor in [f.operator, f.foreign] {
@@ -424,10 +424,10 @@ fn an_entry_logged_under_the_earlier_rule_keeps_its_result() {
     logged(&mut f, ada, Some(4), demote.clone(), earlier);
     assert!(holds(&f));
     f.set_ben(5, ProjectRole::Owner);
-    logged(&mut f, ada, Some(6), demote, ProjectRules::OwnersBuild);
+    logged(&mut f, ada, Some(6), demote, CommandRules::OwnersBuild);
     assert!(!holds(&f));
     assert_eq!(
-        logged(&mut f, ada, None, permit, ProjectRules::OwnersBuild),
+        logged(&mut f, ada, None, permit, CommandRules::OwnersBuild),
         Applied::Rejected(ErrorCode::IngressInvalid)
     );
 }
