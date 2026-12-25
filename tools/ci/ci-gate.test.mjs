@@ -574,15 +574,15 @@ test('a full run requires every fixed job and core job', () => {
 });
 
 test('the full gate requires every core job in the area map', () => {
-  for (const id of ['foundation', 'vm-driver', 'linux-mesh-wire', 'apple-helper', 'lease-proofs', 'lease-loss-composition', 'lease-joint-composition', 'lease-joint-signing', 'container', 'project-network', 'storage-local', 'storage-image', 'boot-bundle', 'apple-native', 'mobile-native', 'swift-package', 'linux-agent', 'tools']) {
+  for (const id of ['foundation', 'vm-driver', 'mesh-control', 'apple-helper', 'installer', 'installer-no-default', 'installer-windows', 'capability-windows', 'container', 'project-network', 'storage-local', 'storage-image', 'boot-bundle', 'apple-native', 'mobile-native', 'swift-package', 'linux-agent', 'tools']) {
     assert.ok(requiredCoreJobs.includes(id), id);
   }
   for (const result of ['failure', 'cancelled', 'skipped']) {
     const results = fullRun();
     const reported = JSON.parse(results.core.outputs.results);
-    reported['linux-mesh-wire'] = { result };
+    reported['mesh-control'] = { result };
     results.core.outputs.results = JSON.stringify(reported);
-    assert.deepEqual(gateErrors(results, false, { full: true }), [`core/linux-mesh-wire did not succeed (${result}).`], result);
+    assert.deepEqual(gateErrors(results, false, { full: true }), [`core/mesh-control did not succeed (${result}).`], result);
   }
 });
 

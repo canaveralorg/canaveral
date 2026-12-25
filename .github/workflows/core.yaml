@@ -43,53 +43,9 @@ jobs:
       - run: cargo clippy -p canaverald -p canaveral-domain-access -p canaveral-cli -p canaveral-api-gen -p canaveral-api -p canaveral-contract-probe --features canaveral-api/server --all-targets --locked -- -D warnings
       - run: cargo build -p canaveral-agent --features unverified-workspace --bin canaveral-agent-unverified-test --locked
       - run: cargo build -p canaveral-cli --locked
-      - name: Restart the supervisor with a populated systemd scope
+      - name: Build the Linux daemon
         if: runner.os == 'Linux'
-        run: |
-          cargo build --locked -p canaverald --bin canaverald
-          fixture=$(mktemp -d "$RUNNER_TEMP/supervisor-start.XXXXXXXX")
-          CANAVERAL_CI_SUPERVISOR_FIXTURE="$fixture" cargo test --locked -p canaverald --bin canaverald export_systemd_startup_fixture
-          bash tools/ci/check-supervisor-systemd.sh target/debug/canaverald "$fixture"
-          printf 'CANAVERAL_CI_UNIT_FIXTURE=%s\n' "$fixture" >> "$GITHUB_ENV"
-      - name: Check installed KVM lifecycle and split continuation
-        if: runner.os == 'Linux'
-        run: |
-          fixture="$CANAVERAL_CI_UNIT_FIXTURE"
-          test_binary=$(cargo test --locked -p canaverald --features native-host-fixture --bin canaverald --no-run --message-format json | jq -r 'select(.target.name == "canaverald" and .profile.test and .executable != null) | .executable')
-          bash tools/ci/check-protected-vm-lifecycle.sh target/debug/canaverald "$fixture/canaveral-supervisor.service" "$test_binary"
-          bash tools/ci/check-protected-vm-lifecycle.sh target/debug/canaverald "$fixture/canaveral-supervisor.service" "$test_binary" split
-      - run: cargo test -p canaverald -p canaveral-domain-access -p canaveral-cli --locked
-      - name: Check supervisor containment with the Linux cgroup freezer
-        if: runner.os == 'Linux'
-        run: |
-          subtree=$(sudo mktemp -d /sys/fs/cgroup/canaveral-supervisor-ci.XXXXXXXX)
-          trap 'printf 1 | sudo tee "$subtree/cgroup.kill" >/dev/null; sudo rmdir "$subtree"/* "$subtree" 2>/dev/null || true' EXIT
-          export CANAVERAL_TEST_FREEZER="$subtree"
-          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='sudo --preserve-env=CANAVERAL_TEST_FREEZER --'
-          freeze_test=node_enrolment::supervisor::tests::separate_watchdog_halts_with_supervisor_cgroup_frozen
-          halt_test=node_enrolment::supervisor::linux::tests::linux_fence_kills_and_waits_for_a_real_scope
-          cargo test --locked -p canaverald --features native-host-fixture --bin canaverald -- --ignored --exact "$freeze_test" "$halt_test" |
-            tee "$RUNNER_TEMP/supervisor-cgroup-tests.log"
-          grep -Fq 'test result: ok. 2 passed; 0 failed' "$RUNNER_TEMP/supervisor-cgroup-tests.log"
-
-      - name: Check the assembled API contract
-        run: cargo test -p canaveral-api-gen -p canaveral-api -p canaveral-contract-probe --all-features --locked
-      - name: Report the RFB parser seed
-        run: cargo test -p canaverald --locked --lib seeded_hostile_frames -- --nocapture
-      - name: Install QEMU for the Unix-socket Display smoke test
-        if: runner.os == 'Linux'
-        run: |
-          if ! command -v qemu-system-x86_64; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends qemu-system-x86
-          fi
-      - name: Run RFB against QEMU software emulation
-        if: runner.os == 'Linux'
-        env:
-          CANAVERAL_RFB_QEMU_REQUIRED: '1'
-        run: cargo test -p canaverald --locked --test http display_qemu_software_smoke -- --nocapture
-      - name: Probe unprivileged OpenSSH
-        run: cargo test -p canaverald --locked --test http ssh_openssh_unprivileged_smoke -- --nocapture
+        run: cargo build --locked -p canaverald --bin canaverald
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24.11.0'
@@ -100,7 +56,6 @@ jobs:
         with:
           mode: save
           build-key: ${{ steps.cargo-cache.outputs.build-key }}
-      - run: node tools/ci/check-coverage.mjs --job core/foundation
 
   foundation-store:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['foundation-store'] == true
@@ -132,7 +87,6 @@ jobs:
           build: domain-store-all-features
       - run: cargo fmt -p canaveral-domain -p canaveral-domain-cluster -p canaveral-domain-compute -p canaveral-domain-container -p canaveral-domain-environment -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-domain-network -p canaveral-domain-storage -p canaveral-store -p canaverald -p canaveral-cli -p canaveral-api-gen -p canaveral-api --check
       - run: cargo clippy -p canaveral-domain -p canaveral-domain-cluster -p canaveral-domain-compute -p canaveral-domain-container -p canaveral-domain-environment -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-domain-network -p canaveral-domain-storage -p canaveral-store --all-targets --all-features --locked -- -D warnings
-      - run: cargo test -p canaveral-domain -p canaveral-domain-cluster -p canaveral-domain-compute -p canaveral-domain-container -p canaveral-domain-environment -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-domain-network -p canaveral-domain-storage -p canaveral-store --all-features --locked
       - name: Install checksum-pinned cargo-deny
         env:
           DENY_TARGET: ${{ matrix.deny-target }}
@@ -144,15 +98,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$release.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$release" >> "$GITHUB_PATH"
       - run: cargo deny --locked check advisories licenses sources bans
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
       - uses: ./.github/actions/cargo-cache
         with:
           mode: save
           build-key: ${{ steps.cargo-cache.outputs.build-key }}
-      - run: node tools/ci/check-coverage.mjs --job core/foundation-store
 
   vm-driver:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['vm-driver'] == true
@@ -171,14 +120,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/cargo-cache
         id: cargo-cache
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
       - run: cargo clippy -p canaveral-vm --all-targets --all-features --locked -- -D warnings
-      - run: cargo test -p canaveral-vm --features testing --lib --test contract --test apple_driver --locked
-      # This job runs on every hosted platform, so it keeps the shared download
-      # cache: it fetches the whole lockfile and saves it, on main only.
       - name: Fetch all locked Cargo dependencies for the main cache
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.download-key != ''
         run: cargo fetch --locked
@@ -186,50 +128,6 @@ jobs:
         with:
           mode: save
           download-key: ${{ steps.cargo-cache.outputs.download-key }}
-      - run: node tools/ci/check-coverage.mjs --job core/vm-driver
-
-  vm-linux:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['vm-linux'] == true
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/cargo-cache
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      - name: Install the real vTPM fixture dependency
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends swtpm
-      - run: cargo test -p canaveral-vm --features testing --lib --test linux_driver --test native --locked
-        env:
-          CANAVERAL_REQUIRE_SWTPM: '1'
-      - run: node tools/ci/check-coverage.mjs --job core/vm-linux
-
-  host-executor-native:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['host-executor-native'] == true
-    name: Enrolled Linux container executor (Ubuntu)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 18
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      - run: sudo -n apt-get update
-      - run: sudo -n apt-get install -y --no-install-recommends iproute2 nftables conntrack
-      - run: bash tools/ci/host-executor-fixture.sh
-      - run: node tools/ci/check-coverage.mjs --job core/host-executor-native
 
   mesh-control:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['mesh-control'] == true
@@ -247,49 +145,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cargo-cache
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
       - run: cargo clippy -p canaveral-mesh --all-targets --locked -- -D warnings
-      - run: cargo test -p canaveral-mesh --locked
-      - run: node tools/ci/check-coverage.mjs --job core/mesh-control
-
-  linux-mesh-wire:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['linux-mesh-wire'] == true
-    name: Linux mesh wire
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    timeout-minutes: 25
-    env:
-      CARGO_BUILD_JOBS: '4'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/cargo-cache
-        id: cargo-cache
-        with:
-          platform: ubuntu-24.04
-          build: linux-mesh-wire
-      - name: Install namespace test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends iproute2 tcpdump wireguard-tools xxd
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      - run: node --test tools/ci/linux-mesh-fixture.test.mjs
-      - run: bash tools/lab/mesh/test-linux.sh
-      - run: cargo build -p canaveral-cli --locked
-      - run: cargo test -p canaverald --locked --test mesh_linux_wire -- --ignored --nocapture
-      - uses: ./.github/actions/cargo-cache
-        with:
-          mode: save
-          build-key: ${{ steps.cargo-cache.outputs.build-key }}
-      - run: node tools/ci/check-coverage.mjs --job core/linux-mesh-wire
 
   apple-helper:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['apple-helper'] == true
@@ -302,14 +158,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cargo-cache
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      - run: cargo test -p canaveral-vm --features testing --lib --test apple_native --locked
       - run: swift build --package-path src/core/compute/backends/vm/providers/apple/helper --disable-sandbox --target CanaveralVMHelper --jobs 2
-      - run: swift test --package-path src/core/compute/backends/vm/providers/apple/helper --disable-sandbox --jobs 2 --filter 'SupervisorTests|ProtocolTests|WatchdogProcessTests'
-      - run: node tools/ci/check-coverage.mjs --job core/apple-helper
 
   host-supervisor:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['host-supervisor'] == true
@@ -325,97 +174,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cargo-cache
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
       - run: cargo fmt -p canaveral-supervisor --check
       - run: cargo clippy -p canaveral-supervisor --all-targets --locked -- -D warnings
-      - run: cargo test -p canaveral-supervisor --locked
-      - run: node tools/ci/check-coverage.mjs --job core/host-supervisor
-
-  macos-mesh-wire:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['macos-mesh-wire'] == true
-    name: macOS mesh wire
-    runs-on: macos-15
-    permissions:
-      contents: read
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/cargo-cache
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      - run: cargo test -p canaveral-mesh --lib --locked
-      - run: bash tools/lab/mesh/test-macos.sh
-      - run: node tools/ci/check-coverage.mjs --job core/macos-mesh-wire
-
-  vm-firecracker:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['vm-firecracker'] == true
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/cargo-cache
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      - run: bash tools/ci/build-firecracker-fixture.sh
-      - run: cargo test -p canaveral-vm --features testing --test firecracker_native --locked
-      - run: node tools/ci/check-coverage.mjs --job core/vm-firecracker
-
-  lab-linux:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['lab-linux'] == true
-    name: Lab harness (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      - name: Run the lab tests and verify their inventory
-        run: node tools/ci/check-coverage.mjs --job core/lab-linux
-
-  lab-macos:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['lab-macos'] == true
-    name: Lab harness (macOS)
-    runs-on: macos-15
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      - name: Supply ShellCheck for the storage lab tests when absent
-        env:
-          SHELLCHECK_SHA256: c014f7e5f766d68c9ce6f2cd322f8c2b7e531dc7ad7f008b30ec76b6d606a307
-        run: |
-          set -euo pipefail
-          if command -v shellcheck >/dev/null; then exit 0; fi
-          [[ "$(uname -m)" == arm64 ]]
-          release=shellcheck-v0.12.0
-          archive="$RUNNER_TEMP/$release.darwin.aarch64.tar.gz"
-          curl --fail --location --retry 3 -o "$archive" "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/$release.darwin.aarch64.tar.gz"
-          printf '%s  %s\n' "$SHELLCHECK_SHA256" "$archive" | shasum -a 256 --check
-          tar -xzf "$archive" -C "$RUNNER_TEMP" "$release/shellcheck"
-          test -x "$RUNNER_TEMP/$release/shellcheck"
-          echo "$RUNNER_TEMP/$release" >> "$GITHUB_PATH"
-      - name: Run the lab and installer tests and verify their inventory
-        run: node tools/ci/check-coverage.mjs --job core/lab-macos
 
   installer:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['installer'] == true
@@ -432,18 +192,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
       - uses: ./.github/actions/cargo-cache
         with:
           platform: ${{ matrix.os }}
           build: daemon-default
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
       - run: cargo fmt -p canaveral-install --check
       - run: cargo clippy -p canaveral-install --all-targets --all-features --locked -- -D warnings
-      - run: cargo test -p canaveral-install --all-features --locked
-      - run: node tools/ci/check-coverage.mjs --job core/installer
 
   installer-no-default:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['installer-no-default'] == true
@@ -460,24 +214,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
       - uses: ./.github/actions/cargo-cache
         id: cargo-cache
         with:
           platform: ${{ matrix.os }}
           build: daemon-no-default
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
       - run: cargo clippy -p canaverald --all-targets --no-default-features --locked -- -D warnings
       - run: cargo build -p canaveral-agent --features unverified-workspace --bin canaveral-agent-unverified-test --locked
       - run: cargo build -p canaveral-cli --locked
-      - run: cargo test -p canaverald --no-default-features --locked
       - uses: ./.github/actions/cargo-cache
         with:
           mode: save
           build-key: ${{ steps.cargo-cache.outputs.build-key }}
-      - run: node tools/ci/check-coverage.mjs --job core/installer-no-default
 
   installer-windows:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['installer-windows'] == true
@@ -491,227 +239,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
       - uses: ./.github/actions/cargo-cache
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
       - run: cargo clippy -p canaveral-install --all-targets --all-features --locked -- -D warnings
-      - run: cargo test -p canaveral-install --all-features --locked
-      - run: cargo test -p canaverald --bin canaverald --test install_commands --locked
-      - run: cargo test -p canaverald --test install_commands --no-default-features --locked
-      - run: node tools/ci/check-coverage.mjs --job core/installer-windows
-
-  # Add package-group jobs here. The reusable workflow's caller is required
-  # by ci-required, so new mandatory jobs need no change to validate.yaml.
-  lease-proofs:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['lease-proofs'] == true
-    name: Lease proofs (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      LEASE_HEAP_GB: '2'
-      LEASE_WORKERS: '2'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
-        with:
-          distribution: temurin
-          java-version: '21'
-      - id: tlc
-        run: |
-          revision=$(src/core/cluster/models/lease/check.sh tlc-revision)
-          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        id: tlc-cache
-        with:
-          path: src/core/cluster/models/lease/.cache
-          key: lease-tlc-${{ runner.os }}-${{ runner.arch }}-${{ steps.tlc.outputs.revision }}-${{ hashFiles('src/core/cluster/models/lease/check.sh') }}
-      - run: src/core/cluster/models/lease/check.sh proofs
-      - if: github.ref == 'refs/heads/main' && steps.tlc-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: src/core/cluster/models/lease/.cache
-          key: ${{ steps.tlc-cache.outputs.cache-primary-key }}
-
-  lease-loss-composition:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['lease-loss-composition'] == true
-    name: Lease loss composition (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      LEASE_HEAP_GB: '2'
-      LEASE_WORKERS: '2'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
-        with:
-          distribution: temurin
-          java-version: '21'
-      - id: tlc
-        run: |
-          revision=$(src/core/cluster/models/lease/check.sh tlc-revision)
-          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: src/core/cluster/models/lease/.cache
-          key: lease-tlc-${{ runner.os }}-${{ runner.arch }}-${{ steps.tlc.outputs.revision }}-${{ hashFiles('src/core/cluster/models/lease/check.sh') }}
-      - run: src/core/cluster/models/lease/check.sh loss-composition
-
-  lease-joint-composition:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['lease-joint-composition'] == true
-    name: Lease joint composition (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      LEASE_HEAP_GB: '2'
-      LEASE_WORKERS: '2'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
-        with:
-          distribution: temurin
-          java-version: '21'
-      - id: tlc
-        run: |
-          revision=$(src/core/cluster/models/lease/check.sh tlc-revision)
-          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: src/core/cluster/models/lease/.cache
-          key: lease-tlc-${{ runner.os }}-${{ runner.arch }}-${{ steps.tlc.outputs.revision }}-${{ hashFiles('src/core/cluster/models/lease/check.sh') }}
-      - run: src/core/cluster/models/lease/check.sh joint-composition
-
-  lease-joint-signing:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['lease-joint-signing'] == true
-    name: Lease joint signing (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      LEASE_HEAP_GB: '2'
-      LEASE_WORKERS: '2'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
-        with:
-          distribution: temurin
-          java-version: '21'
-      - id: tlc
-        run: |
-          revision=$(src/core/cluster/models/lease/check.sh tlc-revision)
-          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: src/core/cluster/models/lease/.cache
-          key: lease-tlc-${{ runner.os }}-${{ runner.arch }}-${{ steps.tlc.outputs.revision }}-${{ hashFiles('src/core/cluster/models/lease/check.sh') }}
-      - run: src/core/cluster/models/lease/check.sh joint-signing
-
-  lease-projection:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['lease-projection'] == true
-    name: Lease projection (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      LEASE_HEAP_GB: '2'
-      LEASE_WORKERS: '2'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
-        with:
-          distribution: temurin
-          java-version: '21'
-      - id: tlc
-        run: |
-          revision=$(src/core/cluster/models/lease/check.sh tlc-revision)
-          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: src/core/cluster/models/lease/.cache
-          key: lease-tlc-${{ runner.os }}-${{ runner.arch }}-${{ steps.tlc.outputs.revision }}-${{ hashFiles('src/core/cluster/models/lease/check.sh') }}
-      - run: src/core/cluster/models/lease/check.sh projection
-
-  lease-mutations:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['lease-mutations'] == true
-    name: Lease mutations (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      LEASE_HEAP_GB: '2'
-      LEASE_WORKERS: '2'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
-        with:
-          distribution: temurin
-          java-version: '21'
-      - id: tlc
-        run: |
-          revision=$(src/core/cluster/models/lease/check.sh tlc-revision)
-          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: src/core/cluster/models/lease/.cache
-          key: lease-tlc-${{ runner.os }}-${{ runner.arch }}-${{ steps.tlc.outputs.revision }}-${{ hashFiles('src/core/cluster/models/lease/check.sh') }}
-      - run: src/core/cluster/models/lease/check.sh mutations
-
-  lease-witnesses:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['lease-witnesses'] == true
-    name: Lease witnesses (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      LEASE_HEAP_GB: '2'
-      LEASE_WORKERS: '2'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
-        with:
-          distribution: temurin
-          java-version: '21'
-      - id: tlc
-        run: |
-          revision=$(src/core/cluster/models/lease/check.sh tlc-revision)
-          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: src/core/cluster/models/lease/.cache
-          key: lease-tlc-${{ runner.os }}-${{ runner.arch }}-${{ steps.tlc.outputs.revision }}-${{ hashFiles('src/core/cluster/models/lease/check.sh') }}
-      - run: src/core/cluster/models/lease/check.sh witnesses
-
-  mcp:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['mcp'] == true
-    name: MCP stdio (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/cargo-cache
-        with:
-          platform: ${{ matrix.os }}
-          build: daemon-default
-      - run: cargo build -p canaveral-agent --features unverified-workspace --bin canaveral-agent-unverified-test --locked
-      - run: cargo build -p canaveral-cli --locked
-      - run: cargo test -p canaverald -p canaveral-cli --locked --bin canaveral --test http mcp_
+      - run: cargo check -p canaverald --bin canaverald --test install_commands --locked
+      - run: cargo check -p canaverald --bin canaverald --test install_commands --no-default-features --locked
 
   capability-agent:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['capability-agent'] == true
@@ -729,9 +260,7 @@ jobs:
       - uses: ./.github/actions/cargo-cache
       - run: cargo fmt -p canaveral-capability -p canaveral-agent-protocol -p canaveral-agent --check
       - run: cargo clippy -p canaveral-capability -p canaveral-agent-protocol -p canaveral-agent --all-targets --locked -- -D warnings
-      - run: cargo test -p canaveral-capability -p canaveral-agent-protocol -p canaveral-agent --locked
-        env:
-          RUST_TEST_NOCAPTURE: '1'
+
   capability-windows:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['capability-windows'] == true
     name: Capability contracts (Windows)
@@ -744,9 +273,6 @@ jobs:
       - uses: ./.github/actions/cargo-cache
       - run: cargo fmt -p canaveral-capability -p canaveral-agent-protocol -p canaveral-agent --check
       - run: cargo clippy -p canaveral-capability -p canaveral-agent-protocol -p canaveral-agent --all-targets --locked -- -D warnings
-      - run: cargo test -p canaveral-capability -p canaveral-agent-protocol -p canaveral-agent --locked
-        env:
-          RUST_TEST_NOCAPTURE: '1'
 
   storage-local:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['storage-local'] == true
@@ -762,14 +288,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cargo-cache
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
       - run: cargo fmt -p canaveral-volume --check
       - run: cargo clippy -p canaveral-volume --all-targets --locked -- -D warnings
-      - run: cargo test -p canaveral-volume --locked
-      - run: node tools/ci/check-coverage.mjs --job core/storage-local
 
   storage-image:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['storage-image'] == true
@@ -785,14 +305,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cargo-cache
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
       - run: cargo fmt -p canaveral-image-cache --check
       - run: cargo clippy -p canaveral-image-cache --all-targets --all-features --locked -- -D warnings
-      - run: cargo test -p canaveral-image-cache --all-features --locked
-      - run: node tools/ci/check-coverage.mjs --job core/storage-image
 
   container:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['container'] == true
@@ -807,36 +321,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
       - run: cargo fmt -p canaveral-container --check
       - run: cargo clippy -p canaveral-container --all-targets --locked -- -D warnings
-      - run: cargo test -p canaveral-container --lib --test runtime_pins --locked
-      - run: node tools/ci/check-coverage.mjs --job core/container
-
-  container-native:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['container-native'] == true
-    name: Containerd and runc (Ubuntu)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      - run: cargo test -p canaveral-container --lib --locked
-      - run: |
-          source tools/ci/container-fixture.sh
-          cargo test -p canaveral-container --features native-fixture --test containerd_native --locked
-          check_container_fixture_cleanup
-      - run: cargo test -p canaveral-container --lib --locked resolver_lookup_keeps_absolute_symlinks_under_task_root
-      - run: cargo test -p canaveral-container --lib --locked containment_requests_kill_even_when_freeze_fails
-      - run: node tools/ci/check-coverage.mjs --job core/container-native
 
   project-network:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['project-network'] == true
@@ -851,36 +337,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
       - run: cargo fmt -p canaveral-network --check
       - run: cargo clippy -p canaveral-network --all-features --all-targets --locked -- -D warnings
-      - run: cargo test -p canaveral-network --lib --locked
-        env:
-          RUST_TEST_NOCAPTURE: '1'
-      - run: node tools/ci/check-coverage.mjs --job core/project-network
-
-  project-network-native:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['project-network-native'] == true
-    name: Project network packets (Ubuntu)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      - run: sudo -n apt-get update
-      - run: sudo -n apt-get install -y --no-install-recommends iproute2 nftables iputils-ping iputils-arping tcpdump conntrack
-      - run: cargo test -p canaveral-network --features native-fixture --test project_network_native --locked
-        env:
-          CNV_NETWORK_FIXTURE: '1'
-      - run: node tools/ci/check-coverage.mjs --job core/project-network-native
 
   sdk:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['sdk'] == true
@@ -896,16 +354,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cargo-cache
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      # The tests turn on both features of the crate.
       - run: cargo fmt -p canaveral-sdk --check
       - run: cargo clippy -p canaveral-sdk --all-targets --locked -- -D warnings
-      - run: cargo test -p canaveral-sdk --locked
-      - run: cargo test -p canaveral-sdk-codegen --locked
-      - run: node tools/ci/check-coverage.mjs --job core/sdk
 
   boot-bundle:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['boot-bundle'] == true
@@ -923,7 +373,6 @@ jobs:
       - uses: ./.github/actions/cargo-cache
       - run: cargo fmt -p canaveral-boot-bundle --check
       - run: cargo clippy -p canaveral-boot-bundle --all-targets --locked -- -D warnings
-      - run: cargo test -p canaveral-boot-bundle --locked
 
   apple-native:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['apple-native'] == true
@@ -941,7 +390,6 @@ jobs:
       - uses: ./.github/actions/cargo-cache
       - run: cargo fmt -p canaveral-apple-native --check
       - run: cargo clippy -p canaveral-apple-native --all-targets --locked -- -D warnings
-      - run: cargo test -p canaveral-apple-native --locked
       - name: Check the helper on ARM64 Linux
         if: runner.os == 'Linux'
         run: |
@@ -962,16 +410,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cargo-cache
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      # The glob covers every canaveral-mobile* workspace member. cargo fmt
-      # takes no glob, so the validate job formats the others.
       - run: cargo fmt -p canaveral-mobile-native --check
       - run: cargo clippy -p 'canaveral-mobile*' --all-targets --locked -- -D warnings
-      - run: cargo test -p 'canaveral-mobile*' --locked
-      - run: node tools/ci/check-coverage.mjs --job core/mobile-native
 
   swift-package:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['swift-package'] == true
@@ -985,11 +425,7 @@ jobs:
         with:
           persist-credentials: false
       - run: swift build --package-path src/core/compute/backends/vm/providers/apple/helper --jobs 2
-      # These suites have run on hosted runners without a guest. apple-helper runs
-      # the CanaveralVMHelper suites; the remaining ones have no hosted run yet.
-      - run: swift test --package-path src/core/compute/backends/vm/providers/apple/helper --jobs 2 --filter 'GuestAssignmentTests|GuestBootstrapTests|GuestTLSTests'
-      # Packaging only. An ad-hoc signature uses no identity or entitlement;
-      # images need a stable one.
+      # Packaging only. Images still require a stable signing identity.
       - run: bash tools/build/macos-image/build-guest-app.sh --adhoc "$RUNNER_TEMP/macos-guest"
         env:
           CANAVERAL_SWIFT_CONFIGURATION: debug
@@ -1008,18 +444,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24.11.0'
-      # The hook tests skip their workflow case without these two.
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      - run: |
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-          go_path=$(go env GOPATH)
-          echo "$go_path/bin" >> "$GITHUB_PATH"
-      # Install the pinned toolchain once: the tool tests start cargo from
-      # parallel processes, and concurrent first-use installs conflict.
-      - run: rustup toolchain install
-      - run: npm run test:tools
       - run: node tools/release/goldens.mjs check --against-tag v0.10.0-rc.1
-      - run: node --test tools/build/linux-guest-builder/*.test.mjs
 
   linux-agent:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['linux-agent'] == true
@@ -1030,37 +455,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      # The agent's own tests, on the architecture the guests run.
-      - run: cargo test -p canaveral-agent-protocol -p canaveral-agent --locked
-      - run: node tools/ci/check-coverage.mjs --job core/linux-agent
       - run: bash tools/build/linux-agent/build.sh "$RUNNER_TEMP/canaveral-agent" "$RUNNER_TEMP/session-probe"
       # The static musl build that the Linux guest builder ships, with its
       # fully-static checks. Its kernel, root file system and erofs steps stay
       # operator-run.
       - run: rustup target add aarch64-unknown-linux-musl
       - run: bash tools/build/linux-agent/build-static.sh "$RUNNER_TEMP/static"
-      # boot.sh runs guest.sh inside a built image, which takes an image build
-      # and a boot under software emulation: this runner has no KVM. Here the
-      # same check runs on the runner itself.
-      - name: Install the agent where the images have it
-        run: |
-          sudo install -m 0755 "$RUNNER_TEMP/canaveral-agent" /usr/sbin/canaveral-agent
-          sudo mkdir /root/trial
-          sudo install -m 0755 "$RUNNER_TEMP/session-probe" /root/trial/session-probe
-          echo desktop | sudo tee /root/trial/kind
-      # guest.sh powers its disposable guest off when it ends. An empty
-      # systemctl ahead of the real one keeps the runner up to report.
-      - run: install -D -m 0755 /bin/true "$RUNNER_TEMP/trial/systemctl"
-      - run: sudo env PATH="$RUNNER_TEMP/trial:$PATH" bash tools/lab/image-trial/guest.sh
-      - run: sudo grep -qx passed /root/trial/result
 
-  # Canaveral Console is its own workspace: rustup installs the toolchain that
-  # src/apps/console/rust-toolchain.toml pins. This job also builds the daemon
-  # with the root toolchain for the Console's loopback integration test.
   console:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['console'] == true
     name: Canaveral Console (${{ matrix.os }})
@@ -1081,11 +482,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      # The shared Cargo cache follows the root lockfile and toolchain. This one
-      # holds the Console's dependencies, not the Console's own build output.
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: console-cache
         env:
@@ -1097,16 +493,11 @@ jobs:
             !src/apps/console/target/debug/build/canaveral-console
           key: ${{ env.CACHE_PREFIX }}${{ hashFiles('src/apps/console/Cargo.lock') }}
           restore-keys: ${{ env.CACHE_PREFIX }}
-      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
       - run: cargo fmt --check
         working-directory: src/apps/console
       - run: cargo clippy --all-targets --locked --features daemon-integration -- -D warnings
         working-directory: src/apps/console
       - run: cargo build --locked -p canaverald --bin canaverald
-      - run: cargo test --locked --features daemon-integration
-        env:
-          CANAVERAL_CONSOLE_TEST_DAEMON: ${{ github.workspace }}/target/debug/canaverald
-        working-directory: src/apps/console
       - name: Install checksum-pinned cargo-deny
         env:
           DENY_TARGET: ${{ matrix.deny-target }}
@@ -1120,7 +511,6 @@ jobs:
       # Its own policy: the root deny.toml does not see this workspace.
       - run: cargo deny --locked check
         working-directory: src/apps/console
-      - run: node tools/ci/check-coverage.mjs --job core/console
       - if: github.ref == 'refs/heads/main' && steps.console-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:

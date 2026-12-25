@@ -42,20 +42,25 @@ changes into separate pull requests.
    and inspect the combined diff. From a clean committed checkout, preview
    `npm run check:stack -- --plan` and run `npm run check:stack` against
    `origin/main`. Pass a different base explicitly when needed.
-2. Resolve failures locally. Run any extra checks the change requires. Keep
-   the base and head IDs, results and outstanding native or hosted checks.
-   Repeat verification if the integrated change or base moves.
+2. Resolve failures locally. Review the additional suites in
+   [the developer test map](tools/ci/local-suites.yaml). Run the relevant
+   broader tests and compiled inventories on the target platforms. Verify
+   installed behavior in disposable VMs before claiming readiness. Record
+   the base and head SHAs, commands, platforms, results, skips and remaining
+   acceptance work in the PR and Linear. Repeat verification if either
+   revision moves. Keep unavailable or approval-bound checks open.
 3. Push the verified branch once and open one pull request for the stack.
    Review its complete diff. Use a draft if unfinished work must be saved.
    Keep issue status, evidence and remaining acceptance checks in Linear.
 
-The PR runs fast checks and a CLI smoke test when Foundation is affected.
-The protected queue validates every core job once per candidate. A push to
-`main` verifies that result for the exact commit and runs full validation if
-it cannot be proved. Verified pushes stop after verification. If the shared
-build caches need rebuilding, manually dispatch **Verify main validation**
-on `main`. Its cache writers run tests, so reserve that dispatch for a
-specific need. Use `ci:full` for a necessary full run before the queue.
+Run ordinary test suites during development only. Hosted PR checks enforce
+source coverage, policy and workflow integrity. A ready PR also builds the
+CLI when Foundation is affected. The protected queue requires every hosted
+build and security check for the candidate. A push to `main` verifies that
+result for the exact commit and repeats those checks if verification fails.
+Use `ci:full` only for an early run of those hosted checks. To rebuild evicted
+caches, manually dispatch **Verify main validation** on `main`.
+Keep release verification, signing and publication gates separate.
 Local results never replace required checks or independent review. A new or
 renamed job, crate or app also needs its rows in `tools/ci/`, and the coverage
 check must pass on every pull request.

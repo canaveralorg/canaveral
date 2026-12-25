@@ -29,8 +29,10 @@ first. Run `npm run check:stack -- --plan` to see the selected commands, then
 different base, append it after `--plan` or run `npm run check:stack -- <base>`.
 Use a clean checkout with checker dependencies installed and Cargo dependencies
 cached. The command pins both revisions, combines checks across commits and
-reports what remains for hosted or native validation. Use the table below for
-additional checks specific to the change.
+reports additional [local suites](../tools/ci/local-suites.yaml) for review.
+Run the relevant suites on the target platforms. For each tested revision,
+record commands, platform, results, skips and outstanding acceptance checks.
+The list is advisory. Only the commands printed with a result were executed.
 
 | You changed | Run |
 | --- | --- |
@@ -38,12 +40,21 @@ additional checks specific to the change.
 | `src/core/compute/backends/vm/providers/apple/helper/` | `swift test --package-path src/core/compute/backends/vm/providers/apple/helper` |
 | `tools/build/*.mjs`, the hook or boundary tools, or `tools/release/` | `npm run test:tools` |
 | `tools/lab/` | `node --test tools/lab/lab.test.mjs` |
-| `tools/ci/` or `.github/workflows/` | `npm --prefix tools/ci ci`, `node --test tools/ci/*.test.mjs`, `node tools/ci/check-coverage.mjs` and `actionlint -shellcheck=shellcheck` |
+| `tools/ci/` or `.github/workflows/` | `npm --prefix tools/ci ci`, `node --test tools/ci/*.test.mjs`, `node tools/ci/check-coverage.mjs --sources` and `actionlint -shellcheck=shellcheck` |
 | `tools/build/linux-guest-builder/` | `node --test tools/build/linux-guest-builder/*.test.mjs` |
 | Other shell tooling under `tools/` | No automated check exists; `bash -n` and `shellcheck` on the changed scripts are optional |
 | `src/apps/console/` | In that directory: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo deny check` |
 | `src/core/cluster/models/lease/` | `src/core/cluster/models/lease/check.sh fast` (needs Java) |
 | A Markdown file | `node tools/ci/check-links.mjs` |
+
+For broader coverage run `node tools/ci/check-coverage.mjs` locally. Use
+`node tools/ci/check-coverage.mjs --job core/<suite>` where the map lists it.
+This verifies the compiled inventory or runs the listed Node fixtures.
+Run the suite's other commands too. For repeat runs use
+`CANAVERAL_TEST_SEED=1729 bash tools/ci/repeat-tests.sh` (4099 on macOS).
+Run `src/core/cluster/models/lease/check.sh soak` for the extended lease check.
+Use disposable guests for privileged fixtures and installed-VM acceptance.
+If a fixture requires a hosted runner, record the gap. Never spoof its guard.
 
 These checks do not prove that a guest boots, native input works or owned resources are reclaimed.
 Native experiments, signing, installation and deployment need explicit operator
@@ -76,10 +87,10 @@ subcommands, and that the daemon serves no static assets.
 - **Push the verified stack once.** Open a single reviewable PR. Include the
   tested range, results and remaining checks. Use a draft to save unfinished
   work when necessary. Draft pushes run fast checks under `ci-draft`. Ready
-  PRs add a CLI smoke test when Foundation is affected. Full validation runs
-  that test in Foundation on the queue candidate. A new candidate needs its
-  own result.
-- Title, body and ordinary label edits skip builds and tests. The draft gate
+  PRs add a CLI build when Foundation is affected. Each queue candidate
+  needs its own build, integrity and security results. Ordinary tests run
+  locally. The source coverage check validates the map without running tests.
+- Title, body and ordinary label edits skip builds. The draft gate
   reports `ci-unchanged`. The ready gate carries forward the existing result
   for the same head and base. A base change triggers fresh checks. Adding
   `ci:full` explicitly requests full validation. Read a failed job's log
@@ -89,8 +100,7 @@ subcommands, and that the daemon serves no static assets.
   missing or unverified result triggers full validation. A verified push
   stops after verification, even when a Cargo manifest or lockfile changed.
   If a cold cache slows builds, manually dispatch **Verify main validation**
-  on `main` to rebuild the shared caches. This runs the jobs that write
-  those caches, including their tests.
+  on `main` to rebuild the shared caches.
 - **Description.** The required `pr-description` check enforces the template
   sections when a pull request is opened, edited, reopened, updated or marked
   ready.

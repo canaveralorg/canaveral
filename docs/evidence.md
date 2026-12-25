@@ -29,7 +29,7 @@ parentheses. No other words appear as terms.
 
 | Term | Meaning |
 | --- | --- |
-| `hosted CI job` | The family's coverage rows run in a required job of [`core.yaml`](../.github/workflows/core.yaml) on a hosted runner of this platform. The detail names the jobs. These jobs use fixtures, stand-ins and the runner's own kernel; they prove contracts, not hardware behaviour. |
+| `hosted CI job` | Historical fixture evidence at the revision recorded below. The detail names the jobs used at that revision. Current test commands live in the [developer test map](../tools/ci/local-suites.yaml). A hosted build provides no new test or hardware evidence. |
 | `fixture only` | Tests, fixtures or single-machine rehearsals for this platform exist, but no required job runs them on it and no run on real hardware of this platform is recorded. The detail says where they run; for a rehearsal it links the record and gives the revision it ran. |
 | `trial record` | A recorded run on physical hardware of this platform, with separate physical machines for multi-host trials. The 0.10.0 single-node installer also accepts clean [Linux x86-64 and arm64](https://github.com/canaveralorg/canaveral/blob/c38dc0e812fe1df83f0e2f04edaff94e77fd3d6e/docs/lab.md#phase-0-linux-installer-trial) and [macOS arm64](https://github.com/canaveralorg/canaveral/blob/c38dc0e812fe1df83f0e2f04edaff94e77fd3d6e/docs/lab.md#phase-0-macos-installer-trial) VMs. The detail links the record, identifies the environment and gives the revision it ran. |
 | `not claimed` | Nothing on this platform shows the family works. The detail gives the reason when there is one, such as a family that applies to another platform only. |
@@ -38,7 +38,7 @@ parentheses. No other words appear as terms.
 
 ## Runners
 
-| Runner label in `core.yaml` | Platform |
+| Runner label at the recorded revision | Platform |
 | --- | --- |
 | `ubuntu-24.04` | linux-x86_64 |
 | `ubuntu-24.04-arm` | linux-arm64 |

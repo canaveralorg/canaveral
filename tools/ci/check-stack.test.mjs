@@ -56,6 +56,8 @@ test('plans checks once for the full multi-commit stack', t => {
   assert.match(result.output, new RegExp('Base ' + base + ' \\(origin/main\\)'));
   assert.match(result.output, new RegExp('HEAD ' + head));
   assert.match(result.output, /Result: plan only, no checks ran/);
+  assert.match(result.output, /tools\/ci\/local-suites\.yaml/);
+  assert.match(result.output, /core\/lab-linux/);
 });
 
 test('rejects dirty and empty stacks and requires an integrated base for verification', t => {

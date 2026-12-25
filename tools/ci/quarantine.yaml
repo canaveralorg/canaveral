@@ -5,13 +5,13 @@ quarantine: []
 extended:
   - test: canaveral_store::tests::seeded_crash_soak
     job: core/foundation-store
-    reason: Core soak workflow runs the crash-window soak
+    reason: tools/ci/repeat-tests.sh runs the crash-window soak locally
   - test: canaveral_store::tests::measure_durable_proposals
     job: core/foundation-store
-    reason: Core soak workflow measures proposal throughput
+    reason: tools/ci/repeat-tests.sh measures proposal throughput locally
   - test: canaveral_store::tests::measure_quick_check
     job: core/foundation-store
-    reason: Core soak workflow measures the integrity check
+    reason: tools/ci/repeat-tests.sh measures the integrity check locally
   - test: canaveral_store::tests::measure_snapshot_storage
     job: core/foundation-store
     reason: Local snapshot and compaction performance measurement
@@ -20,7 +20,7 @@ extended:
     reason: Local large-image regression uses several GiB of scratch disk
   - test: canaveral_store::replication::tests::seeded_replication_soak
     job: core/foundation-store
-    reason: Core soak workflow runs the 64-seed replication schedule
+    reason: tools/ci/repeat-tests.sh runs the 64-seed replication schedule locally
   - test: canaveral_store::replication::tests::measure_three_memory_nodes
     job: core/foundation-store
     reason: Local replication throughput measurement
