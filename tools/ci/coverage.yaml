@@ -12543,6 +12543,8 @@ coverage:
 
   - capabilities:
       - container-operation:Runtime.bind_directory
+      - container-operation:Runtime.bind_service_directory
+      - container-operation:Runtime.service_volume_mounts
       - container-operation:Runtime.discard_unused_directory_bindings
       - feature:container-directory-binding-loss-containment
       - feature:container-directory-binding-authority-and-reopen
@@ -12554,6 +12556,7 @@ coverage:
           - canaveral_container::runtime::tests::a_lost_create_reply_allows_only_containment_after_directory_loss
           - canaveral_container::attached_volumes::tests::attachment_identity_changes_with_backing_and_authority
           - canaveral_container::attached_volumes::tests::task_mount_must_have_exact_identity_destination_and_flags
+          - canaveral_container::launch::tests::service_mounts_survive_image_lookup_and_require_the_exact_writer_set
           - canaveral_container::oci::tests::oci_directory_binds_require_exact_mounts_and_keep_the_sandbox
       - job: core/container-native
         tests:
