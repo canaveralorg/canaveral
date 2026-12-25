@@ -287,16 +287,8 @@
     "core/vm-driver": [
       "vm"
     ],
-    "core/vm-linux": [
-      "vm"
-    ],
     "core/mesh-control": [
       "mesh"
-    ],
-    "core/linux-mesh-wire": [
-      "mesh",
-      "linux-mesh-wire",
-      "foundation"
     ],
     "core/apple-helper": [
       "vm",
@@ -304,48 +296,6 @@
     ],
     "core/host-supervisor": [
       "supervisor"
-    ],
-    "core/macos-mesh-wire": [
-      "mesh",
-      "macos-mesh-wire"
-    ],
-    "core/vm-firecracker": [
-      "vm",
-      "vm-firecracker"
-    ],
-    "core/lab-linux": [
-      "lab",
-      "foundation"
-    ],
-    "core/lab-macos": [
-      "lab",
-      "release-cli",
-      "foundation"
-    ],
-    "core/lease-proofs": [
-      "lease-model"
-    ],
-    "core/lease-loss-composition": [
-      "lease-model"
-    ],
-    "core/lease-joint-composition": [
-      "lease-model"
-    ],
-    "core/lease-joint-signing": [
-      "lease-model"
-    ],
-    "core/lease-projection": [
-      "lease-model"
-    ],
-    "core/lease-mutations": [
-      "lease-model"
-    ],
-    "core/lease-witnesses": [
-      "lease-model"
-    ],
-    "core/mcp": [
-      "foundation",
-      "capability"
     ],
     "core/capability-agent": [
       "capability"
@@ -373,24 +323,11 @@
     "core/container": [
       "container"
     ],
-    "core/container-native": [
-      "container",
-      "container-native"
-    ],
     "core/storage-image": [
       "image-cache"
     ],
     "core/project-network": [
       "project-network"
-    ],
-    "core/project-network-native": [
-      "project-network"
-    ],
-    "core/host-executor-native": [
-      "host-executor",
-      "container",
-      "container-native",
-      "foundation"
     ],
     "core/boot-bundle": [
       "boot-bundle"
@@ -634,5 +571,70 @@
       ],
       "reason": "Runs tools/release/cli.mjs publish by resolved path with the Node binary (process.execPath) and an empty token. It starts no Cargo command."
     }
+  },
+  "localJobs": {
+    "core/vm-linux": [
+      "vm"
+    ],
+    "core/linux-mesh-wire": [
+      "mesh",
+      "linux-mesh-wire",
+      "foundation"
+    ],
+    "core/macos-mesh-wire": [
+      "mesh",
+      "macos-mesh-wire"
+    ],
+    "core/vm-firecracker": [
+      "vm",
+      "vm-firecracker"
+    ],
+    "core/lab-linux": [
+      "lab",
+      "foundation"
+    ],
+    "core/lab-macos": [
+      "lab",
+      "release-cli",
+      "foundation"
+    ],
+    "core/lease-proofs": [
+      "lease-model"
+    ],
+    "core/lease-loss-composition": [
+      "lease-model"
+    ],
+    "core/lease-joint-composition": [
+      "lease-model"
+    ],
+    "core/lease-joint-signing": [
+      "lease-model"
+    ],
+    "core/lease-projection": [
+      "lease-model"
+    ],
+    "core/lease-mutations": [
+      "lease-model"
+    ],
+    "core/lease-witnesses": [
+      "lease-model"
+    ],
+    "core/mcp": [
+      "foundation",
+      "capability"
+    ],
+    "core/container-native": [
+      "container",
+      "container-native"
+    ],
+    "core/project-network-native": [
+      "project-network"
+    ],
+    "core/host-executor-native": [
+      "host-executor",
+      "container",
+      "container-native",
+      "foundation"
+    ]
   }
 }

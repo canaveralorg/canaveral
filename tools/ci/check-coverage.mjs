@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { run } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { failureUpload, smokeTargets, stepConditions } from './ci-gate.mjs';
+import { failureUpload, buildTargets, stepConditions } from './ci-gate.mjs';
 import { activeEvent, commandScopeIssues, concurrencyGroup, condition, config, coreJobsInput, coreResultsOutput, draftFeedback, matrixJobs, gateEnv, gateName, gateTimeout, planEvent, proofUpload, runName } from './ci-plan.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -86,17 +86,24 @@ export const registeredRunners = Object.assign({
   [foundationStore]: ['ubuntu-24.04', 'macos-15'],
 }, ...packages.map(pkg => pkg.runners ?? {}));
 
-export function checkRunners(core, runners) {
+export const localSuites = readYaml('tools/ci/local-suites.yaml');
+
+export function checkRunners(core, runners, local) {
   const issues = [];
   for (const [job, expected] of Object.entries(runners)) {
     const spec = core.jobs?.[job.slice(`${caller}/`.length)];
-    const matrix = spec?.strategy?.matrix;
+    const platforms = local[job]?.platforms;
+    if (!Array.isArray(platforms) || platforms.length !== expected.length || !expected.every(os => platforms.includes(os))) {
+      issues.push(`Local suite ${job} must run on exactly ${expected.join(', ')}`);
+    }
+    if (!spec) continue; // Pure fixture suites have no hosted build.
+    const matrix = spec.strategy?.matrix;
     const dimension = matrix && Object.keys(matrix).length === 1 ? Object.keys(matrix)[0] : undefined;
     const actual = !matrix ? [spec?.['runs-on']] : dimension === 'os' ? matrix.os
       : dimension === 'include' && Array.isArray(matrix.include) ? matrix.include.map(entry => entry.os) : undefined;
     const exact = Array.isArray(actual) && actual.length === expected.length
       && expected.every(runner => actual.includes(runner));
-    if (!job.startsWith(`${caller}/`) || !spec || !exact
+    if (!job.startsWith(`${caller}/`) || !exact
         || (matrix && spec['runs-on'] !== '${{ matrix.os }}')) {
       issues.push(`Hosted job ${job} must run on exactly ${expected.join(', ')}`);
     }
@@ -252,7 +259,7 @@ export function deriveCapabilities(contract, cli, sourceOnly = false) {
 function workflowCommands(job) {
   return (job?.steps ?? [])
     .map((step, index) => ({ step, index }))
-    .filter(({ step }) => !step.if && !step['continue-on-error'])
+    .filter(({ step }) => !step.if && !step.platform && !step['continue-on-error'])
     .flatMap(({ step, index }) => (step.run ?? '').split('\n').map(line => ({
       command: line.trim(),
       cwd: step['working-directory'] ?? job.defaults?.run?.['working-directory'] ?? '.',
@@ -361,7 +368,12 @@ export function jobCommands(validate, core) {
   });
   const commands = Object.fromEntries([...Object.entries(validate.jobs).map(([id, job]) => [id, runs(job)]),
     ...Object.entries(core.jobs).map(([id, job]) => ['core/' + id, runs(job)])]);
-  // The final job check runs these files directly with node:test. Give the
+  return commands;
+}
+
+export function suiteCommands(local) {
+  const commands = jobCommands({ jobs: local }, { jobs: {} });
+  // The final inventory runs these files directly with node:test. Give the
   // scope checker the same inputs it sees for a standalone node --test step.
   for (const { job, localCheck, files } of nodeRuns) {
     if (localCheck) commands[job]?.push(`node --test ${files.join(' ')}`);
@@ -369,12 +381,19 @@ export function jobCommands(validate, core) {
   return commands;
 }
 
-export function checkScopes(validate, core, scopes = config, workflows = repositoryWorkflows(), files = repositoryFiles()) {
+export function checkScopes(validate, core, scopes = config, local = localSuites) {
+  const workflows = repositoryWorkflows(), files = repositoryFiles();
   const issues = triggerIssues(workflows);
   // Jobs that run on every event need no area.
   const always = [...fixedJobs, 'ci-required',
     ...Object.entries(core.jobs).filter(([, job]) => job.if === undefined).map(([id]) => 'core/' + id)];
-  issues.push(...commandScopeIssues(jobCommands(validate, core), { scopes, always, ...files }));
+  // Follow each script once across both sets. Opaque-script declarations must
+  // still describe a real command even if it runs only during development.
+  const commands = jobCommands(validate, core);
+  for (const [id, steps] of Object.entries(suiteCommands(local))) (commands[id] ??= []).push(...steps);
+  issues.push(...commandScopeIssues(commands, {
+    scopes: { ...scopes, jobs: { ...scopes.localJobs, ...scopes.jobs } }, always, ...files,
+  }));
   const top = validate.jobs;
   const gate = top['ci-required'];
   const needs = new Set([gate?.needs ?? []].flat());
@@ -405,11 +424,15 @@ export function checkScopes(validate, core, scopes = config, workflows = reposit
     if (scoped && !nested && (job.needs !== 'detect' || !top.detect)) {
       issues.push(`Job ${id} must depend on change detection`);
     }
-    const allowedSteps = id === 'smoke' ? smokeTargets.map(target => `matrix.product == '${target}'`) : id === 'detect' ? detectStepConditions : stepConditions;
+    const allowedSteps = id === 'builds' ? buildTargets.map(target => `matrix.product == '${target}'`) : id === 'detect' ? detectStepConditions : stepConditions;
     issues.push(...stepIssues(`Job ${id}`, job, allowedSteps));
   }
   if (top.validate) {
-    for (const [id, key, field] of [['smoke', 'product', 'smoke']]) {
+    const cliBuild = top.builds?.steps?.filter(step => step.if === "matrix.product == 'rust'");
+    if (cliBuild?.length !== 1 || cliBuild[0].run !== 'cargo build --locked -p canaveral-cli') {
+      issues.push('The selected Rust CLI build is missing');
+    }
+    for (const [id, key, field] of [['builds', 'product', 'builds']]) {
       const job = top[id];
       if (!needs.has(id) || job?.strategy?.matrix?.[key] !== '${{ fromJSON(needs.detect.outputs.' + field + ') }}' ||
           Object.keys(job.strategy.matrix).length !== 1 || job.strategy['fail-fast'] !== false ||
@@ -444,8 +467,22 @@ export function checkScopes(validate, core, scopes = config, workflows = reposit
   return issues;
 }
 
-export function checkRegistry({ map, sources, inventories, validate, core, selectedJob, sourceOnly = false, scopes = config, requiredEvidence = {}, runners = {} }) {
-  const issues = [...checkRunners(core, runners), ...checkScopes(validate, core, scopes)];
+export function checkRegistry({ map, sources, inventories, validate, core, local, selectedJob, sourceOnly = false, scopes = config, requiredEvidence = {}, runners = {} }) {
+  const issues = [...checkRunners(core, runners, local), ...checkScopes(validate, core, scopes, local)];
+  const allAreas = { ...scopes.jobs, ...scopes.localJobs };
+  for (const [id, areas] of Object.entries(scopes.localJobs ?? {})) {
+    if (Object.hasOwn(scopes.jobs, id) || !local[id]) issues.push(`Invalid local-only suite ${id}`);
+    if (!Array.isArray(areas) || !areas.length || areas.some(area => !Object.hasOwn(scopes.paths, area))) {
+      issues.push(`Suite ${id} must have a nonempty list of known areas`);
+    }
+  }
+  for (const [id, suite] of Object.entries(local)) {
+    if (id !== 'validate' && !Object.hasOwn(allAreas, id)) issues.push(`Unknown local suite ${id}`);
+    if (!Array.isArray(suite.platforms) || !suite.platforms.length || !suite.steps?.length
+        || suite.steps.some(step => !step.run?.trim() || step.if !== undefined || Object.hasOwn(step, 'continue-on-error'))) {
+      issues.push(`Invalid steps or platforms for local suite ${id}`);
+    }
+  }
   const workflows = { ...validate.jobs };
   for (const [id, job] of Object.entries(core.jobs)) workflows[`${caller}/${id}`] = job;
   const needs = new Set([validate.jobs['ci-required']?.needs ?? []].flat());
@@ -464,11 +501,11 @@ export function checkRegistry({ map, sources, inventories, validate, core, selec
     const check = `node tools/ci/check-coverage.mjs --job ${job}`;
     const inScope = (suite.deferred || suite.localCheck) && (!selectedJob || job === selectedJob);
     if (inScope) expected.push({ command: check, cwd: '.' });
-    if (!expected.every(({ command, cwd }) => runsIn(workflows[job], command, cwd))) {
-      issues.push(`A test command is absent or conditional in hosted job ${job}`);
+    if (!expected.every(({ command, cwd }) => runsIn(local[job], command, cwd))) {
+      issues.push(`A test command is absent or conditional in local suite ${job}`);
     }
     if (inScope && suite.localCheck
-        && stepPositions(workflows[job], check).at(-1) !== (workflows[job]?.steps?.length ?? 0) - 1) {
+        && stepPositions(local[job], check).at(-1) !== (local[job]?.steps?.length ?? 0) - 1) {
       issues.push(`The inventory check must be the final step of ${job}`);
     }
   }
@@ -485,7 +522,7 @@ export function checkRegistry({ map, sources, inventories, validate, core, selec
   if (selectedJob && !inventories[selectedJob]?.tests.size) issues.push(`No test inventory for ${selectedJob}`);
   const known = new Set(Object.values(sources).flat());
   const seen = new Set();
-  // Capabilities whose only evidence is in deferred suites: their per-job checks credit them.
+  // Inventory verifies declarations and compiled names. Local command results are recorded separately.
   const pending = new Set();
   const mappedLeaseTests = new Set();
   for (const group of map.coverage) {
@@ -501,23 +538,26 @@ export function checkRegistry({ map, sources, inventories, validate, core, selec
         issues.push(`Unknown derived capability ${capability}`);
       }
     }
-    const credited = group.checks.some(({ job, tests, commands }) => commands?.length
+    const credited = !sourceOnly && group.checks.some(({ job, tests, commands }) => commands?.length
       || (tests?.length && !(inventories[job]?.deferred && job !== selectedJob)));
     if (!credited) for (const capability of group.capabilities) pending.add(capability);
-    for (const { job, tests, commands } of group.checks) {
-      checkJob(job);
-      if (!tests?.length && !commands?.length) issues.push(`Hosted job ${job} has no tests for ${group.capabilities[0]}`);
-      // A proof command is a build or check without a test inventory; it must run unconditionally.
+    for (const { job, tests, commands, localCommands } of group.checks) {
+      if (!Object.hasOwn(scopes.localJobs ?? {}, job)) checkJob(job);
+      if (!tests?.length && !commands?.length && !localCommands?.length) issues.push(`Coverage group ${job} has no tests for ${group.capabilities[0]}`);
+      // A developer command can never replace a hosted build or policy check.
       for (const command of commands ?? []) {
         if (!runsIn(workflows[job], command)) {
-          issues.push(`Proof command ${command} is absent or conditional in hosted job ${job}`);
+          issues.push(`Proof command ${command} is absent or conditional for ${job}`);
         }
+      }
+      for (const command of localCommands ?? []) {
+        if (!runsIn(local[job], command)) issues.push(`Missing developer command ${command} in ${job}`);
       }
       for (const test of tests ?? []) {
         const suite = inventories[job];
         const deferred = (sourceOnly && !leaseJobs.includes(job)) || (suite?.deferred && job !== selectedJob);
         if (!suite || (!deferred && !suite.tests.has(test))) {
-          issues.push(`Unknown or ignored test ${test} in hosted job ${job}`);
+          issues.push(`Unknown or ignored test ${test} in local suite ${job}`);
         }
         if (leaseJobs.includes(job)) mappedLeaseTests.add(test);
       }
@@ -738,7 +778,7 @@ async function main() {
   const sourceOnly = process.argv[2] === '--sources';
   const jobMode = process.argv[2] === '--job';
   const selectedJob = jobMode ? process.argv[3] : undefined;
-  if (jobMode && !selectedJob) throw new Error('--job requires a hosted job ID');
+  if (jobMode && !selectedJob) throw new Error('--job requires a local suite ID');
   const inventories = {};
   const skipped = new Set();
   const cli = { daemon: new Set(), commands: new Set(), installerFlags: new Set() };
@@ -783,6 +823,7 @@ async function main() {
     inventories,
     validate: readYaml('.github/workflows/validate.yaml'),
     core: readYaml('.github/workflows/core.yaml'),
+    local: localSuites,
     sourceOnly,
     requiredEvidence: workloadEvidence,
     selectedJob,
@@ -794,13 +835,13 @@ async function main() {
     return;
   }
   if (sourceOnly) {
-    console.log('Coverage map, hosted commands and source capabilities verified. Compiled surfaces and test inventories require full validation.');
+    console.log('Coverage map, build and local commands, and source capabilities verified. No tests or compiled inventories ran.');
     return;
   }
   const total = map.coverage.reduce((count, group) => count + group.capabilities.length, 0);
-  console.log(`Core coverage verified for ${total - pending.size} capabilities. Derived inventory: ${counts.join(', ')}`);
+  console.log(`Coverage mappings and inventories checked for ${total - pending.size} capabilities. Derived inventory: ${counts.join(', ')}`);
   // A skipped platform job earns nothing: these are credited only by its own check.
-  console.log(`Credited only by per-job inventories on their runners: ${pending.size} capabilities`);
+  console.log(`Awaiting local commands or platform inventories: ${pending.size} capabilities`);
   for (const { capability, package: owner, reason } of map.uncovered ?? []) {
     console.log(`Core capability not covered: ${capability} | ${owner ? `${owner} | ` : ''}${reason}`);
   }

@@ -1,0 +1,298 @@
+# Developer commands for the coverage map. Never run this file as a script.
+# Run matching steps in order from the repository root unless a directory is given.
+# Use a private RUNNER_TEMP, set REPO_ROOT to the checkout, and honor each fixture guard.
+# A --job command checks inventory and can run Node fixtures. It does not replace the other steps.
+validate:
+  platforms: [ubuntu-24.04]
+  steps:
+    - run: node --test --test-concurrency=4 tools/ci/check-no-python.test.mjs tools/ci/check-boundaries.test.mjs tools/ci/ci-plan.test.mjs tools/ci/ci-gate.test.mjs tools/ci/ci-integration.test.mjs tools/ci/check-stack.test.mjs tools/ci/check-coverage.test.mjs tools/ci/workflow-startup.test.mjs tools/ci/renovate.test.mjs tools/ci/check-links.test.mjs tools/ci/check-evidence.test.mjs tools/ci/dependency-graph.test.mjs tools/ci/pr-description.test.mjs
+
+core/foundation:
+  platforms: [ubuntu-24.04, macos-15]
+  requires: Use a disposable Linux guest for the cgroup and QEMU cases. The installed systemd and protected KVM scripts require GitHub-hosted runners and remain unverified off Actions.
+  steps:
+    - run: cargo build -p canaveral-agent --features unverified-workspace --bin canaveral-agent-unverified-test --locked
+    - run: cargo build -p canaveral-cli --locked
+    - run: cargo test -p canaverald -p canaveral-domain-access -p canaveral-cli --locked
+    - platform: Linux
+      run: |-
+        subtree=$(sudo mktemp -d /sys/fs/cgroup/canaveral-supervisor-ci.XXXXXXXX)
+        trap 'printf 1 | sudo tee "$subtree/cgroup.kill" >/dev/null; sudo rmdir "$subtree"/* "$subtree" 2>/dev/null || true' EXIT
+        export CANAVERAL_TEST_FREEZER="$subtree"
+        export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='sudo --preserve-env=CANAVERAL_TEST_FREEZER --'
+        freeze_test=node_enrolment::supervisor::tests::separate_watchdog_halts_with_supervisor_cgroup_frozen
+        halt_test=node_enrolment::supervisor::linux::tests::linux_fence_kills_and_waits_for_a_real_scope
+        cargo test --locked -p canaverald --features native-host-fixture --bin canaverald -- --ignored --exact "$freeze_test" "$halt_test" |
+          tee "$RUNNER_TEMP/supervisor-cgroup-tests.log"
+        grep -Fq 'test result: ok. 2 passed; 0 failed' "$RUNNER_TEMP/supervisor-cgroup-tests.log"
+    - run: cargo test -p canaveral-api-gen -p canaveral-api -p canaveral-contract-probe --all-features --locked
+    - run: cargo test -p canaverald --locked --lib seeded_hostile_frames -- --nocapture
+    - platform: Linux
+      env:
+        CANAVERAL_RFB_QEMU_REQUIRED: "1"
+      run: cargo test -p canaverald --locked --test http display_qemu_software_smoke -- --nocapture
+    - run: cargo test -p canaverald --locked --test http ssh_openssh_unprivileged_smoke -- --nocapture
+    - run: node tools/ci/check-coverage.mjs --job core/foundation
+
+core/foundation-store:
+  platforms: [ubuntu-24.04, macos-15]
+  steps:
+    - run: cargo test -p canaveral-domain -p canaveral-domain-cluster -p canaveral-domain-compute -p canaveral-domain-container -p canaveral-domain-environment -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-domain-network -p canaveral-domain-storage -p canaveral-store --all-features --locked
+    - run: node tools/ci/check-coverage.mjs --job core/foundation-store
+
+core/vm-driver:
+  platforms: [ubuntu-24.04, macos-15, windows-2025]
+  steps:
+    - run: cargo test -p canaveral-vm --features testing --lib --test contract --test apple_driver --locked
+    - run: node tools/ci/check-coverage.mjs --job core/vm-driver
+
+core/vm-linux:
+  platforms: [ubuntu-24.04]
+  requires: Requires swtpm.
+  steps:
+    - env:
+        CANAVERAL_REQUIRE_SWTPM: "1"
+      run: cargo test -p canaveral-vm --features testing --lib --test linux_driver --test native --locked
+    - run: node tools/ci/check-coverage.mjs --job core/vm-linux
+
+core/host-executor-native:
+  platforms: [ubuntu-24.04]
+  requires: Disposable Linux guest with iproute2, nftables and conntrack.
+  steps:
+    - run: bash tools/ci/host-executor-fixture.sh
+    - run: node tools/ci/check-coverage.mjs --job core/host-executor-native
+
+core/mesh-control:
+  platforms: [ubuntu-24.04, macos-15, windows-2025]
+  steps:
+    - run: cargo test -p canaveral-mesh --locked
+    - run: node tools/ci/check-coverage.mjs --job core/mesh-control
+
+core/linux-mesh-wire:
+  platforms: [ubuntu-24.04]
+  requires: Disposable Linux guest with iproute2, tcpdump, wireguard-tools and xxd.
+  steps:
+    - run: node --test tools/ci/linux-mesh-fixture.test.mjs
+    - run: bash tools/lab/mesh/test-linux.sh
+    - run: cargo build -p canaveral-cli --locked
+    - run: cargo test -p canaverald --locked --test mesh_linux_wire -- --ignored --nocapture
+    - run: node tools/ci/check-coverage.mjs --job core/linux-mesh-wire
+
+core/apple-helper:
+  platforms: [macos-26]
+  steps:
+    - run: cargo test -p canaveral-vm --features testing --lib --test apple_native --locked
+    - run: swift test --package-path src/core/compute/backends/vm/providers/apple/helper --disable-sandbox --jobs 2 --filter 'SupervisorTests|ProtocolTests|WatchdogProcessTests'
+    - run: node tools/ci/check-coverage.mjs --job core/apple-helper
+
+core/host-supervisor:
+  platforms: [ubuntu-24.04, macos-15]
+  steps:
+    - run: cargo test -p canaveral-supervisor --locked
+    - run: node tools/ci/check-coverage.mjs --job core/host-supervisor
+
+core/macos-mesh-wire:
+  platforms: [macos-15]
+  requires: test-macos.sh requires GitHub Actions on ARM64. Leave that test unverified locally.
+  steps:
+    - run: cargo test -p canaveral-mesh --lib --locked
+    - run: bash tools/lab/mesh/test-macos.sh
+    - run: node tools/ci/check-coverage.mjs --job core/macos-mesh-wire
+
+core/vm-firecracker:
+  platforms: [ubuntu-24.04]
+  requires: Use the existing nested Linux lab with KVM and its Firecracker fixture environment.
+  steps:
+    - run: cargo test -p canaveral-vm --features testing --test firecracker_native --locked
+    - run: node tools/ci/check-coverage.mjs --job core/vm-firecracker
+
+core/lab-linux:
+  platforms: [ubuntu-24.04]
+  steps:
+    - run: node tools/ci/check-coverage.mjs --job core/lab-linux
+
+core/lab-macos:
+  platforms: [macos-15]
+  requires: Requires ShellCheck.
+  steps:
+    - run: node tools/ci/check-coverage.mjs --job core/lab-macos
+
+core/installer:
+  platforms: [ubuntu-24.04, macos-15]
+  steps:
+    - run: cargo test -p canaveral-install --all-features --locked
+    - run: node tools/ci/check-coverage.mjs --job core/installer
+
+core/installer-no-default:
+  platforms: [ubuntu-24.04, macos-15]
+  steps:
+    - run: cargo build -p canaveral-agent --features unverified-workspace --bin canaveral-agent-unverified-test --locked
+    - run: cargo build -p canaveral-cli --locked
+    - run: cargo test -p canaverald --no-default-features --locked
+    - run: node tools/ci/check-coverage.mjs --job core/installer-no-default
+
+core/installer-windows:
+  platforms: [windows-2025]
+  steps:
+    - run: cargo test -p canaveral-install --all-features --locked
+    - run: cargo test -p canaverald --bin canaverald --test install_commands --locked
+    - run: cargo test -p canaverald --test install_commands --no-default-features --locked
+    - run: node tools/ci/check-coverage.mjs --job core/installer-windows
+
+core/lease-proofs:
+  platforms: [ubuntu-24.04]
+  steps:
+    - run: src/core/cluster/models/lease/check.sh proofs
+
+core/lease-loss-composition:
+  platforms: [ubuntu-24.04]
+  steps:
+    - run: src/core/cluster/models/lease/check.sh loss-composition
+
+core/lease-joint-composition:
+  platforms: [ubuntu-24.04]
+  steps:
+    - run: src/core/cluster/models/lease/check.sh joint-composition
+
+core/lease-joint-signing:
+  platforms: [ubuntu-24.04]
+  steps:
+    - run: src/core/cluster/models/lease/check.sh joint-signing
+
+core/lease-projection:
+  platforms: [ubuntu-24.04]
+  steps:
+    - run: src/core/cluster/models/lease/check.sh projection
+
+core/lease-mutations:
+  platforms: [ubuntu-24.04]
+  steps:
+    - run: src/core/cluster/models/lease/check.sh mutations
+
+core/lease-witnesses:
+  platforms: [ubuntu-24.04]
+  steps:
+    - run: src/core/cluster/models/lease/check.sh witnesses
+
+core/mcp:
+  platforms: [ubuntu-24.04, macos-15]
+  steps:
+    - run: cargo build -p canaveral-agent --features unverified-workspace --bin canaveral-agent-unverified-test --locked
+    - run: cargo build -p canaveral-cli --locked
+    - run: cargo test -p canaverald -p canaveral-cli --locked --bin canaveral --test http mcp_
+
+core/capability-agent:
+  platforms: [ubuntu-24.04, macos-15]
+  steps:
+    - env:
+        RUST_TEST_NOCAPTURE: "1"
+      run: cargo test -p canaveral-capability -p canaveral-agent-protocol -p canaveral-agent --locked
+
+core/capability-windows:
+  platforms: [windows-2025]
+  steps:
+    - env:
+        RUST_TEST_NOCAPTURE: "1"
+      run: cargo test -p canaveral-capability -p canaveral-agent-protocol -p canaveral-agent --locked
+
+core/storage-local:
+  platforms: [ubuntu-24.04, macos-15]
+  steps:
+    - run: cargo test -p canaveral-volume --locked
+    - run: node tools/ci/check-coverage.mjs --job core/storage-local
+
+core/storage-image:
+  platforms: [ubuntu-24.04, macos-15]
+  steps:
+    - run: cargo test -p canaveral-image-cache --all-features --locked
+    - run: node tools/ci/check-coverage.mjs --job core/storage-image
+
+core/container:
+  platforms: [ubuntu-24.04, macos-15]
+  steps:
+    - run: cargo test -p canaveral-container --lib --test runtime_pins --locked
+    - run: node tools/ci/check-coverage.mjs --job core/container
+
+core/container-native:
+  platforms: [ubuntu-24.04]
+  requires: Disposable Linux guest only. This fixture installs and starts its own runtime.
+  steps:
+    - run: cargo test -p canaveral-container --lib --locked
+    - run: |-
+        source tools/ci/container-fixture.sh
+        cargo test -p canaveral-container --features native-fixture --test containerd_native --locked
+        check_container_fixture_cleanup
+    - run: cargo test -p canaveral-container --lib --locked resolver_lookup_keeps_absolute_symlinks_under_task_root
+    - run: cargo test -p canaveral-container --lib --locked containment_requests_kill_even_when_freeze_fails
+    - run: node tools/ci/check-coverage.mjs --job core/container-native
+
+core/project-network:
+  platforms: [ubuntu-24.04, macos-15, windows-2025]
+  steps:
+    - env:
+        RUST_TEST_NOCAPTURE: "1"
+      run: cargo test -p canaveral-network --lib --locked
+    - run: node tools/ci/check-coverage.mjs --job core/project-network
+
+core/project-network-native:
+  platforms: [ubuntu-24.04]
+  requires: Disposable Linux guest with iproute2, nftables, iputils-ping, iputils-arping, tcpdump and conntrack.
+  steps:
+    - env:
+        CNV_NETWORK_FIXTURE: "1"
+      run: cargo test -p canaveral-network --features native-fixture --test project_network_native --locked
+    - run: node tools/ci/check-coverage.mjs --job core/project-network-native
+
+core/sdk:
+  platforms: [ubuntu-24.04, macos-15]
+  steps:
+    - run: cargo test -p canaveral-sdk --locked
+    - run: cargo test -p canaveral-sdk-codegen --locked
+    - run: node tools/ci/check-coverage.mjs --job core/sdk
+
+core/boot-bundle:
+  platforms: [ubuntu-24.04, macos-15]
+  steps:
+    - run: cargo test -p canaveral-boot-bundle --locked
+
+core/apple-native:
+  platforms: [ubuntu-24.04, macos-15]
+  steps:
+    - run: cargo test -p canaveral-apple-native --locked
+
+core/mobile-native:
+  platforms: [ubuntu-24.04, macos-15]
+  steps:
+    - run: cargo test -p 'canaveral-mobile*' --locked
+    - run: node tools/ci/check-coverage.mjs --job core/mobile-native
+
+core/swift-package:
+  platforms: [macos-26]
+  steps:
+    - run: swift test --package-path src/core/compute/backends/vm/providers/apple/helper --jobs 2 --filter 'GuestAssignmentTests|GuestBootstrapTests|GuestTLSTests'
+
+core/tools:
+  platforms: [ubuntu-24.04]
+  requires: Requires the pinned Rust toolchain, actionlint and ShellCheck.
+  steps:
+    - run: npm run test:tools
+    - run: node --test tools/build/linux-guest-builder/*.test.mjs
+
+core/linux-agent:
+  platforms: [ubuntu-24.04-arm]
+  requires: Disposable ARM64 Linux lab only. Set KIND to desktop or browser and build that image from this agent before booting. Never run guest.sh on the developer host.
+  steps:
+    - run: bash tools/build/linux-agent/build.sh "$RUNNER_TEMP/canaveral-agent" "$RUNNER_TEMP/session-probe"
+    - run: sudo bash tools/lab/image-trial/boot.sh "$RUNNER_TEMP/$KIND.qcow2" "$KIND" "$RUNNER_TEMP/session-probe"
+    - run: cargo test -p canaveral-agent-protocol -p canaveral-agent --locked
+    - run: node tools/ci/check-coverage.mjs --job core/linux-agent
+
+core/console:
+  platforms: [macos-26]
+  steps:
+    - run: cargo build --locked -p canaverald --bin canaverald
+    - env:
+        CANAVERAL_CONSOLE_TEST_DAEMON: $REPO_ROOT/target/debug/canaverald
+      working-directory: src/apps/console
+      run: cargo test --locked --features daemon-integration
+    - run: node tools/ci/check-coverage.mjs --job core/console

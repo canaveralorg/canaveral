@@ -184,7 +184,7 @@ export function coverageCapabilities(map) {
   return found;
 }
 
-// `jobs`, when given, lists the hosted jobs: each must have one owning family.
+// `jobs`, when given, lists the build and suite identifiers: each must have one owning family.
 // Unmet mandatory proofs go to `blockers` when it is given, else to the issues.
 export function checkEvidence(markdown, map, { exists = () => true, pinned = () => null, jobs, blockers } = {}) {
   const issues = [];
@@ -226,8 +226,8 @@ export function checkEvidence(markdown, map, { exists = () => true, pinned = () 
     }
   }
   if (jobs) {
-    for (const job of owners.keys()) if (!jobs.includes(job)) issues.push(`Family ${owners.get(job)} owns ${job}, which is not a hosted job`);
-    for (const job of jobs) if (!owners.has(job)) issues.push(`Hosted job ${job} has no owning family`);
+    for (const job of owners.keys()) if (!jobs.includes(job)) issues.push(`Family ${owners.get(job)} owns ${job}, which is not a build or local suite`);
+    for (const job of jobs) if (!owners.has(job)) issues.push(`Build or local suite ${job} has no owning family`);
   }
   prefixes.sort((a, b) => b[0].length - a[0].length);
   const listed = new Map();
@@ -364,7 +364,8 @@ function main(parse) {
   const tracked = new Set(execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean));
   const read = path => readFileSync(root + path, 'utf8');
   const core = parse(read('.github/workflows/core.yaml'));
-  const jobs = ['validate', ...Object.keys(core.jobs).map(id => 'core/' + id)];
+  const local = parse(read('tools/ci/local-suites.yaml'));
+  const jobs = [...new Set([...Object.keys(local), ...Object.keys(core.jobs).map(id => 'core/' + id)])];
   const { issues, blockers } = evaluate(read(evidencePath), parse(read(coveragePath)), { exists: path => tracked.has(path), pinned: pinnedProblem, jobs }, release);
   for (const issue of issues) console.error(issue);
   const report = blockerReport(blockers, release);

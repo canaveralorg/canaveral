@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import {
   assertFixtureRequiresSetup, checkRegistry, checkRunners, checkSkippedTests, configLimits, deriveCapabilities, leaseInventories,
-  jobCommands, parseLeaseInventory, registeredRunners, replicationCapabilities, repositoryWorkflows, rustInventory, rustMembers, rustRuns,
+  localSuites, suiteCommands, parseLeaseInventory, registeredRunners, replicationCapabilities, repositoryWorkflows, rustInventory, rustMembers, rustRuns,
   selectRustTests, swiftTestNames, triggerIssues, workloadCapabilities,
 } from './check-coverage.mjs';
 
@@ -84,24 +84,42 @@ function fixture() {
       },
     },
     core: { on: { workflow_call: { outputs: { results: { value: coreResultsOutput } } } },
-      jobs: { foundation: { if: condition('core/foundation'), steps: [{ run: command }] } } },
+      jobs: { foundation: { if: condition('core/foundation'), steps: [{ run: 'cargo build -p canaveral-domain --locked' }] } } },
+    local: { 'core/foundation': { platforms: ['ubuntu-24.04'], steps: [{ run: command }] } },
     scopes: { paths: { core: [] }, cargo: { core: { packages: ['canaveral-domain'] } }, jobs: { 'core/foundation': ['core'] } },
   };
 }
 
-// A core job registered with an area, as every workflow job must be.
-function addCoreJob(data, id, job) {
-  data.core.jobs[id] = { if: condition('core/' + id), ...job };
-  data.scopes.jobs['core/' + id] = ['core'];
-}
+test('a local test plan cannot cover a missing build or opt a hosted job out of the gate', () => {
+  const data = fixture();
+  data.scopes.localJobs = { 'core/foundation': ['core'] };
+  assert.throws(() => checkRegistry(data), /Invalid local-only suite/);
+  delete data.scopes.jobs['core/foundation'];
+  assert.throws(() => checkRegistry(data), /core\/foundation has no inputs/);
+  delete data.core.jobs.foundation;
+  assert.doesNotThrow(() => checkRegistry(data));
+  delete data.local['core/foundation'];
+  assert.throws(() => checkRegistry(data), /Invalid local-only suite/);
+});
 
 test('complete registry passes', () => {
   assert.doesNotThrow(() => checkRegistry(fixture()));
 });
 
+test('a source check gives no test credit and the local command must exist', () => {
+  const data = fixture();
+  const [group] = data.map.coverage;
+  const check = group.checks[0];
+  assert.deepEqual([...checkRegistry({ ...data, sourceOnly: true }).pending], group.capabilities);
+  check.localCommands = ['cargo test -p canaveral-domain --locked --lib'];
+  assert.throws(() => checkRegistry(data), /Missing developer command/);
+  data.local[check.job].steps.push({ run: check.localCommands[0] });
+  assert.doesNotThrow(() => checkRegistry(data));
+});
+
 test('a local inventory check cannot be bypassed or moved before its suite', () => {
   const data = fixture();
-  const job = data.core.jobs.foundation;
+  const job = data.local['core/foundation'];
   const check = { run: 'node tools/ci/check-coverage.mjs --job core/foundation' };
   data.inventories['core/foundation'].localCheck = true;
   job.steps.unshift(check);
@@ -109,7 +127,7 @@ test('a local inventory check cannot be bypassed or moved before its suite', () 
   job.steps.push(job.steps.shift());
   assert.doesNotThrow(() => checkRegistry(data));
   check.if = "runner.os == 'Linux'";
-  assert.throws(() => checkRegistry(data), /absent or conditional in hosted job core\/foundation/);
+  assert.throws(() => checkRegistry(data), /absent or conditional in local suite core\/foundation/);
 });
 
 test('all references to split Rust suites point to a job that runs their target', () => {
@@ -126,8 +144,7 @@ test('all references to split Rust suites point to a job that runs their target'
 });
 
 test('Foundation runs the default daemon and installer targets once on each Unix runner', () => {
-  const core = parse(readFileSync(new URL('../../.github/workflows/core.yaml', import.meta.url), 'utf8'));
-  const commands = jobCommands({ jobs: {} }, core);
+  const commands = suiteCommands(localSuites);
   const foundation = 'core/foundation';
   const installer = 'core/installer';
   const daemon = rustRuns.find(run => run.job === foundation && run.targets.includes('canaverald-bin'));
@@ -155,13 +172,12 @@ test('pinned hosted evidence rejects omitted capabilities and unrelated tests', 
 });
 
 test('the lab jobs run each Node suite once and check native ACLs on macOS', () => {
-  const core = parse(readFileSync(new URL('../../.github/workflows/core.yaml', import.meta.url), 'utf8'));
-  const commands = jobCommands({ jobs: {} }, core);
+  const commands = suiteCommands(localSuites);
   for (const [id, runner] of [['lab-linux', 'ubuntu-24.04'], ['lab-macos', 'macos-15']]) {
     const job = `core/${id}`;
     const check = `node tools/ci/check-coverage.mjs --job ${job}`;
     assert.deepEqual(registeredRunners[job], [runner]);
-    assert.equal(core.jobs[id].steps.at(-1).run, check);
+    assert.equal(localSuites[job].steps.at(-1).run, check);
     const suites = ['node --test tools/lab/lab.test.mjs'];
     if (id === 'lab-macos') suites.push('node --test tools/release/install.test.mjs');
     assert.deepEqual(commands[job].filter(command => command.startsWith('node ')), [check, ...suites]);
@@ -171,16 +187,16 @@ test('the lab jobs run each Node suite once and check native ACLs on macOS', () 
 test('a registered platform job must keep every runner in its matrix', () => {
   assert.deepEqual(registeredRunners['core/installer'], ['ubuntu-24.04', 'macos-15']);
   const core = parse(readFileSync(new URL('../../.github/workflows/core.yaml', import.meta.url), 'utf8'));
-  assert.deepEqual(checkRunners(core, registeredRunners), []);
+  assert.deepEqual(checkRunners(core, registeredRunners, localSuites), []);
   const matrix = core.jobs.installer.strategy.matrix;
   const os = matrix.os;
   matrix.os = os.filter(runner => !runner.startsWith('macos'));
-  assert.deepEqual(checkRunners(core, registeredRunners), [
+  assert.deepEqual(checkRunners(core, registeredRunners, localSuites), [
     'Hosted job core/installer must run on exactly ubuntu-24.04, macos-15',
   ]);
   matrix.os = os;
   matrix.include = [{ os: 'macos-15', experimental: true }];
-  assert.equal(checkRunners(core, registeredRunners).length, 1);
+  assert.equal(checkRunners(core, registeredRunners, localSuites).length, 1);
 
   const data = fixture();
   const runners = { 'core/foundation': ['ubuntu-24.04'] };
@@ -334,9 +350,9 @@ test('a sibling job outside coverage must still be accounted for', () => {
   assert.throws(() => checkRegistry(data), /Job sibling is missing from ci-required accounting/);
 });
 
-test('test command removed from the workflow fails', () => {
+test('test command removed from the local plan fails even when a build is present', () => {
   const data = fixture();
-  data.core.jobs.foundation.steps.pop();
+  data.local['core/foundation'].steps.pop();
   assert.throws(() => checkRegistry(data), /A test command is absent or conditional/);
 });
 
@@ -355,7 +371,8 @@ function leaseFixture() {
   const suites = leaseInventories(leaseChecks.join('\n'));
   Object.assign(data.inventories, suites);
   for (const [job, suite] of Object.entries(suites)) {
-    addCoreJob(data, job.slice(5), { steps: suite.commands.map(run => ({ run })) });
+    (data.scopes.localJobs ??= {})[job] = ['core'];
+    data.local[job] = { platforms: ['ubuntu-24.04'], steps: suite.commands.map(run => ({ run })) };
   }
   data.map.coverage.push({
     capabilities: ['feature:lease-fixture'],
@@ -458,7 +475,7 @@ test('expired quarantine fails', () => {
 
 test('test commands match their effective checkout-relative working directory', () => {
   const data = fixture();
-  const runner = data.core.jobs.foundation;
+  const runner = data.local['core/foundation'];
   runner.defaults = { run: { 'working-directory': 'crates/package' } };
   data.inventories['core/foundation'].commands = [{ command: runner.steps[0].run, cwd: './crates/package' }];
   assert.doesNotThrow(() => checkRegistry(data));
@@ -469,7 +486,7 @@ test('test commands match their effective checkout-relative working directory', 
 test('platform inventory must run in its job and rejects missing tests there', () => {
   const data = fixture();
   const suite = data.inventories['core/foundation'];
-  const runner = data.core.jobs.foundation;
+  const runner = data.local['core/foundation'];
   suite.deferred = true;
   suite.tests = new Set(['http::other']);
   assert.throws(() => checkRegistry(data), /A test command is absent or conditional/);
@@ -630,6 +647,7 @@ test('static proof commands must run in a mandatory job', () => {
   data.core.jobs.foundation.steps.push({ run: 'npm run check:fixture' });
   assert.doesNotThrow(() => checkRegistry(data));
   data.core.jobs.foundation.steps.at(-1).if = 'failure()';
+  data.local['core/foundation'].steps.push({ run: 'npm run check:fixture' });
   assert.throws(() => checkRegistry(data), /Proof command npm run check:fixture is absent/);
 });
 
@@ -637,10 +655,10 @@ test('only the per-job check credits a capability whose evidence is in a deferre
   const job = 'core/portable';
   const command = 'cargo test -p canaveral-domain --lib --locked';
   const data = fixture();
-  addCoreJob(data, 'portable', {
-    'runs-on': '${{ matrix.os }}', strategy: { matrix: { os: ['macos-15', 'windows-2025'] } },
+  data.scopes.localJobs = { [job]: ['core'] };
+  data.local[job] = { platforms: ['macos-15', 'windows-2025'],
     steps: [{ run: command }, { run: `node tools/ci/check-coverage.mjs --job ${job}` }],
-  });
+  };
   data.inventories[job] = { commands: [command], tests: new Set(), deferred: true };
   data.sources.trait = ['trait:Port.list'];
   data.map.coverage.push({ capabilities: ['trait:Port.list'], checks: [{ job, tests: ['portable::list'] }] });

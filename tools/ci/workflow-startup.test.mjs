@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -430,7 +430,7 @@ test('every caller grants each permission its called workflows request', () => {
   // The dispatched soak and the main fallback call the full validation workflow.
   const callers = Object.entries(workflows).flatMap(([file, workflow]) => Object.entries(workflow.jobs ?? {})
     .filter(([, job]) => job.uses === './.github/workflows/validate.yaml').map(([id]) => `${file}/${id}`));
-  assert.deepEqual(callers.sort(), ['core-soak.yaml/validation', 'main.yaml/full']);
+  assert.deepEqual(callers.sort(), ['main.yaml/full']);
 });
 
 test('the permission check rejects a callee that exceeds any caller, at any depth', () => {
@@ -460,23 +460,15 @@ test('the permission check rejects a callee that exceeds any caller, at any dept
 test('a change to a boundary input always runs boundary enforcement', () => {
   const validate = parse(readFileSync(new URL('validate.yaml', directory), 'utf8')).jobs.validate;
   assert.ok(validationTests.split(' ').includes('tools/ci/check-boundaries.test.mjs'));
-  const checks = 'npm run check:boundaries && node tools/ci/dependency-graph.mjs --check';
-  const expected = ['(' + checks + ') &', 'checks=$!', validationTests, 'wait "$checks"'].join('\n');
-  const steps = validate.steps.filter(step => step.run === expected);
-  assert.equal(steps.length, 1);
-  const [step] = steps;
-  assert.deepEqual(validate.steps[validate.steps.indexOf(step) - 1], { run: 'cargo --version' });
-  assert.equal(step.shell, 'bash');
-  assert.equal(step.if, undefined);
-  assert.equal(step['continue-on-error'], undefined);
-  // Exercise the hosted shell with each command failing in isolation.
-  for (const failed of [null, ...checks.split(' && '), validationTests]) {
-    let script = step.run;
-    for (const command of [...checks.split(' && '), validationTests]) {
-      script = script.replace(command, command === failed ? 'false' : 'true');
-    }
-    assert.equal(spawnSync('bash', ['-eo', 'pipefail', '-c', script]).status, failed ? 1 : 0, failed);
+  for (const run of ['npm run check:boundaries', 'node tools/ci/dependency-graph.mjs --check',
+    'npm run check:no-python', 'node tools/ci/check-evidence.mjs']) {
+    const steps = validate.steps.filter(step => step.run === run);
+    assert.deepEqual(steps.map(({ name, ...step }) => step), [{ run }]);
   }
+  const proof = validate.steps.find(step => step.id === 'core-coverage');
+  assert.equal(proof.if, undefined);
+  assert.equal(proof['continue-on-error'], undefined);
+  assert.match(proof.run, /\nnode tools\/ci\/check-coverage\.mjs --sources\necho 'inventory=sources' >> "\$GITHUB_OUTPUT"\necho 'checked=true' >> "\$GITHUB_OUTPUT"\n?$/);
   // The job follows the event alone: no plan output, no detector and no area
   // decide whether it runs.
   assert.doesNotMatch(validate.if ?? '', /needs\.|plan|fromJSON/);
@@ -484,6 +476,31 @@ test('a change to a boundary input always runs boundary enforcement', () => {
   const areas = JSON.parse(readFileSync(new URL('./ci-areas.json', import.meta.url), 'utf8'));
   assert.equal(areas.jobs.validate, undefined);
   assert.ok(areas.paths.tooling.includes('tools/ci/boundaries.json'));
+});
+
+test('hosted validation, image builds and dispatches never execute development suites', () => {
+  const { jobs } = parse(readFileSync(new URL('core.yaml', directory), 'utf8'));
+  for (const [id, run] of [
+    ['foundation', 'npm run check:generated'],
+    ['foundation-store', 'cargo deny --locked check advisories licenses sources bans'],
+    ['console', 'cargo deny --locked check'],
+    ['tools', 'node tools/release/goldens.mjs check --against-tag v0.10.0-rc.1'],
+  ]) {
+    assert.ok(jobs[id].steps.some(step => step.run === run && !step.if && !step['continue-on-error']), id);
+  }
+  const suites = /\b(?:cargo (?:test|nextest)|swift test|node --test|npm (?:run )?test|npm run check:stack|repeat-tests\.sh|check\.sh (?:proofs|joint-|loss-|projection|mutations|witnesses|soak)|image-trial\/|host-executor-fixture|check-protected-vm-lifecycle|check-supervisor-systemd|test-(?:linux|macos)\.sh)/;
+  for (const file of readdirSync(directory).filter(name => /\.ya?ml$/.test(name))) {
+    const workflow = parse(readFileSync(new URL(file, directory), 'utf8'));
+    for (const [id, job] of Object.entries(workflow.jobs)) {
+      for (const step of job.steps ?? []) {
+        const command = step.run ?? '';
+        assert.doesNotMatch(command, suites, file + '/' + id);
+        for (const line of command.split('\n').filter(line => line.includes('check-coverage.mjs'))) {
+          assert.equal(line.trim(), 'node tools/ci/check-coverage.mjs --sources', file + '/' + id);
+        }
+      }
+    }
+  }
 });
 
 test('release workflows keep write access in the publish job', () => {

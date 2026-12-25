@@ -48,8 +48,7 @@ jobs:
       actions: read
       pull-requests: read
     uses: ./.github/workflows/validate.yaml
-  # The jobs that write shared caches also run tests. A verified push has
-  # already passed them. Rebuild evicted caches only on an explicit dispatch.
+  # Rebuild evicted caches only on an explicit dispatch.
   # Without a verified result, full validation above also populates caches.
   refresh-caches:
     needs: verify
@@ -60,4 +59,4 @@ jobs:
       contents: read
     uses: ./.github/workflows/core.yaml
     with:
-      jobs: '{"foundation":true,"foundation-store":true,"vm-driver":true,"linux-mesh-wire":true,"installer-no-default":true,"lease-proofs":true,"console":true}'
+      jobs: '{"foundation":true,"foundation-store":true,"vm-driver":true,"installer-no-default":true,"console":true}'

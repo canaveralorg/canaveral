@@ -6,24 +6,23 @@ import { fileURLToPath } from 'node:url';
 
 // The same target set drives the Actions matrix and the gate. Keep the matrix
 // values literal: they are never derived from user-supplied filenames.
-export const smokeTargets = ['rust'];
+export const buildTargets = ['rust'];
 
 // CLI dependencies are included in the Foundation impact through Cargo's
-// reverse dependency graph. Full runs already execute client_binary inside
-// Foundation on both Linux and macOS. Only a ready PR needs a separate build.
+// reverse dependency graph. Full runs build the CLI in Foundation on both
+// Linux and macOS. Only an affected ready PR needs a separate build.
 export function matrices({ core, full }, stage) {
   const rust = full || core?.foundation !== false;
-  return { smoke: stage === 'ready' ? smokeTargets.filter(id => ({ rust })[id]) : [] };
+  return { builds: stage === 'ready' ? buildTargets.filter(id => ({ rust })[id]) : [] };
 }
 
 export function stageErrors(results, { stage, sha, draft, pullRequest }) {
   const errors = [];
   if (stage !== 'full' && (!pullRequest || stage !== (draft ? 'draft' : 'ready'))) return ['Invalid CI stage for this event.'];
-  const { detect, validate, smoke } = results;
+  const { detect, validate, builds } = results;
   if (detect?.result !== 'success') return ['Change detection did not succeed.'];
-  const coverage = stage === 'full' ? 'full' : 'sources';
-  if (validate?.outputs?.inventory !== coverage) errors.push('Wrong coverage inventory for this stage.');
-  let expected = { smoke: [] };
+  if (validate?.outputs?.inventory !== 'sources') errors.push('Missing source coverage proof.');
+  let expected = { builds: [] };
   if (stage !== 'full') {
     let plan;
     try { plan = JSON.parse(detect.outputs.plan); } catch { return ['Missing PR plan.']; }
@@ -32,16 +31,16 @@ export function stageErrors(results, { stage, sha, draft, pullRequest }) {
     }
     if (!plan.impact?.areas || !plan.impact.validate || !plan.impact.core) return ['Missing PR impact.'];
     expected = matrices(plan.impact, stage);
-    if (JSON.stringify(plan.smoke) !== JSON.stringify(expected.smoke)) errors.push('Invalid smoke selection.');
+    if (JSON.stringify(plan.builds) !== JSON.stringify(expected.builds)) errors.push('Invalid build selection.');
   }
-  const output = expected.smoke.length ? JSON.stringify(expected.smoke) : '';
-  if ((detect.outputs?.smoke ?? '') !== output) errors.push('Incorrect smoke matrix output.');
-  if (smoke?.result !== (expected.smoke.length ? 'success' : 'skipped')) errors.push('Missing or unsuccessful smoke matrix.');
+  const output = expected.builds.length ? JSON.stringify(expected.builds) : '';
+  if ((detect.outputs?.builds ?? '') !== output) errors.push('Incorrect build matrix output.');
+  if (builds?.result !== (expected.builds.length ? 'success' : 'skipped')) errors.push('Missing or unsuccessful build matrix.');
   return errors;
 }
 
 // The only step conditions a required job may use. Each runs a step on one
-// platform of a matrix; none can skip a test the job otherwise runs. Adding a
+// platform of a matrix; none can skip a check the job otherwise runs. Adding a
 // form here is a policy change that needs review.
 export const stepConditions = Object.freeze([
   "runner.os == 'Linux'",
@@ -115,7 +114,7 @@ export function gateErrors(results, cancelled = false, { full = false, ready } =
   return errors;
 }
 
-// A ready pull request's run tests GitHub's merge commit of its head into the
+// A ready pull request's run checks GitHub's merge commit of its head into the
 // base tip at the time of the event. Re-read the pull request and its base at
 // gate time. Reject an older head or another target branch. Reject an older
 // base unless its merge queue is confirmed to revalidate against the current
@@ -600,7 +599,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     stage, draft, sha: process.env.GITHUB_SHA, pullRequest: process.env.GITHUB_EVENT_NAME === 'pull_request',
   }) : [];
   if (stage) {
-    delete results.smoke;
+    delete results.builds;
   }
   errors.push(...gateErrors(results, process.env.RUN_CANCELLED === 'true', {
     full: true, ready,

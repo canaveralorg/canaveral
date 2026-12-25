@@ -1,4 +1,5 @@
-# Stable capability IDs and exact test names.
+# Stable capability IDs and exact test names. commands require a hosted build
+# step. localCommands require a developer step. Neither proves a test passed.
 coverage:
   - capabilities:
       - daemon:status
@@ -84,10 +85,10 @@ coverage:
           - canaveral_domain_environment::tests::capacity_releases_the_exact_charge_and_refuses_underflow
           - canaveral_domain_storage::tests::engine_identity_is_scoped_to_the_project
           - canaveral_domain_storage::tests::consumer_identity_changes_with_the_execution_permit
-        commands:
+        localCommands:
           - cargo test -p canaveral-domain -p canaveral-domain-cluster -p canaveral-domain-compute -p canaveral-domain-container -p canaveral-domain-environment -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-domain-network -p canaveral-domain-storage -p canaveral-store --all-features --locked
       - job: core/foundation
-        commands:
+        localCommands:
           - cargo test -p canaverald -p canaveral-domain-access -p canaveral-cli --locked
   - capabilities:
       - feature:api-operation-metadata
@@ -148,10 +149,10 @@ coverage:
           - single_source::changing_the_fragment_changes_the_bindings_and_the_bundle
           - single_source::deleting_the_fragment_removes_the_operation_from_both
           - single_source::a_second_fragment_with_the_same_operation_id_names_both_files
-        commands:
+        localCommands:
           - cargo test -p canaveral-api-gen -p canaveral-api -p canaveral-contract-probe --all-features --locked
       - job: core/tools
-        commands:
+        localCommands:
           - npm run test:tools
   - capabilities:
       - feature:generated-outputs-single-source
@@ -160,7 +161,7 @@ coverage:
         commands:
           - npm run check:generated
       - job: core/tools
-        commands:
+        localCommands:
           - npm run test:tools
   - capabilities:
       - feature:container-runtime-pins
@@ -3716,7 +3717,10 @@ coverage:
           - coverage-checker::nonexistent hosted job fails
           - coverage-checker::job missing from ci-required fails
           - coverage-checker::job skipped on pull requests fails
-          - coverage-checker::test command removed from the workflow fails
+          - coverage-checker::test command removed from the local plan fails even when a build is present
+          - coverage-checker::a local test plan cannot cover a missing build or opt a hosted job out of the gate
+          - coverage-checker::hosted validation, image builds and dispatches never execute development suites
+          - coverage-checker::a source check gives no test credit and the local command must exist
           - coverage-checker::lease inventory rejects a missing suite or duplicate check
           - coverage-checker::lease inventory rejects a missing configuration before starting TLC
           - coverage-checker::lease inventory rejects a configuration that drops a pinned property
@@ -7108,7 +7112,7 @@ coverage:
           - coverage-checker::a registered area flag is a sanctioned hosted job condition
           - coverage-checker::scoped jobs must have at least one known area
           - coverage-checker::the lab jobs run each Node suite once and check native ACLs on macOS
-          - ci-scoping::checker helpers and tests select inventory jobs and no product-only jobs
+          - ci-scoping::checker helpers select source validation and local inventories without scheduling product builds
           - ci-scoping::coverage checker changes run the full suite
           - ci-scoping::member manifests select the workspace graph jobs
           - ci-scoping::a job running a workspace-wide or globbed command must have an area that covers what it reads
@@ -7131,8 +7135,9 @@ coverage:
           - ci-scoping::a workflow reading a changed input maps to its caller jobs
           - ci-scoping::every job in the checked-in workflows has inputs in the area map
           - coverage-checker::a workflow job missing from the area map fails the check
-          - ci-scoping::core jobs from main run only when their own inputs change
-          - ci-scoping::lease models and lab harness select their own core jobs when present
+          - ci-scoping::developer suites follow their own inputs including fixture-only groups
+          - ci-scoping::lease models and lab harness select local suites only
+          - ci-scoping::the manual soak script schedules no hosted builds
           - ci-scoping::a generated output selects every check its generator selects
           - ci-scoping::a contract change selects the contract, Rust, SDK and documentation checks
           - coverage-checker::a change to a boundary input always runs boundary enforcement
@@ -7520,6 +7525,7 @@ coverage:
       - job: core/boot-bundle
         commands:
           - cargo clippy -p canaveral-boot-bundle --all-targets --locked -- -D warnings
+        localCommands:
           - cargo test -p canaveral-boot-bundle --locked
   - capabilities:
       - feature:apple-native-crate
@@ -7527,6 +7533,7 @@ coverage:
       - job: core/apple-native
         commands:
           - cargo clippy -p canaveral-apple-native --all-targets --locked -- -D warnings
+        localCommands:
           - cargo test -p canaveral-apple-native --locked
   # The test that macOS ACL entries with generic or unknown rights are refused
   # exists only on macOS, and core/mobile-native lists its tests on Linux too,
@@ -7537,6 +7544,7 @@ coverage:
       - job: core/mobile-native
         commands:
           - cargo clippy -p 'canaveral-mobile*' --all-targets --locked -- -D warnings
+        localCommands:
           - cargo test -p 'canaveral-mobile*' --locked
         tests:
           - canaveral_mobile::store::tests::records_go_to_the_checked_directory_when_another_takes_its_name
@@ -7576,23 +7584,19 @@ coverage:
       - job: core/swift-package
         commands:
           - swift build --package-path src/core/compute/backends/vm/providers/apple/helper --jobs 2
-          - swift test --package-path src/core/compute/backends/vm/providers/apple/helper --jobs 2 --filter 'GuestAssignmentTests|GuestBootstrapTests|GuestTLSTests'
           - bash tools/build/macos-image/build-guest-app.sh --adhoc "$RUNNER_TEMP/macos-guest"
+        localCommands:
+          - swift test --package-path src/core/compute/backends/vm/providers/apple/helper --jobs 2 --filter 'GuestAssignmentTests|GuestBootstrapTests|GuestTLSTests'
   - capabilities:
       - feature:repository-hook-tests
       - feature:linux-guest-builder-tests
     checks:
       - job: core/tools
-        commands:
+        localCommands:
           - npm run test:tools
           - node --test tools/build/linux-guest-builder/*.test.mjs
-  # The image trial's agent check, without an image or a guest. It proves that
-  # the shipped binary starts as an unprivileged user on its own mount and
-  # writes its generation, not that a built image boots.
-  # The one guest agent (#282). core/capability-agent lists these wherever the
-  # central check runs, and core/linux-agent on ARM64 Linux, where the guests
-  # run. The listener test that a started command inherits no connection exists
-  # only on Linux, so only the Linux job names it.
+  # The native Linux agent suite needs a disposable ARM64 guest. The listener
+  # check for inherited connections runs only on Linux.
   - capabilities:
       - feature:guest-boot-manifest
     checks:
@@ -7651,8 +7655,8 @@ coverage:
       - job: core/linux-agent
         commands:
           - bash tools/build/linux-agent/build.sh "$RUNNER_TEMP/canaveral-agent" "$RUNNER_TEMP/session-probe"
-          - sudo env PATH="$RUNNER_TEMP/trial:$PATH" bash tools/lab/image-trial/guest.sh
-          - sudo grep -qx passed /root/trial/result
+        localCommands:
+          - sudo bash tools/lab/image-trial/boot.sh "$RUNNER_TEMP/$KIND.qcow2" "$KIND" "$RUNNER_TEMP/session-probe"
         tests:
           - agent_conformance::session_probe::session_probe_completes_a_files_stat_round_trip
   # The musl build that the Linux guest builder ships, which its operator-run
@@ -8243,7 +8247,7 @@ coverage:
     checks:
       - job: validate
         tests:
-          - ci-scoping::PR stages select affected builds and defer every expensive suite to the queue
+          - ci-scoping::PR stages select affected builds and leave the full build matrix to the queue
           - ci-scoping::queue rejects incomplete results and cannot use a PR stage or a stale plan
           - ci-scoping::a shared include selects both consuming areas
           - ci-scoping::ready and merge-group events read no draft proof
@@ -12573,7 +12577,7 @@ coverage:
         tests:
           - directory-replica::pilot::containment_runs_after_failure_and_preserves_both_errors
           - directory-replica::pilot::uncertain_create_requires_containment_and_never_authorises_start
-        commands: [source tools/ci/container-fixture.sh]
+        localCommands: [source tools/ci/container-fixture.sh]
 
   - capabilities:
       - container-outcome:Failed

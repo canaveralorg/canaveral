@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { changedCoverageJobs, changedLockPackages, changedMembers, packageKey, workflowJobs } from './ci-inputs.mjs';
 import { jobCommands } from './check-coverage.mjs';
+import { additionalSuites } from './check-stack.mjs';
 import { activeEvent, classify, commandScopeIssues, condition, config, declaredInputJobs, diffPaths, lexShell, lockAreas, pathDependencies, pullRequestPlan, planJobs, planReady, processCalls, rustAreas } from './ci-plan.mjs';
 
 const cwd = '/repo';
@@ -73,35 +74,25 @@ for (const [label, paths, enabled, full, inputs] of [
   assert.deepEqual(selected.sort(), (full ? Object.keys(result.areas) : enabled).sort());
 });
 
-test('checker helpers and tests select inventory jobs and no product-only jobs', () => {
+test('checker helpers select source validation and local inventories without scheduling product builds', () => {
   const validate = { jobs: {
-    validate: { steps: [{ run: 'node --test tools/ci/check-coverage.test.mjs' },
-      { run: "node tools/ci/check-coverage.mjs\necho checked" }] },
-    'workflow-lint': {},
+    validate: { steps: [{ run: 'node tools/ci/check-coverage.mjs --sources' }] }, 'workflow-lint': {},
   } };
-  const core = { jobs: {
-    foundation: { steps: [{ run: 'node ./tools/ci/check-coverage.mjs --job core/foundation' }] },
-    'storage-local': { steps: [{ run: 'echo node tools/ci/check-coverage.mjs' }] },
-    'vm-firecracker': { steps: [{ run: 'bash tools/ci/build-firecracker-fixture.sh' }] },
-  } };
+  const core = { jobs: { foundation: {}, 'storage-local': { steps: [{ run: 'echo node tools/ci/check-coverage.mjs' }] } } };
   for (const file of ['check-coverage.test.mjs', 'vm.coverage.mjs', 'linux-mesh.coverage.mjs']) {
     const scope = classify(['tools/ci/' + file], cargo);
     assert.equal(scope.full, false, file);
     const plan = planJobs(scope, validate, core);
-    assert.deepEqual(plan.jobs, ['validate', 'core/foundation'], file);
-    assert.deepEqual(plan.core, { foundation: true, 'storage-local': false, 'vm-firecracker': false }, file);
+    assert.deepEqual(plan.jobs, ['validate'], file);
+    assert.deepEqual(plan.core, { foundation: false, 'storage-local': false }, file);
     assert.equal(plan.validate['workflow-lint'], true, file);
+    assert.ok(additionalSuites(scope).includes('core/vm-firecracker'));
   }
-  const combined = planJobs(classify(['tools/ci/vm.coverage.mjs', 'tools/ci/build-firecracker-fixture.sh'], cargo), validate, core);
-  assert.equal(combined.core['vm-firecracker'], true);
+  const combined = planJobs(classify(['tools/ci/vm.coverage.mjs', 'src/core/api/openapi.yaml'], cargo), validate, core);
+  assert.equal(combined.core.foundation, true);
 });
 
-test('lease models and lab harness select their own core jobs when present', () => {
-  const validate = { jobs: { validate: {} } };
-  const core = { jobs: {
-    'lease-proofs': {}, 'lease-loss-composition': {}, 'lease-joint-composition': {}, 'lease-joint-signing': {}, 'lease-projection': {}, 'lease-mutations': {},
-    'lease-witnesses': {}, 'lab-linux': {}, 'lab-macos': {}, foundation: {},
-  } };
+test('lease models and lab harness select local suites only', () => {
   for (const [path, enabled] of [
     ['src/core/cluster/models/lease/proof.cfg', ['lease-proofs', 'lease-loss-composition', 'lease-joint-composition', 'lease-joint-signing', 'lease-projection', 'lease-mutations', 'lease-witnesses']],
     ['tools/lab/apple', ['lab-linux', 'lab-macos']],
@@ -109,12 +100,12 @@ test('lease models and lab harness select their own core jobs when present', () 
   ]) {
     const scope = classify([path], cargo);
     assert.equal(scope.full, false, path);
-    const plan = planJobs(scope, validate, core);
-    assert.deepEqual(Object.keys(plan.core).filter(id => plan.core[id]), enabled, path);
+    assert.deepEqual(additionalSuites(scope), enabled.map(id => 'core/' + id).sort(), path);
+    assert.ok(enabled.every(id => !Object.hasOwn(config.jobs, 'core/' + id)));
   }
 });
 
-test('the soak script is scoped to its own workflow', () => {
+test('the manual soak script schedules no hosted builds', () => {
   const validate = { jobs: { validate: {} } };
   const core = { jobs: { foundation: {} } };
   const scope = classify(['tools/ci/repeat-tests.sh'], cargo);
@@ -140,9 +131,11 @@ test('platform-specific harnesses select their consuming jobs and enter their in
     ['tools/build/macos-image/build-guest-app.sh', ['apple-helper', 'swift-package', 'tools']],
     ['tools/build/linux-guest-builder/install.mjs', ['tools']],
   ]) {
-    assert.deepEqual(selected([path]), jobs, path);
+    const hosted = jobs.filter(id => Object.hasOwn(config.jobs, 'core/' + id));
+    assert.deepEqual(additionalSuites(classify([path], new Map())), jobs.map(id => 'core/' + id), path);
+    assert.deepEqual(selected([path]), hosted, path);
     const inputs = declaredInputJobs(validate, core, new Map(), new Map());
-    assert.deepEqual(inputs(path).filter(id => id.startsWith('core/')).sort(), jobs.map(id => 'core/' + id), path);
+    assert.deepEqual(inputs(path).filter(id => id.startsWith('core/')).sort(), hosted.map(id => 'core/' + id), path);
   }
 });
 
@@ -179,7 +172,7 @@ test('draft and ready plans use the complete tested diff', t => {
   const first = git('commit-tree', tools, '-p', docsHead, '-m', 'first push');
   const next = git('commit-tree', writeTree('tools/lab/provision.sh', 'lab input'), '-p', first, '-m', 'second push');
   const validate = { jobs: { validate: {}, 'workflow-lint': {}, core: {} } };
-  const core = { jobs: Object.fromEntries(['foundation', 'lab-linux', 'tools'].map(id => [id, { if: condition('core/' + id) }])) };
+  const core = { jobs: Object.fromEntries(['foundation', 'tools'].map(id => [id, { if: condition('core/' + id) }])) };
   const packages = [...new Set(Object.values(config.cargo).flatMap(selector => selector.packages ?? []))]
     .map(name => ({ ...packageAt(name), manifest_path: join(repo, 'crates', name, 'Cargo.toml'), targets: [] }));
   const newGraph = { directory: repo, metadata: { packages, workspace_members: packages.map(pkg => pkg.id),
@@ -200,23 +193,25 @@ test('draft and ready plans use the complete tested diff', t => {
   }
   const current = merge(next);
   const impact = ready(current, next);
-  assert.deepEqual(running(impact), ['lab-linux', 'tools']);
+  assert.deepEqual(running(impact), ['tools']);
+  assert.ok(additionalSuites(impact).includes('core/lab-linux'));
   for (const draft of [true, false]) {
     const plan = pullRequestPlan(impact, current, draft);
-    assert.deepEqual(plan.smoke, [], 'no crate changed');
+    assert.deepEqual(plan.builds, [], 'no crate changed');
   }
   const unknownHead = git('commit-tree', writeTree('unknown.input', 'unknown'), '-p', next, '-m', 'unknown');
   {
     const plan = ready(merge(unknownHead), unknownHead);
     assert.equal(plan.full, true);
-    assert.deepEqual(running(plan), ['foundation', 'lab-linux', 'tools']);
+    assert.deepEqual(running(plan), ['foundation', 'tools']);
   }
   git('read-tree', base);
   const readDoc = git('commit-tree', writeTree('docs/events.md', '# Updated events'), '-p', base, '-m', 'consumer input');
   {
     const plan = ready(merge(readDoc), readDoc);
     assert.equal(plan.full, false, plan.reason);
-    assert.deepEqual(running(plan), ['lab-linux']);
+    assert.deepEqual(running(plan), []);
+    assert.ok(additionalSuites(plan).includes('core/lab-linux'));
   }
   git('read-tree', base);
   const guide = git('commit-tree', writeTree('src/core/storage/README.md', '# Updated storage'), '-p', base, '-m', 'guide');

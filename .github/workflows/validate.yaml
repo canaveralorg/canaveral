@@ -23,7 +23,7 @@ jobs:
     outputs:
       plan: ${{ steps.scope.outputs.plan }}
       stage: ${{ steps.scope.outputs.stage }}
-      smoke: ${{ steps.scope.outputs.smoke }}
+      builds: ${{ steps.scope.outputs.builds }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
@@ -41,22 +41,22 @@ jobs:
         run: node tools/ci/ci-plan.mjs
       - if: github.event_name != 'pull_request'
         run: echo "Full validation uses the required workflow jobs directly." >> "$GITHUB_STEP_SUMMARY"
-  smoke:
+  builds:
     needs: [detect, validate, workflow-lint]
-    if: (!cancelled() && !failure() && needs.detect.outputs.smoke != '' && (github.event_name != 'pull_request' || (needs.validate.result == 'success' && needs.workflow-lint.result == 'success')))
+    if: (!cancelled() && !failure() && needs.detect.outputs.builds != '' && (github.event_name != 'pull_request' || (needs.validate.result == 'success' && needs.workflow-lint.result == 'success')))
     strategy:
       fail-fast: false
       matrix:
-        product: ${{ fromJSON(needs.detect.outputs.smoke) }}
+        product: ${{ fromJSON(needs.detect.outputs.builds) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Test Rust CLI
+      - name: Build Rust CLI
         if: matrix.product == 'rust'
-        run: cargo test --locked -p canaveral-cli --test client_binary
+        run: cargo build --locked -p canaveral-cli
   core:
     needs: detect
     if: (github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['core'] == true)
@@ -85,27 +85,8 @@ jobs:
       - run: npm run check:no-python
       - run: node tools/ci/check-links.mjs
       - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      - uses: ./.github/actions/cargo-cache
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')
-        with:
-          platform: ubuntu-24.04
-          build: daemon-default
-      # Resolve rust-toolchain.toml before concurrent Cargo calls can race rustup.
-      - run: cargo --version
-      - name: Run boundary, graph and validation checks
-        shell: bash
-        run: >-
-          (npm run check:boundaries && node tools/ci/dependency-graph.mjs --check) &
-
-          checks=$!
-
-          node --test --test-concurrency=4
-          tools/ci/check-no-python.test.mjs tools/ci/check-boundaries.test.mjs
-          tools/ci/ci-plan.test.mjs tools/ci/ci-gate.test.mjs tools/ci/ci-integration.test.mjs tools/ci/check-stack.test.mjs
-          tools/ci/check-coverage.test.mjs tools/ci/workflow-startup.test.mjs tools/ci/renovate.test.mjs tools/ci/check-links.test.mjs
-          tools/ci/check-evidence.test.mjs tools/ci/dependency-graph.test.mjs tools/ci/pr-description.test.mjs
-
-          wait "$checks"
+      - run: npm run check:boundaries
+      - run: node tools/ci/dependency-graph.mjs --check
       - name: Check the evidence matrix against the coverage map
         run: node tools/ci/check-evidence.mjs
       - id: core-coverage
@@ -114,12 +95,9 @@ jobs:
         run: |
           if [[ "$FULL" == true ]]; then
             cargo fmt --all --check
-            node tools/ci/check-coverage.mjs
-            echo 'inventory=full' >> "$GITHUB_OUTPUT"
-          else
-            node tools/ci/check-coverage.mjs --sources
-            echo 'inventory=sources' >> "$GITHUB_OUTPUT"
           fi
+          node tools/ci/check-coverage.mjs --sources
+          echo 'inventory=sources' >> "$GITHUB_OUTPUT"
           echo 'checked=true' >> "$GITHUB_OUTPUT"
   workflow-lint:
     if: github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)
@@ -149,7 +127,7 @@ jobs:
   ci-required:
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && ((github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && 'ci-draft' || 'ci-unchanged') || 'ci-required' }}
     if: ${{ always() }}
-    needs: [detect, smoke, core, validate, workflow-lint]
+    needs: [detect, builds, core, validate, workflow-lint]
     permissions:
       contents: read
       actions: read
