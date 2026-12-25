@@ -236,6 +236,67 @@ mod tests {
     }
 
     #[test]
+    fn service_mounts_survive_image_lookup_and_require_the_exact_writer_set() {
+        use crate::attached_volumes::service_mounts;
+        let mut web = member("web");
+        let mut worker = member("worker");
+        let data = Uuid::from_u128(3);
+        let cache = Uuid::from_u128(4);
+        for (container, id) in [(&mut web, data), (&mut worker, cache)] {
+            container.volumes.push(ServiceVolumeRef {
+                id,
+                destination: Some("/data".into()),
+            });
+        }
+        let spec = service(vec![web, worker]);
+        let pin = |id| VolumeMount {
+            attachment: crate::AttachmentId(Uuid::from_u128(id).try_into().unwrap()),
+            destination: "/data".into(),
+            read_only: false,
+        };
+        let first = pin(8);
+        let second = pin(9);
+        let a = (Some(data), "web", &first);
+        let b = (Some(cache), "worker", &second);
+        let mounts = service_mounts(&spec, [b, a]).unwrap();
+        assert_eq!(
+            replica_spec_with_volumes(&spec, &BTreeMap::new(), 64, mounts.clone()),
+            Err(LaunchRefusal::ImageMissing(IMAGE))
+        );
+        let replica = replica_spec_with_volumes(&spec, &images(Ok(process())), 64, mounts).unwrap();
+        assert_eq!(replica.containers[0].volumes, std::slice::from_ref(&first));
+        assert_eq!(replica.containers[1].volumes, std::slice::from_ref(&second));
+
+        // A standalone directory at the right path is not a service writer.
+        let read_only = VolumeMount {
+            read_only: true,
+            ..first.clone()
+        };
+        let moved = VolumeMount {
+            destination: "/other".into(),
+            ..first.clone()
+        };
+        for invalid in [
+            vec![],
+            vec![a],
+            vec![a, b, a],
+            vec![a, a],
+            vec![(None, "web", &first), b],
+            vec![
+                (Some(cache), "web", &first),
+                (Some(data), "worker", &second),
+            ],
+            vec![(Some(data), "web", &read_only), b],
+            vec![(Some(data), "web", &moved), b],
+        ] {
+            assert!(service_mounts(&spec, invalid).is_err());
+        }
+        let mut legacy = spec.clone();
+        legacy.containers[0].volumes[0].destination = None;
+        assert!(service_mounts(&legacy, [a, b]).is_err());
+    }
+
+    #[test]
     fn a_replica_uses_exactly_one_writable_binding_per_declared_volume() {
         let volume_id = Uuid::from_u128(3);
         let mut web = member("web");

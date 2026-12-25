@@ -423,6 +423,45 @@ impl Runtime {
         source: &Path,
         read_only: bool,
     ) -> Result<VolumeMount, Error> {
+        self.pin_directory(
+            project,
+            execution,
+            member,
+            destination,
+            (source, read_only, None),
+        )
+    }
+
+    /// Pin a mounted service writer. Only the storage host knows the volume
+    /// ID. An ordinary directory binding cannot stand in for one.
+    #[cfg(target_os = "linux")]
+    pub fn bind_service_directory(
+        &mut self,
+        project: RegistryProject,
+        execution: Execution,
+        member: &MemberName,
+        destination: &str,
+        source: &Path,
+        volume: Uuid,
+    ) -> Result<VolumeMount, Error> {
+        self.pin_directory(
+            project,
+            execution,
+            member,
+            destination,
+            (source, false, Some(volume)),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pin_directory(
+        &mut self,
+        project: RegistryProject,
+        execution: Execution,
+        member: &MemberName,
+        destination: &str,
+        (source, read_only, volume): (&Path, bool, Option<Uuid>),
+    ) -> Result<VolumeMount, Error> {
         if project.organisation != self.state.organisation
             || execution.organisation != project.organisation
         {
@@ -458,7 +497,23 @@ impl Runtime {
                 member,
                 (destination, source, read_only),
                 recorded,
+                volume,
             )
+    }
+
+    /// Take a snapshot of the attachment IDs, never the source paths or
+    /// directory handles. Creation rechecks the live pins after image pull.
+    #[cfg(target_os = "linux")]
+    pub fn service_volume_mounts(
+        &mut self,
+        project: RegistryProject,
+        execution: Execution,
+        service: &canaveral_domain::ServiceSpec,
+    ) -> Result<BTreeMap<Uuid, VolumeMount>, Error> {
+        self.engine
+            .directory_bindings()
+            .ok_or(Error::PrivateDirectory)?
+            .service_mounts(project, execution, service)
     }
 
     /// Release the directory pins for one execution with no live

@@ -1483,7 +1483,9 @@ impl Host {
         binding: &mut ss::DriverBinding<'_, ContainerDriver, ss::FileStore>,
         launch: &LaunchClock,
     ) -> Result<(), Failure> {
-        let (spec, images) = self.io.block_on(self.pull(intent, scope))?;
+        let (spec, images) = self
+            .io
+            .block_on(self.pull(intent, scope, driver.execution))?;
         launch.reached("images_pulled");
         // Unpack before taking the runtime that every other execution needs
         // to observe its task: create then finds the images ready. The first
@@ -2047,9 +2049,25 @@ impl Host {
         &self,
         intent: &Intent,
         scope: registry::RegistryProject,
+        execution: containers::Execution,
     ) -> Result<(containers::ReplicaSpec, Vec<registry::PulledImage>), Failure> {
         let PermanentConfig::Service(service) = &intent.dispatch.spec.workload else {
             return Err(local("host_executor_workload_unsupported"));
+        };
+        // Only the local storage host can supply these pins. Release the
+        // shared runtime before registry I/O and keep the IDs across retries.
+        let mounted = if service
+            .containers
+            .iter()
+            .any(|member| !member.volumes.is_empty())
+        {
+            self.runtime
+                .lock()
+                .map_err(engine_unavailable)?
+                .service_volume_mounts(scope, execution, service)
+                .map_err(|_| launch_refused(containers::launch::LaunchRefusal::AttachedInputs))?
+        } else {
+            BTreeMap::new()
         };
         let client = self.registry_client(scope)?;
         let mut pulled = BTreeMap::new();
@@ -2057,7 +2075,12 @@ impl Host {
         // not yet pulled, so each image is pulled only once every earlier
         // member has been checked.
         let replica = loop {
-            match containers::launch::replica_spec(service, &pulled, self.settings.process_limit) {
+            match containers::launch::replica_spec_with_volumes(
+                service,
+                &pulled,
+                self.settings.process_limit,
+                mounted.clone(),
+            ) {
                 Ok(replica) => break replica,
                 Err(containers::launch::LaunchRefusal::ImageMissing(image)) => {
                     let pin = intent

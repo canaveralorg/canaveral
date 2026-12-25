@@ -340,13 +340,13 @@ impl ServiceVolume {
             project: project.project_id.try_into().map_err(diverged)?,
         };
         runtime
-            .bind_directory(
+            .bind_service_directory(
                 project,
                 execution(self.work)?,
                 member,
                 destination,
                 self.mounted_path().map_err(io_fault)?,
-                false,
+                self.object.id,
             )
             .map_err(diverged)
     }
