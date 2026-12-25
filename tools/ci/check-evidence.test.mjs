@@ -89,8 +89,8 @@ test('(a) a capability without a family and (b) a family without a capability fa
 
 test('hosted jobs need exactly one owning family', () => {
   assert.deepEqual(checkEvidence(page(), map, { exists, jobs: ['core/foundation', 'core/sdk'] }), [
-    'Family mesh owns core/mesh-control, which is not a hosted job',
-    'Hosted job core/sdk has no owning family',
+    'Family mesh owns core/mesh-control, which is not a build or local suite',
+    'Build or local suite core/sdk has no owning family',
   ]);
 });
 
@@ -209,7 +209,9 @@ test('the checked-in evidence matrix matches the coverage map', () => {
   const read = path => readFileSync(root + path, 'utf8');
   const coverage = parse(read('tools/ci/coverage.yaml'));
   assert.ok(coverageCapabilities(coverage).length > 100);
-  const jobs = ['validate', ...Object.keys(parse(read('.github/workflows/core.yaml')).jobs).map(id => 'core/' + id)];
+  const core = parse(read('.github/workflows/core.yaml'));
+  const local = parse(read('tools/ci/local-suites.yaml'));
+  const jobs = [...new Set([...Object.keys(local), ...Object.keys(core.jobs).map(id => 'core/' + id)])];
   const blockers = [];
   assert.deepEqual(checkEvidence(read('docs/evidence.md'), coverage, { exists: path => tracked.has(path), pinned: pinnedProblem, jobs, blockers }), []);
   // Unmet mandatory proofs are release blockers, never pull request failures.

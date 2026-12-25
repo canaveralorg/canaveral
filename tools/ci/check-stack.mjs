@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packageRoot } from './ci-discovery.mjs';
-import { config, diffPaths, matches } from './ci-plan.mjs';
+import { classify, config, diffPaths, globalPath, matches, rustAreas } from './ci-plan.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', args, {
   cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
@@ -12,7 +12,7 @@ const commitAt = (cwd, ref) => git(cwd, 'rev-parse', '--verify', '--end-of-optio
 const treePaths = (cwd, commit) => new Set(pathsFrom(git(cwd, 'ls-tree', '-r', '--name-only', '-z', commit)));
 const consoleDir = 'src/apps/console';
 const deferred = [
-  'Hosted check results, merge-queue validation and runner test inventories',
+  'Developer-side compiled inventories, hosted builds and merge-queue checks',
   'Native and cross-platform fixtures, Swift suites, Console rendering and daemon integration',
   'Lease model proofs and downstream Rust test matrices',
   'Live labs, hardware acceptance, signing, release and deployment checks',
@@ -55,6 +55,25 @@ const featureFlags = new Map([
   ['canaveral-install', ['--all-features']],
   ['canaveral-vm', ['--features', 'testing']],
 ]);
+
+// Additional suites are a checklist. The stack runner never executes commands
+// from the map, which also includes privileged and platform-specific fixtures.
+export function additionalSuites(scope) {
+  const jobs = { ...config.jobs, ...config.localJobs };
+  return Object.keys(jobs).filter(id => scope.full || scope.areas['coverage-checker'] ||
+    jobs[id].some(area => scope.areas[area])).sort();
+}
+
+function suiteScope(cwd, paths, rust) {
+  if (!rust || paths.some(globalPath)) return classify(paths, new Map());
+  try {
+    const metadata = execFileSync('cargo', ['metadata', '--locked', '--offline', '--all-features', '--format-version', '1'],
+      { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+    return classify(paths, rustAreas(JSON.parse(metadata), cwd));
+  } catch {
+    return { full: true, reason: 'offline Cargo graph unavailable' };
+  }
+}
 
 export function planChecks(cwd, start, head) {
   const diff = diffPaths(cwd, start, head, true);
@@ -136,7 +155,7 @@ export function planChecks(cwd, start, head) {
     consoleCargo('test', '--locked', '--lib', '--bins', ...tests.map(name => '--test=' + name));
     consoleCargo('deny', '--locked', '--offline', 'check');
   }
-  return { paths, checks };
+  return { paths, checks, suites: additionalSuites(suiteScope(cwd, paths, rust)) };
 }
 
 function execute({ command, args, directory }, cwd) {
@@ -161,8 +180,9 @@ export function main(args, { cwd = process.cwd(), log = console.log, run = execu
       if (!planOnly) throw new Error('Base is not an ancestor of HEAD. Integrate the base before verifying the stack.');
       log('Previewing from merge base ' + start + '. Integrate the base to verify.');
     }
-    const { paths, checks } = planChecks(cwd, start, head);
+    const { paths, checks, suites } = planChecks(cwd, start, head);
     log('Stack paths ' + paths.length);
+    if (suites.length) log('Additional suites to review in tools/ci/local-suites.yaml\n  ' + suites.join(', '));
     log('Deferred coverage\n' + deferred.map(item => '  ' + item).join('\n'));
     for (const check of checks) {
       assertCheckout(cwd, head);
