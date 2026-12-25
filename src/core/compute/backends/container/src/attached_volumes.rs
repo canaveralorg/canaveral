@@ -292,36 +292,53 @@ mod linux {
             if recorded.is_some_and(|existing| existing != &mount) {
                 return Err(Error::PrivateDirectory);
             }
+            self.register(
+                execution,
+                Binding {
+                    project,
+                    service_volume,
+                    member: member.clone(),
+                    mount,
+                    source: source.into(),
+                    identity,
+                    _pin: pin,
+                },
+            )
+        }
+
+        fn register(&mut self, execution: Execution, pin: Binding) -> Result<VolumeMount, Error> {
             if self.entries.get(&execution).is_some_and(|bindings| {
                 bindings.iter().any(|binding| {
-                    binding.project == project
-                        && binding.service_volume == service_volume
-                        && binding.member == *member
-                        && binding.mount == mount
-                        && binding.source == source
-                        && binding.identity == identity
+                    binding.project == pin.project
+                        && binding.service_volume == pin.service_volume
+                        && binding.member == pin.member
+                        && binding.mount == pin.mount
+                        && binding.source == pin.source
+                        && binding.identity == pin.identity
                 })
             }) {
-                return Ok(mount);
+                return Ok(pin.mount);
             }
-            let source_path = Path::new(source);
+            let source_path = Path::new(&pin.source);
             if self.entries.iter().any(|(other, bindings)| {
                 bindings.iter().any(|binding| {
                     let existing = Path::new(&binding.source);
                     let overlaps = source_path.starts_with(existing)
                         || existing.starts_with(source_path)
                         || (binding.identity.device, binding.identity.inode)
-                            == (identity.device, identity.inode);
-                    (service_volume.is_some()
-                        && binding.project == project
-                        && binding.service_volume == service_volume)
+                            == (pin.identity.device, pin.identity.inode);
+                    (pin.service_volume.is_some()
+                        && binding.project == pin.project
+                        && binding.service_volume == pin.service_volume)
                         || (*other == execution
-                            && (binding.project != project
-                                || (binding.member == *member
-                                    && binding.mount.destination == destination)
-                                || binding.mount.attachment == mount.attachment))
+                            && (binding.project != pin.project
+                                || (binding.member == pin.member
+                                    && binding.mount.destination == pin.mount.destination)
+                                || binding.mount.attachment == pin.mount.attachment))
                         || (overlaps
-                            && (*other == execution || !read_only || !binding.mount.read_only))
+                            && (*other == execution
+                                || !pin.mount.read_only
+                                || !binding.mount.read_only))
                 })
             }) {
                 return Err(Error::PrivateDirectory);
@@ -333,15 +350,8 @@ mod linux {
             if bindings.len() >= 16 * 32 {
                 return Err(Error::PrivateDirectory);
             }
-            bindings.push(Binding {
-                project,
-                service_volume,
-                member: member.clone(),
-                mount: mount.clone(),
-                source: source.into(),
-                identity,
-                _pin: pin,
-            });
+            let mount = pin.mount.clone();
+            bindings.push(pin);
             Ok(mount)
         }
 
@@ -594,49 +604,56 @@ mod linux {
                     args: None,
                 }],
             };
-            let mount = VolumeMount {
-                attachment: AttachmentId(id(7)),
-                destination: "/data".into(),
-                read_only: false,
-            };
             // Exercise the runtime index only. No mount or guest ownership is required.
             let mut pins = DirectoryBindings::new();
-            pins.entries.insert(
-                execution,
-                vec![Binding {
-                    project,
-                    service_volume: Some(volume),
-                    member: "app".to_owned().try_into().unwrap(),
-                    mount: mount.clone(),
-                    source: String::new(),
-                    identity: Identity {
-                        boot: Uuid::from_u128(8),
-                        mount: 1,
-                        device: (1, 1),
-                        inode: 1,
-                        birth: None,
-                        session: None,
-                    },
-                    _pin: tempfile::tempfile().unwrap().into(),
-                }],
-            );
+            let pin = |inode: u64| Binding {
+                project,
+                service_volume: Some(volume),
+                member: "app".to_owned().try_into().unwrap(),
+                mount: VolumeMount {
+                    attachment: AttachmentId(id(u128::from(inode))),
+                    destination: "/data".into(),
+                    read_only: false,
+                },
+                source: format!("/storage/{inode}"),
+                identity: Identity {
+                    boot: Uuid::from_u128(8),
+                    mount: 1,
+                    device: (1, 1),
+                    inode,
+                    birth: None,
+                    session: None,
+                },
+                _pin: tempfile::tempfile().unwrap().into(),
+            };
+            let mount = pins.register(execution, pin(7)).unwrap();
+            assert_eq!(pins.register(execution, pin(7)).unwrap(), mount);
             let peer = RegistryProject {
                 project: id(9),
                 ..project
             };
-            let stale = Execution {
+            let replacement = Execution {
                 permit: id(10),
                 ..execution
             };
             assert!(pins.service_mounts(peer, execution, &service).is_err());
-            assert!(pins.service_mounts(project, stale, &service).is_err());
-            assert!(!pins.remove(stale));
+            assert!(pins.service_mounts(project, replacement, &service).is_err());
+            // A second permit cannot claim this writer even when the path,
+            // attachment and backing inode all differ.
+            assert!(matches!(
+                pins.register(replacement, pin(11)),
+                Err(Error::PrivateDirectory)
+            ));
+            assert!(!pins.remove(replacement));
             assert_eq!(
                 pins.service_mounts(project, execution, &service).unwrap(),
                 BTreeMap::from([(volume, mount)])
             );
             assert!(pins.remove(execution));
             assert!(pins.service_mounts(project, execution, &service).is_err());
+            pins.register(replacement, pin(11)).unwrap();
+            assert!(!pins.remove(execution));
+            assert!(pins.service_mounts(project, replacement, &service).is_ok());
         }
 
         #[test]
