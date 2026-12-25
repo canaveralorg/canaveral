@@ -484,6 +484,8 @@ test('hosted validation, image builds and dispatches never execute development s
     ['foundation', 'npm run check:generated'],
     ['foundation-store', 'cargo deny --locked check advisories licenses sources bans'],
     ['console', 'cargo deny --locked check'],
+    ['installer-windows', 'cargo check -p canaverald --bin canaverald --test install_commands --locked'],
+    ['installer-windows', 'cargo check -p canaverald --bin canaverald --test install_commands --no-default-features --locked'],
     ['tools', 'node tools/release/goldens.mjs check --against-tag v0.10.0-rc.1'],
   ]) {
     assert.ok(jobs[id].steps.some(step => step.run === run && !step.if && !step['continue-on-error']), id);

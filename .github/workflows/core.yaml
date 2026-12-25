@@ -241,6 +241,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/cargo-cache
       - run: cargo clippy -p canaveral-install --all-targets --all-features --locked -- -D warnings
+      - run: cargo check -p canaverald --bin canaverald --test install_commands --locked
+      - run: cargo check -p canaverald --bin canaverald --test install_commands --no-default-features --locked
 
   capability-agent:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['capability-agent'] == true
