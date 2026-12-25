@@ -1,6 +1,41 @@
 use crate::{ContainerSpec, VolumeMount};
 use canaveral_domain::service_volume_destination_valid as destination_valid;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Join the complete writer set by volume ID. Two members may each use
+/// the same guest path, so a destination alone never identifies a writer.
+pub(crate) fn service_mounts<'a>(
+    service: &canaveral_domain::ServiceSpec,
+    bindings: impl IntoIterator<Item = (Option<Uuid>, &'a str, &'a VolumeMount)>,
+) -> Result<BTreeMap<Uuid, VolumeMount>, Error> {
+    let mut requested = BTreeMap::new();
+    for member in &service.containers {
+        for volume in &member.volumes {
+            let path = volume
+                .destination
+                .as_deref()
+                .ok_or(Error::PrivateDirectory)?;
+            if requested
+                .insert(volume.id, (member.name.as_str(), path))
+                .is_some()
+            {
+                return Err(Error::PrivateDirectory);
+            }
+        }
+    }
+    let mut mounted = BTreeMap::new();
+    for (volume, member, mount) in bindings {
+        let id = volume.ok_or(Error::PrivateDirectory)?;
+        if mount.read_only || requested.remove(&id) != Some((member, mount.destination.as_str())) {
+            return Err(Error::PrivateDirectory);
+        }
+        mounted.insert(id, mount.clone());
+    }
+    if !requested.is_empty() {
+        return Err(Error::PrivateDirectory);
+    }
+    Ok(mounted)
+}
 
 pub(crate) struct DirectoryMount<'a> {
     pub(crate) mount: &'a VolumeMount,
@@ -195,7 +230,6 @@ mod linux {
     use crate::ReplicaSpec;
     use rustix::fd::OwnedFd;
     use rustix::fs::{self, AtFlags, Mode, OFlags, StatVfsMountFlags, StatxAttributes, StatxFlags};
-    use std::collections::BTreeMap;
     use std::path::Path;
 
     const GUEST_UID: u32 = 65534;
@@ -213,6 +247,7 @@ mod linux {
 
     struct Binding {
         project: RegistryProject,
+        service_volume: Option<Uuid>,
         member: MemberName,
         mount: VolumeMount,
         source: String,
@@ -235,6 +270,7 @@ mod linux {
             member: &MemberName,
             (destination, source, read_only): (&str, &Path, bool),
             recorded: Option<&VolumeMount>,
+            service_volume: Option<Uuid>,
         ) -> Result<VolumeMount, Error> {
             if !destination_valid(destination) {
                 return Err(Error::PrivateDirectory);
@@ -259,6 +295,7 @@ mod linux {
             if self.entries.get(&execution).is_some_and(|bindings| {
                 bindings.iter().any(|binding| {
                     binding.project == project
+                        && binding.service_volume == service_volume
                         && binding.member == *member
                         && binding.mount == mount
                         && binding.source == source
@@ -275,11 +312,14 @@ mod linux {
                         || existing.starts_with(source_path)
                         || (binding.identity.device, binding.identity.inode)
                             == (identity.device, identity.inode);
-                    (*other == execution
-                        && (binding.project != project
-                            || (binding.member == *member
-                                && binding.mount.destination == destination)
-                            || binding.mount.attachment == mount.attachment))
+                    (service_volume.is_some()
+                        && binding.project == project
+                        && binding.service_volume == service_volume)
+                        || (*other == execution
+                            && (binding.project != project
+                                || (binding.member == *member
+                                    && binding.mount.destination == destination)
+                                || binding.mount.attachment == mount.attachment))
                         || (overlaps
                             && (*other == execution || !read_only || !binding.mount.read_only))
                 })
@@ -295,6 +335,7 @@ mod linux {
             }
             bindings.push(Binding {
                 project,
+                service_volume,
                 member: member.clone(),
                 mount: mount.clone(),
                 source: source.into(),
@@ -302,6 +343,26 @@ mod linux {
                 _pin: pin,
             });
             Ok(mount)
+        }
+
+        pub(crate) fn service_mounts(
+            &self,
+            project: RegistryProject,
+            execution: Execution,
+            service: &canaveral_domain::ServiceSpec,
+        ) -> Result<BTreeMap<Uuid, VolumeMount>, Error> {
+            let pins = self
+                .entries
+                .get(&execution)
+                .ok_or(Error::PrivateDirectory)?;
+            if pins.iter().any(|pin| pin.project != project) {
+                return Err(Error::PrivateDirectory);
+            }
+            super::service_mounts(
+                service,
+                pins.iter()
+                    .map(|pin| (pin.service_volume, pin.member.as_str(), &pin.mount)),
+            )
         }
 
         pub(crate) fn remove(&mut self, execution: Execution) -> bool {
@@ -491,6 +552,92 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn service_pin_lookup_is_scoped_to_the_live_permit_and_project() {
+            use canaveral_domain::{
+                ImageRef, Resources, RestartPolicy, ServiceContainer, ServiceSpec, ServiceVolumeRef,
+            };
+
+            let id = |n| Id::try_from(Uuid::from_u128(n)).unwrap();
+            let project = RegistryProject {
+                organisation: id(1),
+                project: id(2),
+            };
+            let execution = Execution {
+                organisation: project.organisation,
+                workload: id(3),
+                generation: std::num::NonZeroU64::MIN,
+                slot: 0,
+                node_incarnation: std::num::NonZeroU64::MIN,
+                permit: id(4),
+            };
+            let volume = Uuid::from_u128(5);
+            let service = ServiceSpec {
+                architecture: "aarch64".into(),
+                replicas: 1,
+                containers: vec![ServiceContainer {
+                    name: "app".into(),
+                    image: ImageRef {
+                        id: Uuid::from_u128(6),
+                    },
+                    resources: Resources::default(),
+                    volumes: vec![ServiceVolumeRef {
+                        id: volume,
+                        destination: Some("/data".into()),
+                    }],
+                    ports: vec![],
+                    secrets: vec![],
+                    health_check: None,
+                    restart_policy: RestartPolicy::OnFailure,
+                    command: None,
+                    args: None,
+                }],
+            };
+            let mount = VolumeMount {
+                attachment: AttachmentId(id(7)),
+                destination: "/data".into(),
+                read_only: false,
+            };
+            // Exercise the runtime index only. No mount or guest ownership is required.
+            let mut pins = DirectoryBindings::new();
+            pins.entries.insert(
+                execution,
+                vec![Binding {
+                    project,
+                    service_volume: Some(volume),
+                    member: "app".to_owned().try_into().unwrap(),
+                    mount: mount.clone(),
+                    source: String::new(),
+                    identity: Identity {
+                        boot: Uuid::from_u128(8),
+                        mount: 1,
+                        device: (1, 1),
+                        inode: 1,
+                        birth: None,
+                        session: None,
+                    },
+                    _pin: tempfile::tempfile().unwrap().into(),
+                }],
+            );
+            let peer = RegistryProject {
+                project: id(9),
+                ..project
+            };
+            let stale = Execution {
+                permit: id(10),
+                ..execution
+            };
+            assert!(pins.service_mounts(peer, execution, &service).is_err());
+            assert!(pins.service_mounts(project, stale, &service).is_err());
+            assert!(!pins.remove(stale));
+            assert_eq!(
+                pins.service_mounts(project, execution, &service).unwrap(),
+                BTreeMap::from([(volume, mount)])
+            );
+            assert!(pins.remove(execution));
+            assert!(pins.service_mounts(project, execution, &service).is_err());
+        }
 
         #[test]
         fn source_path_rejects_noncanonical_paths_and_missing_backing() {

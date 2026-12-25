@@ -12554,6 +12554,7 @@ coverage:
       - job: core/container-native
         tests:
           - canaveral_container::attached_volumes::linux::tests::source_path_rejects_noncanonical_paths_and_missing_backing
+          - canaveral_container::attached_volumes::linux::tests::service_pin_lookup_is_scoped_to_the_live_permit_and_project
           - containerd_native::containerd_directory_bindings_survive_reopen_and_gate_task_release
           - containerd_native::containerd_directory_loss_allows_only_owned_containment
           - canaveral_container::native::only_cleanup_may_use_an_exact_recorded_directory_spec
@@ -16243,6 +16244,7 @@ coverage:
       - job: core/container
         tests:
           - canaveral_container::launch::tests::a_replica_uses_exactly_one_writable_binding_per_declared_volume
+          - canaveral_container::launch::tests::service_mounts_survive_image_lookup_and_require_the_exact_writer_set
 
   - capabilities:
       - feature:service-volume-committed-writer-reconciliation
