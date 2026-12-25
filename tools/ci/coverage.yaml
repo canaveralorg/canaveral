@@ -8586,16 +8586,16 @@ coverage:
           - canaveral_agent::processes::tests::no_raw_group_signal_or_blocking_wait_remains
   # Native Linux coverage gaps in the agent:
   # - Refusal of a same-device bind mount by openat2 needs mount privileges.
-  #   The hosted test refuses /proc at the leaf through openat2 itself.
+  #   The Linux test refuses /proc at the leaf through openat2 itself.
   #   Selecting the component walk when openat2 is unavailable (the walk
   #   itself runs in the unit test above), and procfs unavailable.
   # - A directory renamed out of the root inside one mutation: the startup
   #   check enforces the precondition that rules it out (the root is a mount
-  #   root), but the hosted suites serve temporary directories through the
+  #   root), but the local suites serve temporary directories through the
   #   test-only opt-out. Accepting a real bind-mount root, the pre-5.8
   #   fallback, and a mount installed at the leaf between check and
-  #   mutation need mount privileges; the hosted tests use the existing
-  #   mount roots / and /dev, and /proc at the leaf, instead.
+  #   mutation need mount privileges. The tests use the existing mount
+  #   roots / and /dev, and /proc at the leaf.
   # - Another reaper of the agent's children in production; the tests
   #   inject the wait error and reap a fixture externally.
   # - Filesystem without O_TMPFILE support, and PR_SET_DUMPABLE refusal.
@@ -16348,7 +16348,7 @@ unhosted:
   - capability: installer-native-read-only-usr
     reason: The live read-only mount trial requires a disposable Linux host with mount privileges.
   - capability: firecracker-native-arm64
-    reason: The hosted job uses x86-64, and the same suite runs on ARM64 in the nested KVM lab
+    reason: The default fixture targets x86-64. ARM64 needs the nested KVM lab
   - capability: firecracker-physical-host-reboot
     reason: Requires an authorized reboot with persistent state on a physical Linux host
   - capability: container-shared-host-and-macos-native
