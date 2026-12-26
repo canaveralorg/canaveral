@@ -1519,6 +1519,7 @@ impl Host {
         launch.reached("images_ready");
         let work = intent.dispatch.work;
         let op = |offset| driver.operation(offset).operation;
+        let attachment = intent.generation.try_into().map_err(engine_unavailable)?;
         let subnet = {
             let mut managed = self.networks()?;
             let Networks {
@@ -1530,10 +1531,14 @@ impl Host {
             {
                 subnet
             } else {
-                let command = network_binding
-                    .map_or(network::Command::Ensure(network_id), |binding| {
-                        network::Command::EnsureRouted(network_id, binding.subnet)
-                    });
+                // Only new work reaches this path, after routed_binding
+                // confirmed the assignment and slice for this permit.
+                let command = network::Command::EnsureAssigned {
+                    network: network_id,
+                    routed: network_binding.map(|binding| binding.subnet),
+                    assignment,
+                    attachment,
+                };
                 let network::Outcome::Ensured(subnet) = managed.execute(op(6), command, None)?
                 else {
                     return Err(local("host_executor_network_unavailable"));
@@ -1590,7 +1595,7 @@ impl Host {
         let attachment_spec = network::AttachmentSpec {
             network: network_id,
             assignment,
-            attachment: intent.generation.try_into().map_err(engine_unavailable)?,
+            attachment,
             service: format!("svc-{}", work.object.id)
                 .try_into()
                 .map_err(engine_unavailable)?,

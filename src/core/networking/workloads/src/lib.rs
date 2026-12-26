@@ -248,6 +248,14 @@ pub struct DetachProof {
 pub enum Command {
     Ensure(Network),
     EnsureRouted(Network, Subnet),
+    /// The enrolled worker confirmed this slice for a new execution with
+    /// control. A restart can keep the reservation across a host reboot.
+    EnsureAssigned {
+        network: Network,
+        routed: Option<Subnet>,
+        assignment: AssignmentId,
+        attachment: AttachmentId,
+    },
     Attach(AttachmentSpec),
     AttachRouted(AttachmentSpec, Ipv4Addr),
     Ready(AttachmentHandle, bool),
@@ -437,6 +445,10 @@ struct Project {
     network: Network,
     subnet: Subnet,
     removed: bool,
+    // Older checkpoints cannot distinguish kernel loss from an explicit
+    // removal. They retain the strict generation barrier.
+    #[serde(default)]
+    lost_at_reboot: bool,
     held: bool,
     endpoints: BTreeMap<AttachmentId, Endpoint>,
 }
@@ -799,6 +811,7 @@ impl<E: Engine> ProjectNetworks<E> {
             Command::Ready(handle, _) | Command::Detach(handle, _) => handle.network.project,
             Command::Ensure(network)
             | Command::EnsureRouted(network, _)
+            | Command::EnsureAssigned { network, .. }
             | Command::Remove(network) => network.project,
             _ => unreachable!("commands without a project handled above"),
         };
@@ -812,8 +825,14 @@ impl<E: Engine> ProjectNetworks<E> {
             return self.record(id, fingerprint, Outcome::Refused(Refusal::Held));
         }
         match command {
-            Command::Ensure(_) => self.check_range()?,
-            Command::EnsureRouted(_, subnet) => {
+            Command::Ensure(_) | Command::EnsureAssigned { routed: None, .. } => {
+                self.check_range()?
+            }
+            Command::EnsureRouted(_, subnet)
+            | Command::EnsureAssigned {
+                routed: Some(subnet),
+                ..
+            } => {
                 let inventories = self
                     .state
                     .projects
@@ -1282,7 +1301,14 @@ impl<E: Engine> ProjectNetworks<E> {
                 inventories.push(pending.committed.installed());
             }
             if matches!(self.engine.gone(self.state.root, &inventories), Ok(true)) {
-                self.retire_missing(id, &inventories)?;
+                // Only a previously committed, unambiguous network can
+                // belong to a reservation that survived this boot change.
+                let lost_at_reboot = rebooted
+                    && pending.is_none()
+                    && self.state.projects.get(&id).is_some_and(|project| {
+                        !project.removed && !project.held && self.current(project.network)
+                    });
+                self.retire_missing(id, &inventories, lost_at_reboot)?;
             }
         }
         if rebooted
@@ -1299,7 +1325,12 @@ impl<E: Engine> ProjectNetworks<E> {
         Ok(())
     }
 
-    fn retire_missing(&mut self, id: ProjectId, inventories: &[Inventory]) -> Result<(), Error> {
+    fn retire_missing(
+        &mut self,
+        id: ProjectId,
+        inventories: &[Inventory],
+        lost_at_reboot: bool,
+    ) -> Result<(), Error> {
         self.state
             .retired
             .extend(inventories.iter().flat_map(|inventory| {
@@ -1325,6 +1356,7 @@ impl<E: Engine> ProjectNetworks<E> {
         }
         let project = self.state.projects.get_mut(&id).ok_or(Error::Journal)?;
         project.removed = true;
+        project.lost_at_reboot = lost_at_reboot;
         project.endpoints.clear();
         let requests: Vec<_> = self
             .state
@@ -1621,6 +1653,16 @@ impl<E: Engine> ProjectNetworks<E> {
             self.engine.drain_address(address)?;
             return Ok(true);
         }
+        // A whole-slice cleanup retires control's reservation even when
+        // the reboot already took away its bridge. Seal before acknowledging.
+        if known.as_ref().is_some_and(|project| project.lost_at_reboot) {
+            self.state
+                .projects
+                .get_mut(&network.project)
+                .ok_or(Error::Journal)?
+                .lost_at_reboot = false;
+            self.save()?;
+        }
         if let Some(project) = known.as_ref().filter(|project| !project.removed) {
             if !project.endpoints.is_empty() {
                 return Ok(false);
@@ -1700,9 +1742,25 @@ impl<E: Engine> ProjectNetworks<E> {
         now: Deadline,
     ) -> Result<(Effect, Project, Outcome), Refusal> {
         match command {
-            Command::Ensure(network) => return self.plan_ensure(*network, None),
+            Command::Ensure(network) => return self.plan_ensure(*network, None, false),
             Command::EnsureRouted(network, subnet) => {
-                return self.plan_ensure(*network, Some(*subnet))
+                return self.plan_ensure(*network, Some(*subnet), false)
+            }
+            Command::EnsureAssigned {
+                network,
+                routed,
+                assignment,
+                attachment,
+            } => {
+                if self.state.retired.contains(attachment)
+                    || self.floors.retired_attachments.contains(attachment)
+                    || self.state.fenced.contains(assignment)
+                    || self.floors.fenced_assignments.contains(assignment)
+                    || self.state.fences.values().any(|(_, id)| id == assignment)
+                {
+                    return Err(Refusal::Retired);
+                }
+                return self.plan_ensure(*network, *routed, true);
             }
             _ => {}
         }
@@ -1896,12 +1954,18 @@ impl<E: Engine> ProjectNetworks<E> {
         &self,
         network: Network,
         routed: Option<Subnet>,
+        assigned: bool,
     ) -> Result<(Effect, Project, Outcome), Refusal> {
         if !self.current(network) {
             return Err(Refusal::Stale);
         }
         if let Some(project) = self.state.projects.get(&network.project) {
-            if !project.removed || project.network.generation >= network.generation {
+            let restore = assigned
+                && project.lost_at_reboot
+                && project.network == network
+                && project.subnet.routed().then_some(project.subnet) == routed
+                && self.engine.routed() == routed.is_some();
+            if !project.removed || (!restore && project.network.generation >= network.generation) {
                 return Err(Refusal::Stale);
             }
         }
@@ -1957,6 +2021,7 @@ impl<E: Engine> ProjectNetworks<E> {
                 network,
                 subnet,
                 removed: false,
+                lost_at_reboot: false,
                 held: false,
                 endpoints: BTreeMap::new(),
             },

@@ -1,5 +1,5 @@
 use super::{
-    acquire_writer, attach_request, detach_request,
+    acquire_writer, attach_request, committed_dispatch, detach_request,
     filesystem::{invalid, prepare_ext4, private_mount},
 };
 use crate::storage_host::{
@@ -11,8 +11,8 @@ use canaveral_container::{
     registry::RegistryProject, Execution, MemberName, Runtime, VerifiedTool, VolumeMount,
 };
 use canaveral_domain::{
-    permanent_assignment, volume_engine_id, Collection, NodeActor, Object, PermanentWork, Store,
-    VolumeCopy, VolumeDispatch, VolumeEngineFloor, VolumeEvent,
+    permanent_assignment, NodeActor, Object, PermanentWork, Store, VolumeCopy, VolumeEngineFloor,
+    VolumeEvent,
 };
 use canaveral_volume::{linux, Attachment, CopyFloor, Outcome};
 use rustix::{
@@ -164,33 +164,6 @@ struct Mount {
     device: File,
     parent_mount: u64,
     mount_id: Option<u64>,
-}
-
-fn committed_dispatch(
-    node: NodeActor,
-    work: PermanentWork,
-    object: Object,
-    copy: &VolumeCopy,
-    floor: VolumeEngineFloor,
-) -> Result<VolumeDispatch, VolumeFault> {
-    let Some(dispatch) = copy.dispatch else {
-        return Err(diverged("missing service volume dispatch"));
-    };
-    if !matches!(object.collection, Collection::Volumes { .. })
-        || object.collection.project() != work.object.collection.project()
-        || volume_engine_id(object) != floor.volume_id
-        || copy.id != floor.copy_id
-        || copy.node != node
-        || copy.stale
-        || copy.epoch != floor.epoch
-        || copy.engine_generation != floor.generation
-        || copy
-            .attachment
-            .is_none_or(|attachment| attachment.work != work)
-    {
-        return Err(diverged("wrong committed service volume copy"));
-    }
-    Ok(dispatch)
 }
 
 impl LocalVolumeDriver {

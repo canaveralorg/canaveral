@@ -13248,6 +13248,7 @@ coverage:
       - job: core/project-network
         tests: [canaveral_network::policy::tests::routed_egress_configuration_requires_an_isolated_uplink_and_dns_path]
   - capabilities:
+      - network-command:EnsureAssigned
       - feature:project-network-recovery-after-kernel-loss
     checks:
       - job: core/project-network
@@ -13255,6 +13256,9 @@ coverage:
           - canaveral_network::tests::recover_retires_lost_inventory_with_a_newer_authority_floor
           - canaveral_network::tests::recovery_can_retire_a_stale_undispatched_generation
           - canaveral_network::tests::fresh_boot_and_absence_retire_both_installed_and_pending_generations
+          - canaveral_network::tests::renewed_reservation_after_reboot_restores_only_the_empty_bridge
+          - canaveral_network::tests::reboot_recovery_requires_the_original_routed_slice_and_respects_cleanup
+          - canaveral_network::tests::same_boot_loss_and_newer_authority_never_restore_a_generation
       - job: core/project-network-native
         tests: [project_network_native::single_node_project_packets]
   - capabilities:
@@ -16256,6 +16260,9 @@ coverage:
           - canaverald::storage_host::local::service::tests::writer_is_fenced_by_node_incarnation_permit_and_committed_epoch
           - canaverald::storage_host::local::service::tests::stale_cleanup_cannot_unmount_a_new_writer
           - canaverald::storage_host::local::service::tests::a_replayed_attach_cannot_mint_a_second_writer_handle
+          - canaverald::storage_host::local::service::tests::lost_handle_waits_for_exclusive_disk_and_runtime_stop_then_preserves_data
+          - canaverald::storage_host::local::service::tests::lost_handle_needs_a_matching_acknowledged_path_and_stop_proof
+          - canaverald::storage_host::local::service::tests::restarted_writer_requires_the_exact_prior_detach_receipt
           - canaverald::storage_host::local::service::filesystem::tests::initialized_filesystem_is_reused_and_never_reformatted
           - canaverald::storage_host::local::service::filesystem::tests::matching_ext2_is_neither_accepted_nor_reformatted
           - canaverald::storage_host::local::service::filesystem::tests::failed_format_and_unmarked_data_are_held
