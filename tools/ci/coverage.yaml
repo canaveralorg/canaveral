@@ -16242,7 +16242,12 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald::storage_host::member::disk::tests::recovery_restarts_at_the_first_page_when_the_floor_revision_changes
+          - canaverald::storage_host::member::writer::tests::held_writer_advances_only_the_read_cursor
           - canaverald-bin::node_enrolment::control::tests::enrolled_host_provisions_its_pin_over_mtls_and_replays_a_lost_report
+          - canaverald-bin::node_enrolment::control::tests::enrolled_writer_blocks_launch_until_attachment_and_release_until_stop
+      - job: core/host-executor-native
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_tests::host_executor_native::enrolled_container_reopens_its_managed_volume_after_exit
   - capabilities:
       - feature:service-local-volume-writer-lifecycle
     checks:

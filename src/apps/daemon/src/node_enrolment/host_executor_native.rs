@@ -222,6 +222,10 @@ fn tool(path: PathBuf) -> serde_json::Value {
 }
 
 fn setup_worker(root: &Path, private: &Path, project: ProjectScope) -> PathBuf {
+    configure_worker(root, private, project, false)
+}
+
+fn configure_worker(root: &Path, private: &Path, project: ProjectScope, managed: bool) -> PathBuf {
     let path = private.join("host-worker.json");
     let bin = |name| tool(root.join("bin").join(name));
     let system = |name: &str| {
@@ -234,7 +238,7 @@ fn setup_worker(root: &Path, private: &Path, project: ProjectScope) -> PathBuf {
             String::from_utf8(output.stdout).unwrap().trim(),
         ))
     };
-    let config = serde_json::json!({
+    let mut config = serde_json::json!({
         "organisation": project.organisation_id,
         "runtimeRoot": private.join("runtime"),
         "networkRoot": private.join("network"),
@@ -249,6 +253,14 @@ fn setup_worker(root: &Path, private: &Path, project: ProjectScope) -> PathBuf {
         "ip": system("ip"), "nsenter": system("nsenter"), "nft": system("nft"),
         "conntrack": system("conntrack"),
     });
+    if managed {
+        let disks = private.join("disks");
+        private_file::private_state_dir(&disks).unwrap();
+        config["volumeRoot"] = serde_json::json!(disks);
+        config["volumeMount"] = serde_json::json!({
+            "root": root.join("service-mounts"), "mkfs": system("mke2fs"),
+        });
+    }
     save(&path, &config, false).unwrap();
     path
 }
@@ -434,6 +446,16 @@ fn server_cgroup(root: &Path) -> PathBuf {
 #[tokio::test]
 #[ignore = "requires the prepared Linux host executor fixture"]
 async fn enrolled_container_stops_when_its_control_grants_end() {
+    run(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the prepared Linux host executor fixture and a private mount root"]
+async fn enrolled_container_reopens_its_managed_volume_after_exit() {
+    run(true).await;
+}
+
+async fn run(managed: bool) {
     use tracing_subscriber::{filter::LevelFilter, layer::SubscriberExt, util::SubscriberInitExt};
     let targets = tracing_subscriber::filter::Targets::new()
         .with_default(LevelFilter::WARN)
@@ -452,8 +474,8 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
             .unwrap();
         return;
     }
-    // The node is reconfigured to Container only, dedicated to this test's
-    // organisation, so it must not hold the renewal fixture's protected VM.
+    // Both cases start with a private controller and no protected VM.
+    // Volume work needs a distinct, host-only enrolled peer.
     let fixture = RenewalFixture::start_without_vm().await;
     let endpoint = fixture.listener.local_addr().unwrap();
     let controller = fixture.subject.actor();
@@ -519,31 +541,50 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
         .unwrap()
         .try_into()
         .unwrap();
-    mesh::IdentityFile::open_or_create(&daemon, fixture.subject, Some(mesh_key)).unwrap();
-    let state = MemberState::bootstrap(
-        &daemon,
-        fixture.subject,
-        &STANDARD.encode(fixture.key.serialize_der()),
-        fixture.checkpoint.clone(),
-    )
-    .await
-    .unwrap();
+    let state = if managed {
+        let inventory = canaverald::inventory(&daemon, true).await.unwrap();
+        let (key, issued) = tests::enrol_host(
+            &fixture.store,
+            fixture.operator,
+            &inventory,
+            endpoint,
+            std::slice::from_ref(&fixture.authority.certificate),
+            mesh_public_key,
+            (HostRole::Container, None),
+        )
+        .await;
+        assert_ne!(issued.subject.node_id, controller.node_id);
+        mesh::IdentityFile::open_or_create(&daemon, issued.subject, Some(mesh_key)).unwrap();
+        MemberState::enrolled_fixture(&daemon, &key, issued, &fixture.checkpoint, vec![endpoint])
+    } else {
+        mesh::IdentityFile::open_or_create(&daemon, fixture.subject, Some(mesh_key)).unwrap();
+        MemberState::bootstrap(
+            &daemon,
+            fixture.subject,
+            &STANDARD.encode(fixture.key.serialize_der()),
+            fixture.checkpoint.clone(),
+        )
+        .await
+        .unwrap()
+    };
     let (subject, key) = state.local_identity().unwrap();
-    assert_eq!(subject, fixture.subject);
     assert_eq!(state.verified_checkpoint().unwrap(), &fixture.checkpoint);
-    propose(
-        fixture.store.as_ref(),
-        None,
-        Actor::Node(controller),
-        Mutation::ReportInventory {
-            node_id: subject.node_id,
-            incarnation: subject.incarnation,
-            inventory: canaverald::inventory(&daemon, true).await.unwrap(),
-        },
-        None,
-    )
-    .await
-    .unwrap();
+    if !managed {
+        assert_eq!(subject, fixture.subject);
+        propose(
+            fixture.store.as_ref(),
+            None,
+            Actor::Node(controller),
+            Mutation::ReportInventory {
+                node_id: subject.node_id,
+                incarnation: subject.incarnation,
+                inventory: canaverald::inventory(&daemon, true).await.unwrap(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    }
     let project = ProjectScope {
         organisation_id: Uuid::from_u128(1),
         project_id: Uuid::new_v4(),
@@ -579,6 +620,8 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
         .version;
     let image_id = Uuid::new_v4();
     let client_image = Uuid::new_v4();
+    const VOLUME_BYTES: u64 = 16 << 20;
+    let volume = managed.then(|| volume_object(project, Uuid::new_v4()));
     for (mutation, if_match) in [
         (
             Mutation::CreateOrganisation {
@@ -594,10 +637,15 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
                 node: subject.actor(),
                 name: None,
                 roles: Some(NodeRoles {
-                    control: true,
-                    host: [HostRole::Container].into(),
+                    control: !managed,
+                    host: if managed {
+                        [HostRole::Container, HostRole::Volume].into()
+                    } else {
+                        [HostRole::Container].into()
+                    },
                 }),
                 budgets: Some(NodeBudgets {
+                    volume_bytes: if managed { VOLUME_BYTES } else { 0 },
                     permanent: Resources {
                         cpu_millicores: resources.cpu_millicores * 4,
                         memory_bytes: resources.memory_bytes * 4,
@@ -638,18 +686,28 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
                                 name: "http".into(),
                                 port: 8080,
                             }],
-                            health_check: Some(HealthCheck {
+                            health_check: (!managed).then_some(HealthCheck {
                                 port: "http".into(),
                                 interval_seconds: 5,
                                 timeout_seconds: 1,
                                 success_threshold: 2,
                                 failure_threshold: 1,
                             }),
-                            restart_policy: RestartPolicy::Never,
-                            volumes: vec![],
+                            restart_policy: if managed {
+                                RestartPolicy::OnFailure
+                            } else {
+                                RestartPolicy::Never
+                            },
+                            volumes: volume
+                                .into_iter()
+                                .map(|pin| ServiceVolumeRef {
+                                    id: pin.id,
+                                    destination: Some("/data".into()),
+                                })
+                                .collect(),
                             secrets: vec![],
-                            command: None,
-                            args: None,
+                            command: managed.then(|| vec!["/hello".into()]),
+                            args: managed.then(|| vec!["persist".into()]),
                         }],
                     }),
                 }),
@@ -657,6 +715,28 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
             None,
         ),
     ] {
+        if let (Some(pin), Mutation::CreatePermanent { .. }) = (volume, &mutation) {
+            propose(
+                fixture.store.as_ref(),
+                None,
+                fixture.operator,
+                Mutation::CreateVolume {
+                    object: pin,
+                    spec: VolumeSpec {
+                        size_bytes: VOLUME_BYTES,
+                        placement: VolumePlacement::Local {
+                            node_id: subject.node_id,
+                        },
+                    },
+                },
+                Some(Operation {
+                    id: Uuid::new_v4(),
+                    fingerprint: Fingerprint::of(b"fixture volume"),
+                }),
+            )
+            .await
+            .unwrap();
+        }
         let operation = Some(Operation {
             id: Uuid::new_v4(),
             fingerprint: Fingerprint::of(&serde_json::to_vec(&mutation).unwrap()),
@@ -677,21 +757,30 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
             "{result:?}"
         );
     }
-    member::contact_mesh(
-        &state,
-        &key,
-        mesh::Request {
-            nonce: Uuid::new_v4(),
-            public_key: mesh_public_key,
-            endpoint: "192.0.2.33:51820".parse().unwrap(),
-            publish_new_key: true,
-            previous_public: None,
-            floor: None,
-            applied: None,
-        },
-    )
+    // The listener refreshes its TLS view after the host joins. Retry
+    // transport setup only, never a control rejection.
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let request = mesh::Request {
+                nonce: Uuid::new_v4(),
+                public_key: mesh_public_key,
+                endpoint: "192.0.2.33:51820".parse().unwrap(),
+                publish_new_key: true,
+                previous_public: None,
+                floor: None,
+                applied: None,
+            };
+            match member::contact_mesh(&state, &key, request).await {
+                Ok(_) => break,
+                Err(Failure::Network) if managed => {
+                    tokio::time::sleep(Duration::from_millis(100)).await
+                }
+                Err(err) => panic!("test member mesh publication failed: {err:?}"),
+            }
+        }
+    })
     .await
-    .unwrap();
+    .expect("TLS snapshot did not observe the enrolled host");
 
     let ca = std::fs::read(root.join("registry-ca.pem")).unwrap();
     let catalogue = local.path().join("imports.json");
@@ -720,6 +809,149 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
         after: None,
     };
     let mut planner = crate::remote_placement::PlacementReconciler::new(controller);
+    if let Some(pin) = volume {
+        use canaverald::container_output::{Read, Slot, Tail};
+        let config = configure_worker(&root, local.path(), project, true);
+        let mut host_member = placement::Member::open(&daemon, subject).unwrap();
+        let queue = executor::Queue::open(queue_path.clone(), subject).unwrap();
+        let control = Arc::new(executor::FixtureControl::default());
+        let finish = FinishWorker(control.clone());
+        let worker = tokio::task::spawn_blocking(move || {
+            executor::Worker::run_fixture(daemon, queue_path, config, ca, control)
+        });
+        let mut exited = Vec::new();
+        let mut copy_id = None;
+        let mut last = None;
+        let observed = std::cell::Cell::new(None);
+        let mut exchange = |request, probe| {
+            let (state, key, observed) = (&state, &key, &observed);
+            async move {
+                let reply = contact_placement(state, key, request, probe).await?;
+                if let placement::Reply::Reported { progress, .. } = &reply {
+                    observed.set(Some(*progress));
+                }
+                Ok(reply)
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(120), async {
+            loop {
+                assert!(!worker.is_finished(), "managed volume worker stopped");
+                let passed = host_member
+                    .pass(&probe, Some(&queue), &mut exchange)
+                    .await
+                    .is_ok();
+                planner
+                    .step(&fixture.store, true, Some(&imports), None)
+                    .await
+                    .unwrap();
+                // Before allocation only control can observe the empty slot.
+                let view = fixture
+                    .store
+                    .read(Query {
+                        actor: Actor::Node(controller),
+                        at: 0,
+                        kind: QueryKind::VolumeCopy { object: pin },
+                    })
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .value;
+                if let View::VolumeCopy {
+                    copy: Some(copy), ..
+                } = view
+                {
+                    assert_eq!(*copy_id.get_or_insert(copy.id), copy.id);
+                    assert_eq!(copy.node, subject.actor());
+                    let phase = (
+                        copy.provisioned,
+                        copy.epoch,
+                        copy.attachment.map(|a| (a.work.permit.id, a.attached)),
+                        copy.dispatch.map(|d| d.operation),
+                    );
+                    if last != Some(phase) {
+                        println!("managed volume phase {phase:?}");
+                        last = Some(phase);
+                    }
+                    if let Some(progress) = observed.take() {
+                        let work = progress.work;
+                        assert_eq!(work.object, object);
+                        assert_eq!(work.node(), subject.actor());
+                        match progress.result {
+                            RemoteResult::Accepted | RemoteResult::Started => {
+                                assert!(copy
+                                    .attachment
+                                    .is_some_and(|a| a.attached && a.work == work));
+                            }
+                            RemoteResult::Exited {
+                                container: 0,
+                                exit_status,
+                            } if !exited.contains(&work) => {
+                                assert_eq!(exit_status, if exited.is_empty() { 42 } else { 0 });
+                                assert!(exited.len() < 2);
+                                exited.push(work);
+                                println!(
+                                    "managed volume exit {exit_status} on permit {}",
+                                    work.permit.id
+                                );
+                            }
+                            RemoteResult::Refused { .. } => {
+                                panic!("worker refused the mounted service")
+                            }
+                            _ => {}
+                        }
+                    }
+                    if exited.len() == 2 && copy.attachment.is_none() && copy.dispatch.is_none() {
+                        assert_eq!(copy.observed_bytes, Some(VOLUME_BYTES));
+                        break;
+                    }
+                }
+                tokio::time::sleep(host_member.next_pause(passed)).await;
+            }
+        })
+        .await
+        .expect("service did not restart, reread the marker and release its writer");
+        assert_ne!(exited[0].permit.id, exited[1].permit.id);
+        let slot = Slot {
+            object,
+            generation: exited[1].generation(),
+            replica: 0,
+            reservation_revision: exited[1].permit.reservation_revision.unwrap(),
+        };
+        let mut tails = output_relay
+            .read(
+                subject.actor(),
+                vec![Read {
+                    slot,
+                    prefer_exit: true,
+                }],
+            )
+            .await
+            .unwrap();
+        let Some(Tail::Exited { members }) = tails.pop() else {
+            panic!("missing managed volume exit log")
+        };
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].stdout.text, "fixture-volume-marker\n");
+        assert_eq!(
+            std::fs::read_dir(root.join("service-mounts"))
+                .unwrap()
+                .count(),
+            0
+        );
+        drop(finish);
+        tokio::time::timeout(Duration::from_secs(15), worker)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(owned_tasks(&root).lines().skip(1).count(), 0);
+        drop(stop);
+        server.await.unwrap();
+        clock_worker.abort();
+        println!("enrolled host recovered the marker on one managed copy with two permits");
+        return;
+    }
+
     let dispatch = tokio::time::timeout(DEADLINE, async {
         loop {
             let response = contact_placement(&state, &key, poll(), probe.clone()).await;

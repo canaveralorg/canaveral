@@ -4043,6 +4043,7 @@ mod tests {
         Service,
         Registry,
         LocalVolume,
+        VolumeWriter,
     }
 
     #[tokio::test]
@@ -4050,8 +4051,16 @@ mod tests {
         remote_placement_fixture(PlacementCase::LocalVolume).await;
     }
 
+    #[tokio::test]
+    async fn enrolled_writer_blocks_launch_until_attachment_and_release_until_stop() {
+        remote_placement_fixture(PlacementCase::VolumeWriter).await;
+    }
+
     async fn remote_placement_fixture(case: PlacementCase) {
-        let volume_test = matches!(case, PlacementCase::LocalVolume);
+        let volume_test = matches!(
+            case,
+            PlacementCase::LocalVolume | PlacementCase::VolumeWriter
+        );
         let registry_test = matches!(case, PlacementCase::Registry);
         use crate::node_enrolment::member::{contact_placement, MemberState};
         use crate::remote_placement::{boot_time, submit, PlacementReconciler};
@@ -4359,9 +4368,32 @@ mod tests {
                 controller,
                 second.subject.actor(),
                 (object, spec, images),
-                rpc,
+                &rpc,
             )
             .await;
+            if matches!(case, PlacementCase::VolumeWriter) {
+                let ready = async || {
+                    let (key, state) = &peers[1];
+                    let placement::Reply::Dispatch { dispatch, .. } =
+                        contact_placement(state, key, poll(), probe.clone())
+                            .await
+                            .unwrap()
+                    else {
+                        panic!("expected placement response")
+                    };
+                    dispatch.map(|d| d.work)
+                };
+                volume_fixture::writer(
+                    &store,
+                    operator,
+                    controller,
+                    second.subject.actor(),
+                    object,
+                    rpc,
+                    ready,
+                )
+                .await;
+            }
             probe_task.abort();
             let _ = probe_task.await;
             let _ = stop.send(());
