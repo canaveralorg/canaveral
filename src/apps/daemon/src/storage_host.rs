@@ -13,6 +13,7 @@
 pub mod fake;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod local;
+pub mod member;
 mod service;
 
 pub use service::{ServiceVolumeAction, ServiceVolumeDriver, ServiceVolumeSlot, ServiceVolumeStep};
@@ -25,14 +26,15 @@ use canaveral_domain::{
     StoreError, Version, View, Volume, VolumeDispatch, VolumeEngineFloor, VolumeEngineState,
     VolumeEvent, VolumeOperation, VolumeRefusal, VolumeReport, VolumeState,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Floors read per page; the domain allows up to 200.
 const FLOOR_PAGE: u16 = 128;
 
 /// The engine effect of one committed dispatch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum VolumeEffect {
     Provision { size_bytes: u64 },
     Grow { size_bytes: u64 },
@@ -41,7 +43,8 @@ pub enum VolumeEffect {
 }
 
 /// One engine call, taken unchanged from a committed dispatch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VolumeCall {
     /// The node's committed operation sequence.
     pub operation_id: Version,
@@ -247,14 +250,7 @@ impl<D: VolumeDriver> StorageHost<D> {
         store: &impl Store,
         kind: QueryKind,
     ) -> HostResult<Result<View, ErrorCode>> {
-        Ok(store
-            .read(Query {
-                actor: Actor::Node(self.node),
-                at: 0,
-                kind,
-            })
-            .await?
-            .map(|versioned| versioned.value))
+        VolumeAuthority { node: self.node }.read(store, kind).await
     }
 
     async fn propose(
@@ -264,17 +260,9 @@ impl<D: VolumeDriver> StorageHost<D> {
         if_match: Option<Version>,
         salt: impl Serialize,
     ) -> HostResult<Applied> {
-        let operation = operation(&(self.node, salt, &mutation));
-        let Outcome::V1(applied) = store
-            .propose(Command::V2(CommandV2 {
-                actor: Actor::Node(self.node),
-                at: 0,
-                if_match,
-                operation: Some(operation),
-                mutation,
-            }))
-            .await?;
-        Ok(applied)
+        VolumeAuthority { node: self.node }
+            .propose(store, mutation, if_match, salt)
+            .await
     }
 
     /// Discover a pending local pin when this node also runs control. Keep
@@ -315,38 +303,9 @@ impl<D: VolumeDriver> StorageHost<D> {
         store: &impl Store,
         object: Object,
     ) -> HostResult<StorageStep> {
-        let plan = match self.read(store, QueryKind::PlanVolume { object }).await? {
-            Ok(View::VolumeAllocation(plan)) => plan,
-            Ok(_) => return Err(StoreError::Corrupt.into()),
-            Err(ErrorCode::NotFound) => return Ok(StorageStep::Gone),
-            Err(code) => return Ok(StorageStep::Rejected(code)),
-        };
-        let Some(plan) = plan else {
-            return Ok(StorageStep::Unallocated);
-        };
-        if plan.node != self.node {
-            return Ok(StorageStep::Elsewhere);
-        }
-        let copy = Uuid::new_v4();
-        let mutation = Mutation::AllocateVolume {
-            object,
-            copy_id: copy,
-            node: plan.node,
-            expected_ledger: plan.ledger_revision,
-        };
-        Ok(
-            match self
-                .propose(store, mutation, Some(plan.volume_version), ())
-                .await?
-            {
-                Applied::Resource(_) => StorageStep::Allocated { copy },
-                Applied::Rejected(code) => StorageStep::Rejected(code),
-                Applied::PermanentVersionConflict { .. } => {
-                    StorageStep::Rejected(ErrorCode::VersionConflict)
-                }
-                _ => return Err(StoreError::Corrupt.into()),
-            },
-        )
+        VolumeAuthority { node: self.node }
+            .allocate(store, object, self.node)
+            .await
     }
 
     /// Read every page of this node's committed floors at one revision.
@@ -426,11 +385,138 @@ impl<D: VolumeDriver> StorageHost<D> {
 
     /// Advance one volume by at most one engine call.
     pub async fn step(&mut self, store: &impl Store, object: Object) -> HostResult<StorageStep> {
-        let (volume, copy) = match self.read(store, QueryKind::VolumeCopy { object }).await? {
-            Ok(View::VolumeCopy { volume, copy }) => (volume, copy),
+        let owner = VolumeAuthority { node: self.node };
+        let candidate = match owner.detached(store, object).await? {
+            Ok(candidate) => candidate,
+            Err(step) => return Ok(step),
+        };
+        // Open before committing a dispatch, so a root that is behind its
+        // floors holds the copy without an outstanding dispatch.
+        if let Some(held) = self.prepare(store).await? {
+            return Ok(held);
+        }
+        let job = match owner.dispatch(store, candidate).await? {
+            Ok(job) => job,
+            Err(step) => return Ok(step),
+        };
+        let event = match self.driver.call(job.call, job.floor) {
+            Ok(event) => event,
+            Err(fault) => {
+                self.open = false;
+                return Ok(StorageStep::Held(VolumeHold::Fault(fault)));
+            }
+        };
+        owner.report(store, job, event).await
+    }
+}
+
+// Store operations always run as the owner of the step. The controller
+// chooses and reserves a pin. Only the assigned host can begin or report
+// engine work. Neither path takes a writer grant.
+struct VolumeAuthority {
+    node: NodeActor,
+}
+
+struct Detached {
+    object: Object,
+    volume: Box<Volume>,
+    copy: Copy,
+}
+
+struct Pending {
+    object: Object,
+    dispatch: VolumeDispatch,
+    sequence: Version,
+    call: VolumeCall,
+    floor: VolumeEngineFloor,
+}
+
+impl VolumeAuthority {
+    async fn read(
+        &self,
+        store: &impl Store,
+        kind: QueryKind,
+    ) -> HostResult<Result<View, ErrorCode>> {
+        Ok(store
+            .read(Query {
+                actor: Actor::Node(self.node),
+                at: 0,
+                kind,
+            })
+            .await?
+            .map(|versioned| versioned.value))
+    }
+
+    async fn propose(
+        &self,
+        store: &impl Store,
+        mutation: Mutation,
+        if_match: Option<Version>,
+        salt: impl Serialize,
+    ) -> HostResult<Applied> {
+        let operation = operation(&(self.node, salt, &mutation));
+        let Outcome::V1(applied) = store
+            .propose(Command::V2(CommandV2 {
+                actor: Actor::Node(self.node),
+                at: 0,
+                if_match,
+                operation: Some(operation),
+                mutation,
+            }))
+            .await?;
+        Ok(applied)
+    }
+
+    async fn allocate(
+        &self,
+        store: &impl Store,
+        object: Object,
+        target: NodeActor,
+    ) -> HostResult<StorageStep> {
+        let plan = match self.read(store, QueryKind::PlanVolume { object }).await? {
+            Ok(View::VolumeAllocation(plan)) => plan,
             Ok(_) => return Err(StoreError::Corrupt.into()),
             Err(ErrorCode::NotFound) => return Ok(StorageStep::Gone),
             Err(code) => return Ok(StorageStep::Rejected(code)),
+        };
+        let Some(plan) = plan else {
+            return Ok(StorageStep::Unallocated);
+        };
+        if plan.node != target {
+            return Ok(StorageStep::Elsewhere);
+        }
+        let copy = Uuid::new_v4();
+        let mutation = Mutation::AllocateVolume {
+            object,
+            copy_id: copy,
+            node: plan.node,
+            expected_ledger: plan.ledger_revision,
+        };
+        Ok(
+            match self
+                .propose(store, mutation, Some(plan.volume_version), ())
+                .await?
+            {
+                Applied::Resource(_) => StorageStep::Allocated { copy },
+                Applied::Rejected(code) => StorageStep::Rejected(code),
+                Applied::PermanentVersionConflict { .. } => {
+                    StorageStep::Rejected(ErrorCode::VersionConflict)
+                }
+                _ => return Err(StoreError::Corrupt.into()),
+            },
+        )
+    }
+
+    async fn detached(
+        &self,
+        store: &impl Store,
+        object: Object,
+    ) -> HostResult<Result<Detached, StorageStep>> {
+        let (volume, copy) = match self.read(store, QueryKind::VolumeCopy { object }).await? {
+            Ok(View::VolumeCopy { volume, copy }) => (volume, copy),
+            Ok(_) => return Err(StoreError::Corrupt.into()),
+            Err(ErrorCode::NotFound) => return Ok(Err(StorageStep::Gone)),
+            Err(code) => return Ok(Err(StorageStep::Rejected(code))),
         };
         let Some(copy) = copy.map(|copy| Copy {
             id: copy.id,
@@ -447,34 +533,46 @@ impl<D: VolumeDriver> StorageHost<D> {
             attached: copy.attachment.is_some(),
             dispatch: copy.dispatch,
         }) else {
-            return Ok(StorageStep::Unallocated);
+            return Ok(Err(StorageStep::Unallocated));
         };
         if copy.node != self.node {
-            return Ok(StorageStep::Elsewhere);
+            return Ok(Err(StorageStep::Elsewhere));
         }
         if copy.stale {
-            return Ok(StorageStep::Held(VolumeHold::Stale));
+            return Ok(Err(StorageStep::Held(VolumeHold::Stale)));
         }
         // An outstanding observation can coexist with a writer grant.
         // Leave even its replay to the consumer adapter.
         if copy.attached {
-            return Ok(StorageStep::Held(VolumeHold::Attachment));
+            return Ok(Err(StorageStep::Held(VolumeHold::Attachment)));
         }
         if copy.provisioned && copy.answered_epoch.is_none() {
-            return Ok(StorageStep::Held(VolumeHold::Floor));
+            return Ok(Err(StorageStep::Held(VolumeHold::Floor)));
         }
-        // Open before committing a dispatch, so a root that is behind its
-        // floors holds the copy without an outstanding dispatch.
-        if let Some(held) = self.prepare(store).await? {
-            return Ok(held);
-        }
+        Ok(Ok(Detached {
+            object,
+            volume,
+            copy,
+        }))
+    }
+
+    async fn dispatch(
+        &self,
+        store: &impl Store,
+        candidate: Detached,
+    ) -> HostResult<Result<Pending, StorageStep>> {
+        let Detached {
+            object,
+            volume,
+            copy,
+        } = candidate;
         let dispatch = match copy.dispatch {
             Some(dispatch) => dispatch,
             None => {
                 let operation = match next(&volume, &copy) {
                     Ok(Some(operation)) => operation,
-                    Ok(None) => return Ok(StorageStep::Idle),
-                    Err(hold) => return Ok(StorageStep::Held(hold)),
+                    Ok(None) => return Ok(Err(StorageStep::Idle)),
+                    Err(hold) => return Ok(Err(StorageStep::Held(hold))),
                 };
                 let mutation = Mutation::BeginVolumeOperation {
                     object,
@@ -485,13 +583,13 @@ impl<D: VolumeDriver> StorageHost<D> {
                 };
                 match self.propose(store, mutation, None, Uuid::new_v4()).await? {
                     Applied::VolumeDispatch(dispatch) => dispatch,
-                    Applied::Rejected(code) => return Ok(StorageStep::Rejected(code)),
+                    Applied::Rejected(code) => return Ok(Err(StorageStep::Rejected(code))),
                     _ => return Err(StoreError::Corrupt.into()),
                 }
             }
         };
         let Some(effect) = effect(&dispatch) else {
-            return Ok(StorageStep::Held(VolumeHold::Attachment));
+            return Ok(Err(StorageStep::Held(VolumeHold::Attachment)));
         };
         let volume_id = volume_engine_id(object);
         let floor = match self
@@ -500,7 +598,7 @@ impl<D: VolumeDriver> StorageHost<D> {
         {
             Ok(View::VolumeEngineFloor(floor)) => floor,
             Ok(_) => return Err(StoreError::Corrupt.into()),
-            Err(code) => return Ok(StorageStep::Rejected(code)),
+            Err(code) => return Ok(Err(StorageStep::Rejected(code))),
         };
         let Some(floor) = floor.filter(|floor| {
             floor.copy_id == copy.id
@@ -508,7 +606,7 @@ impl<D: VolumeDriver> StorageHost<D> {
                 && floor.epoch == dispatch.epoch
                 && !floor.deleted
         }) else {
-            return Ok(StorageStep::Held(VolumeHold::Floor));
+            return Ok(Err(StorageStep::Held(VolumeHold::Floor)));
         };
         let call = VolumeCall {
             operation_id: dispatch.operation_id,
@@ -519,16 +617,34 @@ impl<D: VolumeDriver> StorageHost<D> {
             consumer: dispatch.engine_consumer,
             effect,
         };
-        let event = match self.driver.call(call, floor) {
-            Ok(event) => event,
-            Err(fault) => {
-                self.open = false;
-                return Ok(StorageStep::Held(VolumeHold::Fault(fault)));
-            }
-        };
+        Ok(Ok(Pending {
+            object,
+            dispatch,
+            sequence: copy
+                .observed_sequence
+                .checked_add(1)
+                .ok_or(StoreError::Corrupt)?,
+            call,
+            floor,
+        }))
+    }
+
+    async fn report(
+        &self,
+        store: &impl Store,
+        job: Pending,
+        event: VolumeEvent,
+    ) -> HostResult<StorageStep> {
+        let Pending {
+            object,
+            dispatch,
+            sequence,
+            call,
+            floor,
+        } = job;
         // A refusal is not proof of deletion. Preserve this dispatch so
         // repeated steps cannot fill the journal with fresh failed deletes.
-        if effect == VolumeEffect::Delete {
+        if call.effect == VolumeEffect::Delete {
             if let VolumeEvent::Refused { reason } = event {
                 return Ok(StorageStep::Held(VolumeHold::Refused(reason)));
             }
@@ -549,10 +665,10 @@ impl<D: VolumeDriver> StorageHost<D> {
         }
         let report = VolumeReport {
             operation_id: dispatch.operation_id,
-            copy_id: copy.id,
+            copy_id: call.copy,
             generation: dispatch.generation,
             epoch: dispatch.epoch,
-            sequence: copy.observed_sequence + 1,
+            sequence,
             consumer: dispatch.consumer,
             event,
         };

@@ -60,6 +60,8 @@ pub mod storage_host;
 #[cfg(not(feature = "testing"))]
 #[allow(dead_code, unreachable_pub, unused_imports)]
 mod storage_host;
+#[doc(hidden)]
+pub use storage_host::member as member_volumes;
 mod transport;
 mod watch;
 #[cfg(feature = "testing")]
