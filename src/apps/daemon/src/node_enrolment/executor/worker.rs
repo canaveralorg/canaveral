@@ -18,6 +18,7 @@ use std::{
 mod driver;
 mod ingress;
 mod routed;
+mod volumes;
 use driver::{ContainerDriver, Phase};
 use recovery::{ArmedDeadline, NaturalExit};
 
@@ -73,6 +74,8 @@ impl LaunchClock {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Settings {
     organisation: Uuid,
+    // Absent on workers without a separately provisioned private root.
+    volume_root: Option<PathBuf>,
     runtime_root: PathBuf,
     network_root: PathBuf,
     registry_staging: PathBuf,
@@ -695,6 +698,7 @@ struct Reaper {
     recovery_after: u64,
     recovery: Option<std::thread::JoinHandle<()>>,
     network_sweep: routed::Sweep,
+    volumes: volumes::Sweep,
     namespace: NamespaceRetirement,
 }
 
@@ -760,11 +764,13 @@ impl Host {
                 next_scan = std::time::Instant::now() + Duration::from_millis(250);
             }
             reaper.network_sweep.poll(self, stopping)?;
+            reaper.volumes.poll(self, stopping)?;
             if stopping
                 && jobs.is_empty()
                 && reaper.query.is_none()
                 && reaper.recovery.is_none()
                 && reaper.network_sweep.idle()
+                && reaper.volumes.idle()
             {
                 // A host that stops idle, such as one drained before its
                 // removal, does not wait out the settle period.

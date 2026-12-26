@@ -157,6 +157,15 @@ pub enum QueryKind {
     LocalVolumeCandidate {
         cursor: Option<LocalVolumeCursor>,
     },
+    /// Control checks a connected worker and walks only its dedicated tenant.
+    /// The cursor and object stay on control.
+    EnrolledVolumeCandidate {
+        host: crate::NodeActor,
+        enrolment_key: String,
+        organisation_id: Uuid,
+        time: crate::PlacementTime,
+        cursor: Option<LocalVolumeCursor>,
+    },
     PlanVolume {
         object: Object,
     },

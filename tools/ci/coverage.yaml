@@ -11897,6 +11897,7 @@ coverage:
   - capabilities:
       - command:AllocateVolume
       - query:LocalVolumeCandidate
+      - query:EnrolledVolumeCandidate
       - query:PlanVolume
       - error:volume_contribution
       - feature:volume-copy-occupancy
@@ -11904,6 +11905,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::storage_tests::local_volume_discovery_requires_current_control_and_skips_assigned_copies
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::the_controller_must_find_a_local_pin_to_a_host_only_member
           - canaveral_domain::apply::cluster_tests::storage_tests::volume_plans_reserve_against_revisions_and_keep_fenced_copy_bytes
           - canaveral_domain::apply::cluster_tests::storage_tests::a_stale_expected_ledger_changes_nothing
   - capabilities:
@@ -16234,6 +16236,13 @@ coverage:
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::volume_cleanup::refused_launch_keeps_the_permit_until_its_volume_detaches
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::volume_cleanup::withdrawn_offer_keeps_the_permit_until_its_volume_detaches
 
+  - capabilities:
+      - feature:enrolled-host-local-volume
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::storage_host::member::disk::tests::recovery_restarts_at_the_first_page_when_the_floor_revision_changes
+          - canaverald-bin::node_enrolment::control::tests::enrolled_host_provisions_its_pin_over_mtls_and_replays_a_lost_report
   - capabilities:
       - feature:service-local-volume-writer-lifecycle
     checks:

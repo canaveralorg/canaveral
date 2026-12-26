@@ -15,13 +15,7 @@ use std::{
 };
 use tokio::{sync::watch, time::MissedTickBehavior};
 
-// Engine journal bounds and the domain's per-volume ceiling. The project
-// quota and the node's committed ledger still decide every reservation.
-const LIMITS: canaveral_volume::Limits = canaveral_volume::Limits {
-    max_volumes: 4096,
-    max_receipts: 32768,
-    max_logical_bytes: 1 << 40,
-};
+use crate::storage_host::local::LIMITS;
 
 async fn enabled(store: &impl Store, actor: NodeActor) -> bool {
     let query = Query {

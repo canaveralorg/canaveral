@@ -25,6 +25,14 @@ pub struct LocalVolumeDriver {
     engine: Option<LocalVolumes>,
 }
 
+// Engine journal bounds and the domain's per-volume ceiling. The project
+// quota and the node's committed ledger still decide every reservation.
+pub(crate) const LIMITS: canaveral_volume::Limits = canaveral_volume::Limits {
+    max_volumes: 4096,
+    max_receipts: 32768,
+    max_logical_bytes: 1 << 40,
+};
+
 impl LocalVolumeDriver {
     /// The engine opens at the first [`VolumeDriver::open`], with committed
     /// floors.

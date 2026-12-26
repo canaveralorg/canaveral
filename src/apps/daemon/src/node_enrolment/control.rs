@@ -961,6 +961,10 @@ impl Drop for PrefixSlot {
     }
 }
 
+// An advisory cursor per authenticated worker and dedicated organisation.
+// Losing the map only restarts discovery. No store cursor goes to a member.
+type PinCursors = BTreeMap<(Uuid, u64, Uuid), canaveral_domain::LocalVolumeCursor>;
+
 struct Admission {
     joins: std::sync::Mutex<Window>,
     reanchors: std::sync::Mutex<Window>,
@@ -975,6 +979,7 @@ struct Admission {
     ingress: std::sync::Mutex<ingress_control::RefreshWindow>,
     ingress_withdrawals: std::sync::Mutex<MemberWindow>,
     placement_attestations: std::sync::Mutex<BTreeMap<Uuid, MeshPlacementAdmission>>,
+    pins: std::sync::Mutex<PinCursors>,
     store_unavailable: StoreUnavailable,
 }
 
@@ -1104,6 +1109,7 @@ impl Default for Admission {
             ingress: std::sync::Mutex::default(),
             ingress_withdrawals: MemberWindow::new(64).into(),
             placement_attestations: std::sync::Mutex::default(),
+            pins: std::sync::Mutex::default(),
             store_unavailable: StoreUnavailable::default(),
         }
     }
@@ -2244,6 +2250,56 @@ async fn placement_reply(
                 page,
             }
         }
+        placement::Request::Volume {
+            nonce,
+            organisation_id,
+            action,
+        } => {
+            if nonce.is_nil() || organisation_id.is_nil() {
+                return Err(Failure::Api(ErrorCode::InvalidRequest));
+            }
+            let member = canaverald::member_volumes::Member {
+                controller,
+                host: subject.actor(),
+                enrolment_key: &enrolment_key,
+                organisation_id,
+            };
+            let key = (subject.node_id, subject.incarnation, organisation_id);
+            let pins = &services.limits.pins;
+            let mut cursor = pins.lock().expect("volume cursor").get(&key).copied();
+            let advances = matches!(*action, canaverald::member_volumes::Request::Next { .. });
+            let result = member
+                .serve(
+                    store.as_ref(),
+                    *action,
+                    &mut cursor,
+                    || crate::remote_placement::boot_time().map_err(|_| ErrorCode::Unavailable),
+                    || {
+                        if let Some(signal) = services.signal {
+                            signal.notify();
+                        }
+                    },
+                )
+                .await
+                .map_err(Failure::Api)?;
+            if advances {
+                let mut pins = pins.lock().expect("volume cursor");
+                if let Some(next) = cursor {
+                    if pins.len() >= canaveral_mesh::MAX_PEERS && !pins.contains_key(&key) {
+                        pins.clear();
+                    }
+                    pins.insert(key, next);
+                } else {
+                    pins.remove(&key);
+                }
+            }
+            placement::Reply::Volume {
+                nonce,
+                controller,
+                recipient: subject,
+                result: Box::new(result),
+            }
+        }
         placement::Request::FenceFloor { nonce, executions } => {
             if !services.replicated || nonce.is_nil() || executions.len() > 1024 {
                 return Err(Failure::Api(ErrorCode::InvalidRequest));
@@ -3072,6 +3128,7 @@ mod renewal_replication_tests;
 mod tests {
     use super::*;
     use crate::node_enrolment::member::{connect, exchange};
+    mod volume_fixture;
 
     /// The real client against control endpoints that cannot answer: a
     /// dropped path (bound, never accepting, so TCP completes and TLS never
@@ -3974,15 +4031,28 @@ mod tests {
 
     #[tokio::test]
     async fn two_hosts_pull_durable_service_placement_over_mtls() {
-        remote_placement_fixture(false).await;
+        remote_placement_fixture(PlacementCase::Service).await;
     }
 
     #[tokio::test]
     async fn registry_lookup_does_not_delay_placement_or_cleanup() {
-        remote_placement_fixture(true).await;
+        remote_placement_fixture(PlacementCase::Registry).await;
     }
 
-    async fn remote_placement_fixture(registry_test: bool) {
+    enum PlacementCase {
+        Service,
+        Registry,
+        LocalVolume,
+    }
+
+    #[tokio::test]
+    async fn enrolled_host_provisions_its_pin_over_mtls_and_replays_a_lost_report() {
+        remote_placement_fixture(PlacementCase::LocalVolume).await;
+    }
+
+    async fn remote_placement_fixture(case: PlacementCase) {
+        let volume_test = matches!(case, PlacementCase::LocalVolume);
+        let registry_test = matches!(case, PlacementCase::Registry);
         use crate::node_enrolment::member::{contact_placement, MemberState};
         use crate::remote_placement::{boot_time, submit, PlacementReconciler};
         use std::cell::Cell;
@@ -4076,8 +4146,8 @@ mod tests {
                 "service",
             ),
         ] {
-            // The registry regression creates its own two services.
-            if registry_test && label == "service" {
+            // The other cases create their services after the hosts join.
+            if (registry_test || volume_test) && label == "service" {
                 continue;
             }
             assert!(
@@ -4126,8 +4196,12 @@ mod tests {
                         mutation: Mutation::ConfigureNode {
                             node: subject.actor(),
                             name: None,
-                            roles: None,
+                            roles: volume_test.then(|| NodeRoles {
+                                control: false,
+                                host: [HostRole::Container, HostRole::Volume].into(),
+                            }),
                             budgets: Some(NodeBudgets {
+                                volume_bytes: if volume_test { 1 << 20 } else { 0 },
                                 permanent: resources,
                                 ..NodeBudgets::default()
                             }),
@@ -4263,6 +4337,42 @@ mod tests {
             })
             .await
             .expect("TLS snapshot did not observe host");
+        }
+        if volume_test {
+            let peers = hosts
+                .iter()
+                .map(|(key, cert)| {
+                    (
+                        key,
+                        MemberState::placement_fixture(endpoint, trusted[0].clone(), cert.clone()),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let rpc = async |index: usize, tenant: Uuid, action| {
+                let (key, state) = &peers[index];
+                member::volume_exchange(state, key, tenant, action).await
+            };
+            // Pin to the second of two eligible hosts, regardless of ranking.
+            volume_fixture::run(
+                &store,
+                operator,
+                controller,
+                second.subject.actor(),
+                (object, spec, images),
+                rpc,
+            )
+            .await;
+            probe_task.abort();
+            let _ = probe_task.await;
+            let _ = stop.send(());
+            listener.await.unwrap();
+            Arc::try_unwrap(store)
+                .ok()
+                .unwrap()
+                .shutdown()
+                .await
+                .unwrap();
+            return;
         }
         let mut reconciler = PlacementReconciler::new(controller);
         assert!(reconciler.step(&store, false, None, None).await.unwrap());
