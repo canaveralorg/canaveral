@@ -399,7 +399,7 @@ impl Drop for FinishWorker {
     }
 }
 
-fn owned_tasks(root: &Path) -> String {
+fn owned_tasks(root: &Path, project: ProjectScope) -> String {
     let output = std::process::Command::new(root.join("bin/ctr"))
         .arg("--address")
         .arg(root.join("run/containerd.sock"))
@@ -407,7 +407,7 @@ fn owned_tasks(root: &Path) -> String {
             "--timeout",
             "5s",
             "--namespace",
-            "org-00000000000000000000000000000001",
+            &format!("org-{}", project.organisation_id.simple()),
             "tasks",
             "list",
         ])
@@ -417,8 +417,8 @@ fn owned_tasks(root: &Path) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-fn server_cgroup(root: &Path) -> PathBuf {
-    let tasks = owned_tasks(root);
+fn server_cgroup(root: &Path, project: ProjectScope) -> PathBuf {
+    let tasks = owned_tasks(root, project);
     let mut tasks = tasks.lines().skip(1);
     let server = tasks.next().expect("server task");
     assert!(tasks.next().is_none(), "client task still present");
@@ -586,7 +586,9 @@ async fn run(managed: bool) {
         .unwrap();
     }
     let project = ProjectScope {
-        organisation_id: Uuid::from_u128(1),
+        // Each fixture enrolls a different host. A containerd namespace
+        // retains its owner even after all of its tasks are gone.
+        organisation_id: Uuid::from_u128(if managed { 2 } else { 1 }),
         project_id: Uuid::new_v4(),
     };
     let object = Object {
@@ -944,7 +946,7 @@ async fn run(managed: bool) {
             .unwrap()
             .unwrap()
             .unwrap();
-        assert_eq!(owned_tasks(&root).lines().skip(1).count(), 0);
+        assert_eq!(owned_tasks(&root, project).lines().skip(1).count(), 0);
         drop(stop);
         server.await.unwrap();
         clock_worker.abort();
@@ -1092,7 +1094,7 @@ async fn run(managed: bool) {
     })
     .await
     .expect("unaccepted dispatch did not receive a definitive refusal");
-    assert_eq!(owned_tasks(&root).lines().skip(1).count(), 0);
+    assert_eq!(owned_tasks(&root, project).lines().skip(1).count(), 0);
     drop(finish_rejected);
     tokio::time::timeout(Duration::from_secs(8), refused_worker)
         .await
@@ -1572,7 +1574,7 @@ async fn run(managed: bool) {
     );
     println!("server remained attached beyond its first certified horizon");
 
-    let cgroup = server_cgroup(&root);
+    let cgroup = server_cgroup(&root, project);
     let populated = || {
         std::fs::read_to_string(cgroup.join("cgroup.events"))
             .unwrap()
@@ -1863,7 +1865,7 @@ async fn run(managed: bool) {
         assert_eq!(members[0].stderr.text, "fixture: known container stderr\n");
     }
 
-    let cgroup = server_cgroup(&root);
+    let cgroup = server_cgroup(&root, project);
     control.park.store(true, Ordering::Release);
     tokio::time::timeout(Duration::from_secs(8), async {
         while !control.parked.load(Ordering::Acquire) {
