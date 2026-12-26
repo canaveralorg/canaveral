@@ -739,6 +739,22 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
             member_mesh
         });
         let (stop_enrolment, stop_receiver) = tokio::sync::watch::channel(());
+        #[cfg(target_os = "linux")]
+        let volumes = {
+            let stop = stop_receiver.clone();
+            async {
+                if control && host {
+                    bootstrap.node.run_local_volumes(
+                        Arc::clone(&store),
+                        &state,
+                        change_signal.clone(),
+                        stop,
+                    ).await;
+                }
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let volumes = std::future::ready(());
         let output_relay = Arc::clone(&enrolment.output);
         let transport = node_enrolment::listen(
             enrolment,
@@ -906,7 +922,7 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
             let _ = stop_enrolment.send(());
             result
         };
-        let (result, ()) = tokio::join!(run, transport);
+        let (result, (), ()) = tokio::join!(run, transport, volumes);
         result
     }
     .await;

@@ -1,7 +1,7 @@
 //! Composition of the storage host. The local volume engine and
-//! substitutions enter the host through the same storage port. The daemon
-//! startup in `compose/serve.rs` does not start this host: the storage host
-//! adapters stay inactive, so no installed host writes volumes yet.
+//! substitutions enter the host through the same storage port. Linux
+//! control hosts can drive their own detached copies. The service worker
+//! owns the separate attachment and writer lifecycle.
 
 use crate::storage_host::{StorageHost, VolumeDriver};
 use canaveral_domain::NodeActor;
@@ -23,6 +23,10 @@ pub fn local_storage_host(
         crate::storage_host::local::LocalVolumeDriver::new(root, limits),
     )
 }
+
+#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+#[path = "storage_worker.rs"]
+mod worker;
 
 #[cfg(test)]
 #[path = "storage_substitution.rs"]

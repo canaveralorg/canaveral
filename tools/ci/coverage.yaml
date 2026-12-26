@@ -12059,6 +12059,8 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald::storage_host::tests::the_host_never_chooses_attachment_work_and_holds_final_refusals
+          - canaverald::storage_compose::substitution::control_host_provisions_its_pin_and_recovers_the_same_copy_to_grow
+          - canaverald::storage_compose::substitution::control_host_requires_its_current_role_and_a_private_root_before_allocating
           - canaverald::storage_compose::substitution::fake::discover_local_intent_then_provision_after_restart
           - canaverald::storage_compose::substitution::local::discover_local_intent_then_provision_after_restart
           - canaverald::storage_compose::substitution::fake::provision_grow_restart_and_delete
