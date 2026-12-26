@@ -16237,6 +16237,13 @@ coverage:
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::volume_cleanup::withdrawn_offer_keeps_the_permit_until_its_volume_detaches
 
   - capabilities:
+      - feature:enrolled-host-local-volume
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::storage_host::member::disk::tests::recovery_restarts_at_the_first_page_when_the_floor_revision_changes
+          - canaverald-bin::node_enrolment::control::tests::enrolled_host_provisions_its_pin_over_mtls_and_replays_a_lost_report
+  - capabilities:
       - feature:service-local-volume-writer-lifecycle
     checks:
       - job: core/foundation

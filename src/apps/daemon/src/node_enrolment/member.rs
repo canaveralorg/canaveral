@@ -2049,6 +2049,28 @@ pub(super) async fn poll_output(
     Ok(())
 }
 
+// Only a regular placement poll can establish a direct mesh proof. A volume
+// request can use that short-lived grant but cannot issue or refresh one.
+#[cfg(any(test, target_os = "linux"))]
+pub(super) async fn volume_exchange(
+    state: &MemberState,
+    key: &KeyPair,
+    organisation_id: Uuid,
+    action: canaverald::member_volumes::Request,
+) -> Result<canaverald::member_volumes::Reply, ErrorCode> {
+    let (probe, _unused) = mesh::probe_channel();
+    let request = placement::Request::Volume {
+        nonce: Uuid::new_v4(),
+        organisation_id,
+        action: Box::new(action),
+    };
+    match contact_placement(state, key, request, probe).await {
+        Ok(placement::Reply::Volume { result, .. }) => Ok(*result),
+        Err(Failure::Api(code)) => Err(code),
+        _ => Err(ErrorCode::Unavailable),
+    }
+}
+
 pub(super) async fn contact_placement(
     state: &MemberState,
     key: &KeyPair,
@@ -2271,6 +2293,10 @@ async fn exchange_placement(
             placement::Request::NetworkSync { nonce, .. } => Some(*nonce),
             _ => None,
         };
+        let volume = match &request {
+            placement::Request::Volume { nonce, .. } if !nonce.is_nil() => Some(*nonce),
+            _ => None,
+        };
         let poll = match request {
             placement::Request::Poll { nonce, .. } => Some(nonce),
             _ => None,
@@ -2328,6 +2354,20 @@ async fn exchange_placement(
             placement::REPLY_BYTES
         };
         match read_frame(&mut stream, reply_limit).await? {
+            Reply::PlacementV1 {
+                reply:
+                    reply @ placement::Reply::Volume {
+                        nonce,
+                        controller,
+                        recipient,
+                        ..
+                    },
+            } if volume == Some(nonce)
+                && controller == serving
+                && recipient == certificate.subject =>
+            {
+                Ok(reply)
+            }
             Reply::PlacementV1 {
                 reply:
                     reply @ placement::Reply::VmRunning {

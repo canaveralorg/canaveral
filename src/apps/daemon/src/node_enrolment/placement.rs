@@ -93,6 +93,11 @@ pub(super) enum Request {
         nonce: Uuid,
         executions: Vec<Uuid>,
     },
+    Volume {
+        nonce: Uuid,
+        organisation_id: Uuid,
+        action: Box<canaverald::member_volumes::Request>,
+    },
     NetworkSync {
         nonce: Uuid,
         change: Option<NetworkChange>,
@@ -212,6 +217,12 @@ pub(super) enum Reply {
         controller: NodeActor,
         recipient: SubjectId,
         fenced: Vec<Uuid>,
+    },
+    Volume {
+        nonce: Uuid,
+        controller: NodeActor,
+        recipient: SubjectId,
+        result: Box<canaverald::member_volumes::Reply>,
     },
     NetworkSync {
         nonce: Uuid,
@@ -1284,6 +1295,7 @@ mod tests {
                 | Request::ServiceEndpoints { .. }
                 | Request::ProjectEndpoints { .. }
                 | Request::ProjectEndpointsV2 { .. }
+                | Request::Volume { .. }
                 | Request::NetworkSync { .. } => {
                     panic!("unexpected lease request")
                 }
@@ -1363,6 +1375,7 @@ mod tests {
                     | Request::ServiceEndpoints { .. }
                     | Request::ProjectEndpoints { .. }
                     | Request::ProjectEndpointsV2 { .. }
+                    | Request::Volume { .. }
                     | Request::NetworkSync { .. } => {
                         panic!("placement journal fixture received an executor request")
                     }
@@ -1525,6 +1538,7 @@ mod tests {
                 | Request::ServiceEndpoints { .. }
                 | Request::ProjectEndpoints { .. }
                 | Request::ProjectEndpointsV2 { .. }
+                | Request::Volume { .. }
                 | Request::NetworkSync { .. } => {
                     panic!("placement journal fixture received an executor request")
                 }
@@ -1747,6 +1761,7 @@ mod tests {
                 | Request::ServiceEndpoints { .. }
                 | Request::ProjectEndpoints { .. }
                 | Request::ProjectEndpointsV2 { .. }
+                | Request::Volume { .. }
                 | Request::NetworkSync { .. } => {
                     panic!("placement journal fixture received an executor request")
                 }
