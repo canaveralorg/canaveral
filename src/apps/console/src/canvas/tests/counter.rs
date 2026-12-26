@@ -2,7 +2,7 @@
 
 use super::super::{
     Action, BlockId, BlockKind, BlockVisual, ConnectionRequest, Direction, Port, PortType,
-    Provider, Refusal, Registry, SubmissionId, Zoom,
+    Provider, Refusal, Registry, RemovalSubmissionId, SubmissionId, Zoom,
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -18,6 +18,7 @@ pub(super) struct CounterState {
     pub(super) action_override: RefCell<Option<(Action, Answer)>>,
     pub(super) rule_override: RefCell<Option<Answer>>,
     pub(super) submissions: RefCell<Vec<Submission>>,
+    pub(super) removal: RefCell<Option<(RemovalSubmissionId, SubmissionId)>>,
 }
 
 pub(super) struct Counter(Rc<CounterState>);
@@ -79,6 +80,15 @@ impl Provider for Counter {
             request.port.name,
             request.peer_type,
         ));
+        Ok(())
+    }
+
+    fn submit_removal(
+        &self,
+        id: RemovalSubmissionId,
+        original: SubmissionId,
+    ) -> Result<(), Refusal> {
+        self.0.removal.replace(Some((id, original)));
         Ok(())
     }
 }

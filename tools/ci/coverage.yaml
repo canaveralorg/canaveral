@@ -16211,6 +16211,8 @@ coverage:
           - canaveral_console::canvas::tests::invalid_endpoints_and_port_capacity_are_checked_before_drafting
           - canaveral_console::canvas::tests::the_first_provider_refusal_is_preserved_and_absence_refuses_either_end
           - canaveral_console::canvas::tests::every_action_has_its_own_answer_and_missing_answers_disable_it
+          - canaveral_console::canvas::tests::removal::applied_connection_undo_dispatches_only_after_approval_to_its_original_provider
+          - canaveral_console::canvas::tests::removal::changed_removal_permissions_and_provider_failure_keep_applied_line
           - canaveral_console::canvas::tests::committed_moves_undo_in_order_without_changing_connections
           - canaveral_console::canvas::tests::denied_or_invalid_moves_preserve_position_and_undo_history
           - canaveral_console::canvas::tests::revoking_look_blocks_move_and_undo_until_access_returns
