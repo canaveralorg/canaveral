@@ -13248,6 +13248,7 @@ coverage:
       - job: core/project-network
         tests: [canaveral_network::policy::tests::routed_egress_configuration_requires_an_isolated_uplink_and_dns_path]
   - capabilities:
+      - network-command:EnsureAssigned
       - feature:project-network-recovery-after-kernel-loss
     checks:
       - job: core/project-network
@@ -13255,6 +13256,9 @@ coverage:
           - canaveral_network::tests::recover_retires_lost_inventory_with_a_newer_authority_floor
           - canaveral_network::tests::recovery_can_retire_a_stale_undispatched_generation
           - canaveral_network::tests::fresh_boot_and_absence_retire_both_installed_and_pending_generations
+          - canaveral_network::tests::renewed_reservation_after_reboot_restores_only_the_empty_bridge
+          - canaveral_network::tests::reboot_recovery_requires_the_original_routed_slice_and_respects_cleanup
+          - canaveral_network::tests::same_boot_loss_and_newer_authority_never_restore_a_generation
       - job: core/project-network-native
         tests: [project_network_native::single_node_project_packets]
   - capabilities:

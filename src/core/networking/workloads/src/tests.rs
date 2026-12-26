@@ -1098,6 +1098,150 @@ fn fresh_boot_and_absence_retire_both_installed_and_pending_generations() {
         run(&mut driver, 3, Command::Ensure(b)),
         Outcome::Refused(Refusal::Retired)
     );
+    assert_eq!(
+        run(&mut driver, 5, assigned(&spec(b, 12), None)),
+        Outcome::Refused(Refusal::Stale)
+    );
+}
+
+fn assigned(spec: &AttachmentSpec, routed: Option<Subnet>) -> Command {
+    Command::EnsureAssigned {
+        network: spec.network,
+        routed,
+        assignment: spec.assignment,
+        attachment: spec.attachment,
+    }
+}
+
+fn lose_bridges_on_reboot(engine: &Fake) {
+    let mut guest = engine.0.lock().unwrap();
+    guest.boot = Some(Uuid::from_u128(193));
+    guest.projects.clear();
+}
+
+#[test]
+fn renewed_reservation_after_reboot_restores_only_the_empty_bridge() {
+    let dir = directory();
+    let engine = Fake::default();
+    let floors = AuthorityFloors::empty();
+    let net = generation(1, 3);
+    let old = spec(net, 11);
+    let next = spec(net, 12);
+    let mut driver = opened(&dir, &engine, &floors);
+    let before = run(&mut driver, 1, Command::Ensure(net));
+    let (handle, _) = attach(&mut driver, 2, old.clone());
+    drop(driver);
+    lose_bridges_on_reboot(&engine);
+    let mut driver = opened(&dir, &engine, &floors);
+    assert_eq!(
+        run(&mut driver, 3, Command::Recover),
+        Outcome::Observed(vec![])
+    );
+    drop(driver);
+    // A daemon restart between boot inventory and the first new permit
+    // must not lose the distinction between absent and retired.
+    let mut driver = opened(&dir, &engine, &floors);
+    assert_eq!(
+        run(&mut driver, 4, Command::Ensure(net)),
+        Outcome::Refused(Refusal::Stale)
+    );
+    assert_eq!(
+        run(&mut driver, 5, assigned(&old, None)),
+        Outcome::Refused(Refusal::Retired)
+    );
+    let mut fenced = floors.clone();
+    fenced.fenced_assignments.insert(next.assignment);
+    assert_eq!(
+        run_with(&mut driver, 6, assigned(&next, None), &fenced),
+        Outcome::Refused(Refusal::Retired)
+    );
+    assert!(engine.0.lock().unwrap().projects.is_empty());
+    assert_eq!(
+        run_with(&mut driver, 7, assigned(&next, None), &floors),
+        before
+    );
+    assert!(engine.0.lock().unwrap().projects[&net].endpoints.is_empty());
+    assert_eq!(
+        run(&mut driver, 8, Command::Ready(handle, true)),
+        Outcome::Refused(Refusal::Stale)
+    );
+    assert_eq!(
+        run(&mut driver, 9, Command::Attach(old)),
+        Outcome::Refused(Refusal::Retired)
+    );
+    attach(&mut driver, 10, next);
+}
+
+#[test]
+fn reboot_recovery_requires_the_original_routed_slice_and_respects_cleanup() {
+    let dir = directory();
+    let engine = Fake::default();
+    engine.0.lock().unwrap().routed = true;
+    let floors = AuthorityFloors::empty();
+    let first = generation(1, 3);
+    let other = generation(2, 4);
+    let a = slice([10, 128, 0, 64]);
+    let b = slice([10, 128, 0, 128]);
+    let mut driver = opened(&dir, &engine, &floors);
+    for (id, net, subnet) in [(1, first, a), (2, other, b)] {
+        assert_eq!(
+            run(&mut driver, id, Command::EnsureRouted(net, subnet)),
+            Outcome::Ensured(subnet)
+        );
+    }
+    drop(driver);
+    lose_bridges_on_reboot(&engine);
+    let mut driver = opened(&dir, &engine, &floors);
+    let next = spec(first, 17);
+    assert_eq!(
+        run(&mut driver, 3, assigned(&next, Some(b))),
+        Outcome::Refused(Refusal::Stale)
+    );
+    assert!(driver.cleanup_slice(other, b, None, &floors).unwrap());
+    drop(driver);
+    let mut driver = opened(&dir, &engine, &floors);
+    assert_eq!(
+        run(&mut driver, 4, assigned(&spec(other, 18), Some(b))),
+        Outcome::Refused(Refusal::Stale)
+    );
+    assert_eq!(
+        run(&mut driver, 5, assigned(&next, Some(a))),
+        Outcome::Ensured(a)
+    );
+    assert_eq!(
+        run(&mut driver, 6, Command::Remove(first)),
+        Outcome::Removed
+    );
+    assert_eq!(
+        run(&mut driver, 7, assigned(&next, Some(a))),
+        Outcome::Refused(Refusal::Stale)
+    );
+}
+
+#[test]
+fn same_boot_loss_and_newer_authority_never_restore_a_generation() {
+    let floors = AuthorityFloors::empty();
+    let net = generation(1, 5);
+    for reboot in [false, true] {
+        let dir = directory();
+        let engine = Fake::default();
+        let mut driver = opened(&dir, &engine, &floors);
+        run(&mut driver, 1, Command::Ensure(net));
+        drop(driver);
+        let mut current = floors.clone();
+        if reboot {
+            lose_bridges_on_reboot(&engine);
+            current.generations.insert(net.project, n(6));
+        } else {
+            engine.0.lock().unwrap().projects.clear();
+        }
+        let mut driver = opened(&dir, &engine, &current);
+        assert_eq!(
+            run(&mut driver, 2, assigned(&spec(net, 12), None)),
+            Outcome::Refused(Refusal::Stale)
+        );
+        assert!(engine.0.lock().unwrap().projects.is_empty());
+    }
 }
 
 #[test]
