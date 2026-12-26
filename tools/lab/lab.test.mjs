@@ -32,6 +32,7 @@ import './watchlist/watchlist.test.mjs';
 import './watchlist/page.test.mjs';
 import './remote-volume.test.mjs';
 import './replicated-volume.test.mjs';
+import './managed-volume.test.mjs';
 import { maintenanceGeneration, maintenanceLibtest, maintenanceObservations } from './maintenance-probe.test.mjs';
 import { maintenanceCases, maintenanceEvidence } from './maintenance-probe.mjs';
 import assert from 'node:assert/strict';
