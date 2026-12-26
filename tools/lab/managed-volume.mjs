@@ -1,28 +1,29 @@
 #!/usr/bin/env node
-// Persistence probe for a service with one managed volume on an installed
-// node. It prints specs for the existing `cvl volume` and `cvl service`
-// commands, then compares what the service printed at each stage:
-//
-//   1. volume NODE_ID, then `cvl volume create VOLUME_ID --spec FILE`
-//   2. seed, then `cvl service create SERVICE_ID --spec FILE`
-//   3. restart, then `cvl service edit SERVICE_ID --version N --spec FILE`;
-//      the container exits once after 30 s and Canaveral starts it again
-//   4. revision, then another `cvl service edit`
-//   5. reboot the node that holds the volume
-//   6. check
-//
-// After each of steps 2 to 5, save `cvl --output json service logs SERVICE_ID`.
-// Those files hold only what the service printed, so `check` never accepts the
-// trial: that also needs the host's record of the volume copy and lifecycle.
+// Generate specs and compare logs for one managed volume on an installed lab node.
+// This tool never sends requests or reboots a node.
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
+const scope = '--organisation ORG_ID --project PROJECT_ID';
 export const usage = `Usage: node tools/lab/managed-volume.mjs
   volume NODE_ID
   seed VOLUME_ID IMAGE_ID ARCHITECTURE RUN
   restart|revision VOLUME_ID IMAGE_ID ARCHITECTURE RUN SEED_LOGS
   check RUN SEED_LOGS RESTART_LOGS REVISION_LOGS REBOOT_LOGS
-IMAGE_ID names an imported BusyBox image. RUN is 16 hex digits, new for each volume.`;
+IMAGE_ID names an imported BusyBox image. RUN is 16 hex digits, new for each volume.
+
+Save the volume and seed output in separate files. Use the same project throughout.
+  cvl volume ${scope} create VOLUME_ID --spec VOLUME_SPEC
+  cvl permanent ${scope} service create SERVICE_ID --spec SEED_SPEC
+
+Use the seed logs to generate the restart and revision specs. Apply them in order,
+using the current service version for each edit. Wait for the restart stage to
+exit once after 30 seconds and read the value again before applying the revision.
+  cvl permanent ${scope} service edit SERVICE_ID --version VERSION --spec SPEC
+
+Save separate JSON logs after the seed, restart, revision and lab node reboot.
+  cvl --output json permanent ${scope} service logs SERVICE_ID
+Run check with those four files. Confirm the copy and lifecycle on the host separately.`;
 
 const payload = readFileSync(new URL('./managed-volume.sh', import.meta.url), 'utf8');
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -143,7 +144,9 @@ export function main([command, ...args]) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    console.log(JSON.stringify(main(process.argv.slice(2)), null, 2));
+    const args = process.argv.slice(2);
+    if (args.length === 1 && args[0] === '--help') console.log(usage);
+    else console.log(JSON.stringify(main(args), null, 2));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

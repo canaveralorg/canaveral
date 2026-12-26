@@ -75,6 +75,21 @@ function lifecycle(t, shell) {
     reboot: capture(reboot.stdout) };
 }
 
+test('managed volume help scopes the volume and uses permanent service commands', () => {
+  const tool = join(import.meta.dirname, 'managed-volume.mjs');
+  const help = spawnSync(process.execPath, [tool, '--help'], { encoding: 'utf8' });
+  assert.equal(help.status, 0, help.stderr);
+  assert.equal(help.stderr, '');
+  const commands = help.stdout.split('\n').map(line => line.trim()).filter(line => line.startsWith('cvl '));
+  const scope = '--organisation ORG_ID --project PROJECT_ID';
+  assert.deepEqual(commands, [
+    `cvl volume ${scope} create VOLUME_ID --spec VOLUME_SPEC`,
+    `cvl permanent ${scope} service create SERVICE_ID --spec SEED_SPEC`,
+    `cvl permanent ${scope} service edit SERVICE_ID --version VERSION --spec SPEC`,
+    `cvl --output json permanent ${scope} service logs SERVICE_ID`,
+  ]);
+});
+
 test('managed volume probe writes once and rereads through restart, revision and reboot', t => {
   for (const shell of shells) {
     const result = check(run, lifecycle(t, shell));
