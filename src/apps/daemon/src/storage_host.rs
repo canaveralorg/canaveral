@@ -253,6 +253,7 @@ impl<D: VolumeDriver> StorageHost<D> {
         VolumeAuthority { node: self.node }.read(store, kind).await
     }
 
+    #[cfg(any(test, target_os = "linux"))]
     async fn propose(
         &self,
         store: &impl Store,

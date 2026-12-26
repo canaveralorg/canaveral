@@ -13,6 +13,10 @@ pub struct MemberDisk {
     driver: LocalVolumeDriver,
     recovery: Option<Recovery>,
     after: Option<Uuid>,
+    #[cfg(target_os = "linux")]
+    writer_after: Option<Uuid>,
+    #[cfg(target_os = "linux")]
+    writer_turn: bool,
 }
 
 #[derive(Default)]
@@ -27,7 +31,56 @@ impl MemberDisk {
             driver: LocalVolumeDriver::new(root, LIMITS),
             recovery: Some(Recovery::default()),
             after: None,
+            #[cfg(target_os = "linux")]
+            writer_after: None,
+            #[cfg(target_os = "linux")]
+            writer_turn: false,
         }
+    }
+
+    /// With the optional mount port installed, alternate disk work and
+    /// writer work. Never use a partial recovery snapshot or hold a
+    /// runtime lock while waiting for the controller.
+    #[cfg(target_os = "linux")]
+    pub async fn worker_step(
+        &mut self,
+        writers: Option<&super::ServiceWriters>,
+        runtime: &std::sync::Mutex<canaveral_container::Runtime>,
+        mut exchange: impl AsyncFnMut(Request) -> Result<Reply, ErrorCode>,
+    ) -> Result<(), ErrorCode> {
+        let Some(writers) = writers.filter(|_| self.recovery.is_none()) else {
+            return self.step(exchange).await;
+        };
+        self.writer_turn = !self.writer_turn;
+        if !self.writer_turn {
+            return self.step(exchange).await;
+        }
+        let after = self.writer_after;
+        let Reply::Writer { next_after, job } = exchange(Request::Writer {
+            after,
+            receipt: None,
+        })
+        .await?
+        else {
+            return Err(ErrorCode::VolumeNotReady);
+        };
+        if next_after.is_some() && next_after <= after || next_after.is_none() && job.is_some() {
+            return Err(ErrorCode::VolumeNotReady);
+        }
+        self.writer_after = next_after;
+        let Some(job) = job else { return Ok(()) };
+        let receipt = writers.apply(&self.driver, runtime, &job)?;
+        if !matches!(
+            exchange(Request::Writer {
+                after,
+                receipt: Some(Box::new(receipt))
+            })
+            .await?,
+            Reply::Reported
+        ) {
+            return Err(ErrorCode::VolumeNotReady);
+        }
+        writers.reported(&job)
     }
 
     /// One recovery page or one detached step. The caller runs this off

@@ -58,6 +58,36 @@ impl<H> ServiceVolumeSet<H> {
     }
 }
 
+type Destinations<'a> = BTreeMap<Uuid, (MemberName, &'a str)>;
+
+pub(super) fn destinations<T>(
+    service: &canaveral_domain::ServiceSpec,
+) -> Result<Destinations<'_>, ServiceVolumeStep<T>> {
+    use ServiceVolumeStep::{Held, Rejected};
+    let mut requested = BTreeMap::new();
+    for member in &service.containers {
+        // A valid service label may start with a digit. The container
+        // engine cannot use that member name, even for an otherwise
+        // valid committed service.
+        let Ok(name) = MemberName::try_from(member.name.clone()) else {
+            return Err(Rejected(ErrorCode::InvalidRequest));
+        };
+        for volume in &member.volumes {
+            let Some(path) = volume
+                .destination
+                .as_deref()
+                .filter(|p| service_volume_destination_valid(p))
+            else {
+                return Err(Held(VolumeHold::Attachment));
+            };
+            if requested.insert(volume.id, (name.clone(), path)).is_some() {
+                return Err(Held(VolumeHold::Attachment));
+            }
+        }
+    }
+    Ok(requested)
+}
+
 impl<D: ServiceVolumeDriver> StorageHost<D> {
     /// Resolve members and guest paths only from this permit's committed spec.
     /// The executor retains every slot through a pending report or failed bind.
@@ -111,27 +141,10 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
         // legacy grant with no guest path needs cleanup after a stop.
         set.phase = Phase::Validated;
 
-        let mut requested = BTreeMap::new();
-        for member in &service.containers {
-            // A valid service label may start with a digit. The container
-            // engine cannot use that member name, even for an otherwise
-            // valid committed service.
-            let Ok(name) = MemberName::try_from(member.name.clone()) else {
-                return Ok(Rejected(ErrorCode::InvalidRequest));
-            };
-            for volume in &member.volumes {
-                let Some(path) = volume
-                    .destination
-                    .as_deref()
-                    .filter(|p| service_volume_destination_valid(p))
-                else {
-                    return Ok(Held(VolumeHold::Attachment));
-                };
-                if requested.insert(volume.id, (name.clone(), path)).is_some() {
-                    return Ok(Held(VolumeHold::Attachment));
-                }
-            }
-        }
+        let mut requested = match destinations(service) {
+            Ok(requested) => requested,
+            Err(step) => return Ok(step),
+        };
 
         // A pending writer may be waiting for its siblings' attach reports.
         // Advance the others, but never bind a subset of the replica.

@@ -82,7 +82,7 @@ impl StorageHost<LocalVolumeDriver> {
     }
 }
 
-fn unpin(runtime: &mut Runtime, work: PermanentWork) -> Result<(), VolumeFault> {
+pub(crate) fn unpin(runtime: &mut Runtime, work: PermanentWork) -> Result<(), VolumeFault> {
     runtime
         .discard_unused_directory_bindings(execution(work)?)
         .map(|_| ())
@@ -257,6 +257,20 @@ impl LocalVolumeDriver {
     }
 }
 
+impl ServiceMount {
+    pub(crate) fn checked_root(root: &Path) -> io::Result<u64> {
+        if root.canonicalize()? != root || !root.is_absolute() {
+            return Err(invalid("noncanonical volume mount root"));
+        }
+        let parent_mount = mount_id(&linux::open_mount_root(root).map_err(io::Error::other)?)?;
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo")?;
+        if !private_mount(&mounts, parent_mount) {
+            return Err(invalid("volume mount root needs private propagation"));
+        }
+        Ok(parent_mount)
+    }
+}
+
 impl ServiceVolume {
     /// Mount in a private host-mount subtree visible to containerd. Keep the
     /// capability after an error so committed cleanup can release it.
@@ -269,14 +283,7 @@ impl ServiceVolume {
     }
 
     fn mount_new(&mut self, root: &Path, mkfs: &VerifiedTool) -> io::Result<()> {
-        if root.canonicalize()? != root || !root.is_absolute() {
-            return Err(invalid("noncanonical volume mount root"));
-        }
-        let parent_mount = mount_id(&linux::open_mount_root(root).map_err(io::Error::other)?)?;
-        let mounts = std::fs::read_to_string("/proc/self/mountinfo")?;
-        if !private_mount(&mounts, parent_mount) {
-            return Err(invalid("volume mount root needs private propagation"));
-        }
+        let parent_mount = ServiceMount::checked_root(root)?;
 
         let disk = File::from(
             self.attachment
