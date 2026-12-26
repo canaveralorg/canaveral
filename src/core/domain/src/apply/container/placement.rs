@@ -365,6 +365,7 @@ pub(in crate::apply) fn project_status(
 ) -> Decision<()> {
     permanent::strip_retired_conditions(value);
     value.replica_steps = replica_steps(reader, quota, holds, object, value)?;
+    project_attachment_wait(reader, object, value)?;
     if let Some((replica, reason)) =
         value
             .replica_steps
@@ -380,6 +381,79 @@ pub(in crate::apply) fn project_status(
             ..PermanentConditionType::PlacementBlocked.condition()
         });
     }
+    Ok(())
+}
+
+/// A reservation explains where a replica belongs, but a pending volume
+/// grant still prevents launch. Report that wait on reads without changing
+/// the reservation or inferring host failure from the log stream.
+fn project_attachment_wait(
+    reader: &impl Reader,
+    object: Object,
+    value: &mut PermanentResource,
+) -> Decision<()> {
+    // A service with writable volumes has exactly one desired replica.
+    let [ReplicaSteps {
+        replica,
+        remote_placement: RemotePlacementStep::Placed { node_id },
+    }] = value.replica_steps.as_slice()
+    else {
+        return Ok(());
+    };
+    let volumes = value.spec.volume_ids();
+    if volumes.is_empty() {
+        return Ok(());
+    }
+    let Some(permit) = permanent::report_permit(reader, object, *replica)? else {
+        return Ok(());
+    };
+    let work = PermanentWork {
+        object,
+        replica: *replica,
+        permit,
+    };
+    if permit.generation != value.generation
+        || permit.node.node_id != *node_id
+        || !storage::has_grants(reader, permit)?
+        || storage::consumer_stopped(reader, work)?
+    {
+        return Ok(());
+    }
+    let requirements = storage::requirements(
+        reader,
+        object,
+        value.project,
+        &volumes,
+        *replica,
+        Some(permit),
+    )?;
+    if matches!(requirements.access, VolumeAccess::Blocked(_)) {
+        return Ok(());
+    }
+    // The local reconciler maintains its own conditions. Only a dedicated
+    // enrolled worker waits for the remote volume exchange.
+    let host = mutation::cluster_view::node_at(reader, permit.node)?;
+    if host.cluster.roles.control || !eligible(&host, value.project) {
+        return Ok(());
+    }
+    // A previous refresh can already have recorded a generic wait. Replace
+    // it in this view and clear it here as soon as the host confirms.
+    let label = format!("Replica {replica}");
+    value.conditions.retain(|c| {
+        c.kind != PermanentConditionType::VolumeNotReady || c.message.as_ref() != Some(&label)
+    });
+    if requirements.access == VolumeAccess::Ready || progress(reader, work)?.is_some() {
+        return Ok(());
+    }
+    let clock = maintenance::clock(reader)?.at;
+    let wait = if network::mesh_admitted(reader, &host, clock, Gate::Committed)? {
+        "is waiting for its assigned node to confirm volume attachment."
+    } else {
+        "is waiting for contact with the node that holds its volume."
+    };
+    let mut condition = PermanentConditionType::VolumeNotReady.condition();
+    condition.message = Some(format!("{label} {wait}"));
+    value.conditions.push(condition);
     Ok(())
 }
 
