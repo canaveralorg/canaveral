@@ -415,6 +415,9 @@ fn format_ext4(disk: &File, uuid: Uuid, mkfs: &VerifiedTool) -> io::Result<()> {
         .command()
         .map_err(io::Error::other)?
         .env_clear()
+        // The verified executable can be mke2fs itself. Its default is
+        // independent of the mkfs.ext4 symlink used to find it.
+        .args(["-t", "ext4", "-O", "extent"])
         .args(["-F", "-q", "-m", "0", "-U"])
         .arg(uuid.to_string())
         .args(["-E", "nodiscard,lazy_journal_init=0,root_owner=65534:65534"])
