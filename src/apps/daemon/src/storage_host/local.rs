@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 #[cfg(any(target_os = "linux", test))]
 pub mod service;
+#[cfg(target_os = "linux")]
+pub(super) use service::{unpin, ServiceMount, ServiceVolume};
 
 pub struct LocalVolumeDriver {
     root: PathBuf,

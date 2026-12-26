@@ -4,10 +4,7 @@ use super::{
     bindings::destinations, ServiceVolumeAction, ServiceVolumeSlot, WriterJob, WriterState,
 };
 use crate::storage_host::{
-    local::{
-        service::{unpin, ServiceMount, ServiceVolume},
-        LocalVolumeDriver,
-    },
+    local::{unpin, LocalVolumeDriver, ServiceMount, ServiceVolume},
     member::WriterReceipt,
     VolumeFault,
 };
