@@ -76,6 +76,7 @@ struct Settings {
     organisation: Uuid,
     // Absent on workers without a separately provisioned private root.
     volume_root: Option<PathBuf>,
+    volume_mount: Option<volumes::Mount>,
     runtime_root: PathBuf,
     network_root: PathBuf,
     registry_staging: PathBuf,
@@ -244,6 +245,7 @@ struct Host {
     state_dir: PathBuf,
     queue: Queue,
     runtime: Arc<Mutex<containers::Runtime>>,
+    writers: Option<Arc<canaverald::member_volumes::ServiceWriters>>,
     output: Arc<super::output::HostOutput>,
     restart_cutoffs: Arc<containers::ExitCutoffs>,
     restart_contained_at: Option<(Uuid, Instant)>,
@@ -667,6 +669,11 @@ impl Worker {
         let host = Host {
             state_dir: self.state_dir,
             queue,
+            writers: settings
+                .volume_mount
+                .as_ref()
+                .map(|mount| mount.open(subject.actor(), settings.volume_root.as_deref()))
+                .transpose()?,
             settings: Arc::new(settings),
             io: Arc::new(threads::io_runtime().map_err(engine_unavailable)?),
             runtime: Arc::new(Mutex::new(runtime)),
@@ -2067,6 +2074,12 @@ impl Host {
             .iter()
             .any(|member| !member.volumes.is_empty())
         {
+            let refused = |_| launch_refused(containers::launch::LaunchRefusal::AttachedInputs);
+            self.writers
+                .as_ref()
+                .ok_or_else(|| refused(ErrorCode::VolumeNotReady))?
+                .bind(&self.runtime, intent.dispatch.work, service)
+                .map_err(refused)?;
             self.runtime
                 .lock()
                 .map_err(engine_unavailable)?
