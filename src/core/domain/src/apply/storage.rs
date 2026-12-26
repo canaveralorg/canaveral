@@ -492,13 +492,25 @@ pub(super) fn local_candidate(
     identity: Identity,
     cursor: Option<LocalVolumeCursor>,
 ) -> Decision<View> {
-    use LocalVolumeCursor::{Organisations, Projects, Volumes};
     let Identity::Node(actor) = identity else {
         return Err(ErrorCode::Unauthenticated.into());
     };
     scheduler_control(reader, identity)?;
+    pinned_candidate(
+        reader,
+        actor,
+        cursor.unwrap_or(LocalVolumeCursor::Organisations { after: None }),
+    )
+}
+
+pub(in crate::apply) fn pinned_candidate(
+    reader: &impl Reader,
+    actor: NodeActor,
+    cursor: LocalVolumeCursor,
+) -> Decision<View> {
+    use LocalVolumeCursor::{Organisations, Projects, Volumes};
     let mut object = None;
-    let next = match cursor.unwrap_or(Organisations { after: None }) {
+    let next = match cursor {
         Organisations { after } => reader
             .next_object_id(Collection::Organisations, after)?
             .map(|organisation_id| Projects {

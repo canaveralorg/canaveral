@@ -240,6 +240,134 @@ fn dispatch(
     (dispatch, next_after)
 }
 
+#[test]
+fn the_controller_must_find_a_local_pin_to_a_host_only_member() {
+    let (mut tx, service, owner, _) = fixture_with_hosts(&[HOST], 1, None);
+    let project = service.collection.project().unwrap();
+    let tenant = project.organisation_id;
+    let mut node = fixture_node(&tx, HOST);
+    node.cluster.roles.host.insert(HostRole::Volume);
+    node.cluster.budgets.volume_bytes = 8192;
+    node.inventory.disk = Some(DiskInventory {
+        total_bytes: 16384,
+        available_bytes: 16384,
+    });
+    put_node(&mut tx, node.clone());
+    let object = volume_object(project, id(1403));
+    let create = Mutation::CreateVolume {
+        object,
+        spec: VolumeSpec {
+            size_bytes: 4096,
+            placement: VolumePlacement::Local {
+                node_id: HOST.node_id,
+            },
+        },
+    };
+    assert!(matches!(
+        run(&mut tx, command(owner, 23, None, create)),
+        Applied::Resource(Resource::Volume(_))
+    ));
+    let actor = Actor::Node(CONTROL);
+    let cursor = Some(LocalVolumeCursor::Volumes {
+        project,
+        after: None,
+    });
+    let scan = |host, enrolment_key: &str, organisation_id, time, cursor| {
+        QueryKind::EnrolledVolumeCandidate {
+            host,
+            enrolment_key: enrolment_key.into(),
+            organisation_id,
+            time,
+            cursor,
+        }
+    };
+    let page = |tx: &MemoryTransaction, cursor| {
+        read_as(tx, actor, scan(HOST, HOST_KEY, tenant, SAMPLE, cursor))
+    };
+    let local = QueryKind::LocalVolumeCandidate { cursor };
+    assert!(matches!(
+        read_as(&tx, actor, local.clone()),
+        Ok(View::LocalVolumeCandidate { object: None, .. })
+    ));
+    assert_eq!(
+        read_as(&tx, Actor::Node(HOST), local),
+        Err(ErrorCode::Forbidden)
+    );
+    assert_eq!(page(&tx, cursor), Err(ErrorCode::VolumeNotReady));
+    attest(&mut tx, HOST);
+    assert_eq!(
+        page(&tx, None),
+        Ok(View::LocalVolumeCandidate {
+            object: None,
+            next: cursor
+        })
+    );
+    let candidate = page(&tx, cursor).unwrap();
+    assert!(matches!(
+        candidate,
+        View::LocalVolumeCandidate { object: Some(pin), .. } if pin == object
+    ));
+    let plan = read_as(&tx, actor, QueryKind::PlanVolume { object }).unwrap();
+    assert!(matches!(plan, View::VolumeAllocation(Some(plan)) if plan.node == HOST));
+    let end = Some(LocalVolumeCursor::Projects {
+        organisation_id: tenant,
+        after: Some(project.project_id),
+    });
+    assert_eq!(
+        page(&tx, end),
+        Ok(View::LocalVolumeCandidate {
+            object: None,
+            next: None
+        })
+    );
+
+    let previous = NodeActor {
+        incarnation: HOST.incarnation + 1,
+        ..HOST
+    };
+    let expired = PlacementTime {
+        elapsed_nanos: SAMPLE.elapsed_nanos + 5_000_000_000,
+        ..SAMPLE
+    };
+    let reboot = PlacementTime {
+        boot: id(222),
+        ..SAMPLE
+    };
+    let foreign = Some(LocalVolumeCursor::Projects {
+        organisation_id: id(777),
+        after: None,
+    });
+    for query in [
+        scan(HOST, HOST_KEY, tenant, SAMPLE, foreign),
+        scan(previous, HOST_KEY, tenant, SAMPLE, cursor),
+        scan(HOST, "different", tenant, SAMPLE, cursor),
+        scan(HOST, HOST_KEY, id(777), SAMPLE, cursor),
+        scan(HOST, HOST_KEY, tenant, expired, cursor),
+        scan(HOST, HOST_KEY, tenant, reboot, cursor),
+    ] {
+        assert!(read_as(&tx, actor, query).is_err());
+    }
+    let query = scan(HOST, HOST_KEY, tenant, SAMPLE, cursor);
+    assert!(read_as(&tx, Actor::Node(HOST), query).is_err());
+    for disable in [
+        |n: &mut Node| n.cluster.roles.control = true,
+        |n: &mut Node| {
+            n.cluster.roles.host.remove(&HostRole::Container);
+        },
+        |n: &mut Node| {
+            n.cluster.roles.host.remove(&HostRole::Volume);
+        },
+        |n: &mut Node| n.cluster.budgets.volume_bytes = 0,
+        |n: &mut Node| n.cluster.placement.draining = true,
+        |n: &mut Node| n.cluster.placement.fenced = true,
+    ] {
+        let mut bad = node.clone();
+        disable(&mut bad);
+        put_node(&mut tx, bad);
+        assert!(page(&tx, cursor).is_err());
+    }
+}
+
 #[path = "remote_service_tests/volume_cleanup.rs"]
 mod volume_cleanup;
 

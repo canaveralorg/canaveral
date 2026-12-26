@@ -547,6 +547,67 @@ fn dispatch_host(
     Ok((actor, node))
 }
 
+/// A new host has no run to walk yet: its local pin must be provisioned
+/// before placement can issue a permit. Keep this discovery on control and
+/// require the same live identity and controller-specific mesh grant.
+pub(in crate::apply) fn enrolled_volume_candidate(
+    reader: &impl Reader,
+    identity: Identity,
+    host: NodeActor,
+    enrolment_key: &str,
+    organisation_id: Uuid,
+    time: PlacementTime,
+    cursor: Option<LocalVolumeCursor>,
+) -> Decision<View> {
+    use LocalVolumeCursor::{Organisations, Projects, Volumes};
+    let Identity::Node(controller) = identity else {
+        return Err(ErrorCode::Unauthenticated.into());
+    };
+    let (_, node) = dispatch_host(reader, Identity::Node(host), enrolment_key, controller)?;
+    let cluster = &node.cluster;
+    if cluster.roles.control
+        || !cluster.roles.host.contains(&HostRole::Volume)
+        || !cluster.roles.host.contains(&HostRole::Container)
+        || cluster.budgets.volume_bytes == 0
+        || cluster.placement.draining
+        || cluster.tenancy != (NodeTenancy::Dedicated { organisation_id })
+        || node.inventory.platform != HostPlatform::Linux
+        || !admitted(
+            reader,
+            &node,
+            maintenance::clock(reader)?.at,
+            controller,
+            time,
+        )?
+    {
+        return Err(ErrorCode::VolumeNotReady.into());
+    }
+    let cursor = match cursor {
+        None => Projects {
+            organisation_id,
+            after: None,
+        },
+        Some(
+            c @ Projects {
+                organisation_id: tenant,
+                ..
+            },
+        ) if tenant == organisation_id => c,
+        Some(c @ Volumes { project, .. }) if project.organisation_id == organisation_id => c,
+        _ => return Err(ErrorCode::InvalidRequest.into()),
+    };
+    Ok(match storage::pinned_candidate(reader, host, cursor)? {
+        View::LocalVolumeCandidate {
+            next: Some(Organisations { .. }),
+            ..
+        } => View::LocalVolumeCandidate {
+            object: None,
+            next: None,
+        },
+        page => page,
+    })
+}
+
 /// Walk the same node index as dispatch, without treating a volume request
 /// as permission to start a replica. Each read examines at most one run.
 pub(in crate::apply) fn volume_work(

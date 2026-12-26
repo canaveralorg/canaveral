@@ -11897,6 +11897,7 @@ coverage:
   - capabilities:
       - command:AllocateVolume
       - query:LocalVolumeCandidate
+      - query:EnrolledVolumeCandidate
       - query:PlanVolume
       - error:volume_contribution
       - feature:volume-copy-occupancy
@@ -11904,6 +11905,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::storage_tests::local_volume_discovery_requires_current_control_and_skips_assigned_copies
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::the_controller_must_find_a_local_pin_to_a_host_only_member
           - canaveral_domain::apply::cluster_tests::storage_tests::volume_plans_reserve_against_revisions_and_keep_fenced_copy_bytes
           - canaveral_domain::apply::cluster_tests::storage_tests::a_stale_expected_ledger_changes_nothing
   - capabilities:

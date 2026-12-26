@@ -1720,6 +1720,21 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
         QueryKind::LocalVolumeCandidate { cursor } => {
             storage::local_candidate(reader, identity, cursor)?
         }
+        QueryKind::EnrolledVolumeCandidate {
+            host,
+            ref enrolment_key,
+            organisation_id,
+            time,
+            cursor,
+        } => container::placement::enrolled_volume_candidate(
+            reader,
+            identity,
+            host,
+            enrolment_key,
+            organisation_id,
+            time,
+            cursor,
+        )?,
         QueryKind::PlanVolume { object } => storage::plan_volume(reader, identity, object)?,
         QueryKind::VolumeRecovery { object } => storage::recovery(reader, identity, object)?,
         QueryKind::VolumeCopy { object } => storage::copy_view(reader, identity, object)?,
