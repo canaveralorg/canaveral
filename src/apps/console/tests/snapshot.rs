@@ -8,6 +8,10 @@
 mod render;
 
 #[cfg(target_os = "macos")]
+#[path = "../examples/snapshot/canvas_fixture/mod.rs"]
+mod canvas_fixture;
+
+#[cfg(target_os = "macos")]
 fn main() {
     use std::collections::HashSet;
 
@@ -45,7 +49,34 @@ fn main() {
         assert!(shades.len() > 50, "{appearance:?}: {} shades", shades.len());
         images.push(image);
     }
-    println!("snapshot: drew {} images", images.len());
+    canvas_connection_png();
+    println!(
+        "snapshot: drew {} screen images and two canvas images",
+        images.len()
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn canvas_connection_png() {
+    use canaveral_console::model::palette::{Appearance, Palette, Rgb};
+
+    let appearance = Appearance::Light;
+    let palette = Palette::of(appearance);
+    let connected = canvas_fixture::render(appearance, (432, 160), 1., true).unwrap();
+    let disconnected = canvas_fixture::render(appearance, (432, 160), 1., false).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("canvas.png");
+    connected.save(&path).unwrap();
+    let png = image::open(path).unwrap().into_rgba8();
+    let rgba = |Rgb(colour): Rgb| {
+        let [_, red, green, blue] = colour.to_be_bytes();
+        [red, green, blue, 255]
+    };
+    assert_eq!(png.dimensions(), (432, 160));
+    assert_eq!(png.get_pixel(164, 100).0, rgba(palette.grouped));
+    assert_eq!(png.get_pixel(380, 100).0, rgba(palette.grouped));
+    assert_eq!(png.get_pixel(212, 80).0, rgba(palette.accent));
+    assert_eq!(disconnected.get_pixel(212, 80).0, rgba(palette.canvas));
 }
 
 #[cfg(not(target_os = "macos"))]

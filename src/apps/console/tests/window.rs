@@ -3,6 +3,10 @@
 
 mod common;
 
+#[allow(dead_code)]
+#[path = "../examples/snapshot/canvas_fixture/mod.rs"]
+mod canvas_fixture;
+
 use canaveral_console::{
     api::Session,
     kit,
@@ -16,6 +20,31 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Entity, Modifiers, Role, TestAppContext,
     VisualTestContext, Window,
 };
+
+#[test]
+fn canvas_snapshot_fixture_projects_two_providers_and_an_applied_line() {
+    use canaveral_console::canvas::{BlockView, ConnectionState, DisplayNode, Zoom};
+
+    let graph = canvas_fixture::sample(true);
+    let labels: Vec<_> = graph
+        .display_nodes(Zoom::Normal)
+        .map(|node| match node {
+            DisplayNode::Block {
+                view: BlockView::Known(visual),
+                ..
+            } => visual.label,
+            _ => panic!("expected a sample block"),
+        })
+        .collect();
+    assert_eq!(labels, ["Counter 1", "Readout"]);
+    let lines: Vec<_> = graph.visible_connections().collect();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].1.state, ConnectionState::Real);
+    assert_eq!(
+        canvas_fixture::sample(false).visible_connections().count(),
+        0
+    );
+}
 
 /// Opens the window, signed out, once the session has been read.
 async fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Shell>) {

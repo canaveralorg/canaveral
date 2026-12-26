@@ -1,5 +1,6 @@
 //! Writes a screen of the Console to a PNG file.
 
+mod canvas_fixture;
 mod render;
 
 use std::{env, error::Error, process::ExitCode};
@@ -12,7 +13,7 @@ Usage: cargo run --example snapshot -- <file.png> [options]
 
   --route <name>         The screen, such as nodes or virtual-machines, or
                          organisation, project, vm, request or route for one
-                         of the fake API's
+                         of the fake API's, or canvas for the sample graph
                          [connection]
   --appearance <name>    light or dark [light]
   --session <name>       signed-out, signed-in, connecting, expired or
@@ -33,6 +34,7 @@ fn main() -> ExitCode {
 
 fn run(mut arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     let mut file = None;
+    let mut canvas = false;
     let mut snapshot = Snapshot {
         route: Route::Connection,
         appearance: Appearance::Light,
@@ -52,10 +54,13 @@ fn run(mut arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>
         let unknown = || format!("{argument} does not accept {value}.");
         match argument.as_str() {
             "--route" => {
-                snapshot.route = Route::all()
-                    .find(|route| route.title().to_lowercase().replace(' ', "-") == value)
-                    .or_else(|| render::detail(&value))
-                    .ok_or_else(unknown)?;
+                canvas = value == "canvas";
+                if !canvas {
+                    snapshot.route = Route::all()
+                        .find(|route| route.title().to_lowercase().replace(' ', "-") == value)
+                        .or_else(|| render::detail(&value))
+                        .ok_or_else(unknown)?;
+                }
             }
             "--appearance" => {
                 snapshot.appearance = match value.as_str() {
@@ -87,6 +92,11 @@ fn run(mut arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>
         }
     }
     let file = file.ok_or("Name the file to write.")?;
-    render(&snapshot)?.save(file)?;
+    let image = if canvas {
+        canvas_fixture::render(snapshot.appearance, snapshot.size, snapshot.scale, true)?
+    } else {
+        render(&snapshot)?
+    };
+    image.save(file)?;
     Ok(())
 }
