@@ -1,10 +1,13 @@
 //! The worker owns the root and never opens a store. A partial or mixed
 //! floor snapshot cannot authorize a disk call.
-use super::{
-    super::local::{LocalVolumeDriver, LIMITS},
-    *,
+use super::super::{
+    local::{LocalVolumeDriver, LIMITS},
+    VolumeDriver, FLOOR_PAGE,
 };
+use super::{Reply, Request, Work};
+use canaveral_domain::{ErrorCode, Version, VolumeEngineFloor};
 use std::path::PathBuf;
+use uuid::Uuid;
 
 pub struct MemberDisk {
     driver: LocalVolumeDriver,

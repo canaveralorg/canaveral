@@ -1,8 +1,13 @@
 //! Detached work for an enrolled worker. Only the existing placement
 //! connection carries these messages. Node identity comes from its peer
 //! certificate. Store keys, paths and mutations never cross the wire.
-use super::*;
-use canaveral_domain::{PlacementTime, VolumePlacement};
+use super::{StorageHostError, StorageStep, VolumeAuthority, VolumeCall, FLOOR_PAGE};
+use canaveral_domain::{
+    volume_engine_id, ErrorCode, LocalVolumeCursor, NodeActor, Object, PlacementTime, QueryKind,
+    Store, Version, View, VolumeEngineFloor, VolumeEvent, VolumePlacement,
+};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod disk;

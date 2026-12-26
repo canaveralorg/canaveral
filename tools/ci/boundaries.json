@@ -153,6 +153,7 @@
     "canaverald::storage_host": "host converted",
     "canaverald::storage_host::fake": "storage converted",
     "canaverald::storage_host::local": "storage converted",
+    "canaverald::storage_host::member": "storage converted",
     "canaverald::storage_host::service": "storage converted",
     "canaverald::transport": "foundation converted",
     "canaverald::watch": "foundation converted",
