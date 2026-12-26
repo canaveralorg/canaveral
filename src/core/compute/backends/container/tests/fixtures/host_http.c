@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -258,7 +259,27 @@ static int fail_with_output(void) {
     return write_stdio(STDERR_FILENO, line, sizeof line - 1) ? 42 : 5;
 }
 
+/* Start once, then require a fresh execution to reopen the same copy. */
+static int persist(void) {
+    const char value[] = "fixture-volume-marker\n";
+    int directory = open("/data", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (directory < 0) return 80;
+    int fd = openat(directory, "marker", O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600);
+    if (fd >= 0) {
+        if (!write_stdio(fd, value, sizeof value - 1) || fsync(fd) ||
+            close(fd) || fsync(directory) || close(directory)) return 81;
+        return 42;
+    }
+    if (errno != EEXIST) return 82;
+    fd = openat(directory, "marker", O_RDONLY | O_NOFOLLOW);
+    char actual[sizeof value];
+    if (fd < 0 || read(fd, actual, sizeof actual) != (ssize_t)(sizeof value - 1) ||
+        memcmp(actual, value, sizeof value - 1) || close(fd) || close(directory)) return 83;
+    return write_stdio(STDOUT_FILENO, actual, sizeof value - 1) ? 0 : 84;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "persist")) return persist();
     unsigned long seconds;
     if (argc == 2 && !strcmp(argv[1], "fail-with-output")) return fail_with_output();
     if (argc == 2 && !strcmp(argv[1], "serve")) return serve();

@@ -1,6 +1,31 @@
-//! Detached local copies never block the executor's supervision loop.
+//! Disk and writer effects run off the executor's supervision loop.
 use super::*;
-use canaverald::member_volumes::{MemberDisk, Reply, Request};
+use canaverald::member_volumes::{MemberDisk, Reply, Request, ServiceWriters};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Mount {
+    root: PathBuf,
+    mkfs: Tool,
+}
+
+impl Mount {
+    pub(super) fn open(
+        &self,
+        host: canaveral_domain::NodeActor,
+        disks: Option<&std::path::Path>,
+    ) -> Result<Arc<ServiceWriters>, Failure> {
+        let invalid = || local("host_executor_volume_mount_unavailable");
+        ServiceWriters::new(
+            host,
+            disks.ok_or_else(invalid)?,
+            self.root.clone(),
+            self.mkfs.container()?,
+        )
+        .map(Arc::new)
+        .map_err(|_| invalid())
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Sweep {
@@ -33,10 +58,11 @@ impl Sweep {
         let host = host.clone();
         self.job = Some(
             threads::spawn("host-local-volumes", move || {
-                if let Err(code) = host
-                    .io
-                    .block_on(disk.step(async |request| host.volume_exchange(request).await))
-                {
+                if let Err(code) = host.io.block_on(disk.worker_step(
+                    host.writers.as_deref(),
+                    &host.runtime,
+                    async |request| host.volume_exchange(request).await,
+                )) {
                     tracing::debug!(?code, "local volume work is held");
                 }
                 disk

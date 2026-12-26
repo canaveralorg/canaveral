@@ -46,6 +46,7 @@ export const rustRuns = [
     platformJob: true,
     explicitIgnored: [
       'node_enrolment::control::renewal_tests::host_executor_native::enrolled_container_stops_when_its_control_grants_end',
+      'node_enrolment::control::renewal_tests::host_executor_native::enrolled_container_reopens_its_managed_volume_after_exit',
       'node_enrolment::executor::worker::ingress::native::routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse',
       'node_enrolment::executor::worker::ingress::native::routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_backends',
       'node_enrolment::executor::worker::ingress::tests::ingress_platform_retries_startup_after_a_local_failure',

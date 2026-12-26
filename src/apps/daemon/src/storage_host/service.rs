@@ -1,4 +1,4 @@
-use super::{HostResult, StorageHost, VolumeDriver, VolumeFault, VolumeHold};
+use super::{HostResult, StorageHost, VolumeAuthority, VolumeDriver, VolumeFault, VolumeHold};
 use canaveral_domain::{
     volume_engine_id, volume_object, Applied, Collection, ErrorCode, Mutation, NodeActor, Object,
     PermanentKind, PermanentWork, QueryKind, ServiceVolumeCopy, Store, StoreError, Version, View,
@@ -9,6 +9,8 @@ use uuid::Uuid;
 
 #[cfg(any(test, target_os = "linux"))]
 mod bindings;
+#[cfg(target_os = "linux")]
+pub(super) mod enrolled;
 #[cfg(any(test, target_os = "linux"))]
 pub use bindings::{
     ServiceVolumeAdmission, ServiceVolumeRuns, ServiceVolumeScan, ServiceVolumeSet,
@@ -272,7 +274,7 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
                     }
                     // Attachment never reached readiness. Close the pending
                     // attach as uncertain. The next Detach still needs stop.
-                    return self
+                    return VolumeAuthority { node: self.node }
                         .report_service_volume(
                             store,
                             object,
@@ -307,23 +309,82 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
 
         // Even a replay asks the domain again. A cached Begin reply cannot
         // reauthorize an attach after the permit was withdrawn.
+        let owner = VolumeAuthority { node: self.node };
+        let job = match owner
+            .begin_writer(
+                store,
+                slot.work,
+                object,
+                volume.generation,
+                &copy,
+                operation,
+            )
+            .await?
+        {
+            Ready(job) => job,
+            Released if slot.writer.is_none() => return Ok(Released),
+            Rejected(code) => return Ok(Rejected(code)),
+            Held(hold) => return Ok(Held(hold)),
+            _ => return Err(StoreError::Corrupt.into()),
+        };
+        let event = match slot.apply_writer(&self.driver, &job, action, before_release) {
+            Ok(event) => event,
+            Err(reason) => return Ok(Held(reason)),
+        };
+        owner
+            .report_service_volume(
+                store,
+                object,
+                &job.copy,
+                job.copy.dispatch.ok_or(StoreError::Corrupt)?,
+                event,
+            )
+            .await
+    }
+}
+
+/// One operation committed for a specific writer. Only control obtains this
+/// from the store. The host still needs its live handle to release a writer.
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriterJob {
+    pub(super) object: Object,
+    pub(super) copy: VolumeCopy,
+    pub(super) floor: VolumeEngineFloor,
+}
+
+impl VolumeAuthority {
+    pub(super) async fn begin_writer(
+        &self,
+        store: &impl Store,
+        work: PermanentWork,
+        object: Object,
+        generation: Version,
+        copy: &VolumeCopy,
+        operation: VolumeOperation,
+    ) -> HostResult<ServiceVolumeStep<WriterJob>> {
+        use ServiceVolumeStep::*;
+        let identity = (copy.id, copy.engine_generation, copy.epoch);
+        let Some(attachment) = copy.attachment.filter(|a| a.work == work) else {
+            return Ok(Held(VolumeHold::Attachment));
+        };
         let mutation = Mutation::BeginVolumeOperation {
             object,
             copy_id: copy.id,
-            generation: volume.generation,
+            generation,
             epoch: copy.epoch,
             operation,
         };
         let dispatch = match self.propose(store, mutation, None, Uuid::new_v4()).await? {
             Applied::VolumeDispatch(dispatch)
-                if dispatch.consumer == Some(slot.work) && dispatch.operation == operation =>
+                if dispatch.consumer == Some(work) && dispatch.operation == operation =>
             {
                 dispatch
             }
             // The domain closes an unused grant directly. There was no
             // writer, detach dispatch or later report to wait for.
             Applied::Empty | Applied::Resource(_)
-                if releasing && attachment.first_dispatch.is_none() && slot.writer.is_none() =>
+                if operation == VolumeOperation::Detach && attachment.first_dispatch.is_none() =>
             {
                 return Ok(Released);
             }
@@ -362,83 +423,21 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
             Ok(_) => return Err(StoreError::Corrupt.into()),
             Err(code) => return Ok(Rejected(code)),
         };
-        let event = match action {
-            ServiceVolumeAction::Prepare(mount) => {
-                if !floor.attach_authorized {
-                    return Ok(Held(VolumeHold::Floor));
-                }
-                if slot.writer.is_none() {
-                    match self
-                        .driver
-                        .acquire_writer(self.node, slot.work, object, &copy, floor)
-                    {
-                        Ok(holder) => {
-                            slot.writer = Some(Writer {
-                                copy: identity,
-                                holder,
-                                state: WriterState::Acquired,
-                            })
-                        }
-                        Err(fault) => return Ok(Held(VolumeHold::Fault(fault))),
-                    }
-                }
-                let writer = slot.writer.as_mut().expect("acquired writer");
-                match writer.state {
-                    WriterState::Acquired => {
-                        if let Err(fault) = self.driver.mount_writer(&mut writer.holder, mount) {
-                            return Ok(Held(VolumeHold::Fault(fault)));
-                        }
-                        writer.state = WriterState::Mounted;
-                    }
-                    WriterState::Mounted => {
-                        if let Err(fault) = self.driver.verify_mount(&writer.holder) {
-                            return Ok(Held(VolumeHold::Fault(fault)));
-                        }
-                    }
-                    WriterState::Released => return Ok(Held(VolumeHold::Attachment)),
-                }
-                VolumeEvent::Attached
-            }
-            ServiceVolumeAction::Release => {
-                let (Some(writer), Some(proof_id)) = (slot.writer.as_mut(), dispatch.proof_id)
-                else {
-                    return Ok(Held(VolumeHold::Attachment));
-                };
-                if writer.state != WriterState::Released {
-                    // A directory pin can keep the mount busy. Wait until
-                    // the committed stop authorizes this exact detach
-                    // before asking the runtime to drop its pins.
-                    if let Err(fault) = before_release() {
-                        return Ok(Held(VolumeHold::Fault(fault)));
-                    }
-                    if let Err(fault) =
-                        self.driver
-                            .release_writer(self.node, &mut writer.holder, &copy, floor)
-                    {
-                        return Ok(Held(VolumeHold::Fault(fault)));
-                    }
-                    writer.state = WriterState::Released;
-                }
-                VolumeEvent::Detached {
-                    proof_id: Some(proof_id),
-                }
-            }
-        };
-        self.report_service_volume(store, object, &copy, dispatch, event)
-            .await
+        Ok(Ready(WriterJob {
+            object,
+            copy: *copy,
+            floor,
+        }))
     }
 
-    async fn report_service_volume<'a>(
+    pub(super) async fn report_service_volume<T>(
         &self,
         store: &impl Store,
         object: Object,
         copy: &VolumeCopy,
         dispatch: VolumeDispatch,
         event: VolumeEvent,
-    ) -> HostResult<ServiceVolumeStep<&'a D::Holder>>
-    where
-        D::Holder: 'a,
-    {
+    ) -> HostResult<ServiceVolumeStep<T>> {
         let report = VolumeReport {
             operation_id: dispatch.operation_id,
             copy_id: copy.id,
@@ -458,6 +457,101 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
             Applied::Resource(_) | Applied::Empty => Ok(ServiceVolumeStep::Pending),
             Applied::Rejected(code) => Ok(ServiceVolumeStep::Rejected(code)),
             _ => Err(StoreError::Corrupt.into()),
+        }
+    }
+}
+
+impl<H> ServiceVolumeSlot<H> {
+    /// The local and enrolled paths share the writer state machine. A
+    /// retry may repeat a report but cannot acquire another disk handle.
+    pub(super) fn apply_writer<D: ServiceVolumeDriver<Holder = H>>(
+        &mut self,
+        driver: &D,
+        job: &WriterJob,
+        action: ServiceVolumeAction<'_, D::Mount>,
+        before_release: impl FnOnce() -> Result<(), VolumeFault>,
+    ) -> Result<VolumeEvent, VolumeHold> {
+        let WriterJob {
+            object,
+            copy,
+            floor,
+        } = *job;
+        let node = self.work.node();
+        let identity = (copy.id, copy.engine_generation, copy.epoch);
+        let dispatch = copy.dispatch.ok_or(VolumeHold::Attachment)?;
+        if self.object != object
+            || node != copy.node
+            || copy.stale
+            || dispatch.consumer != Some(self.work)
+            || copy.attachment.is_none_or(|a| a.work != self.work)
+            || floor.volume_id != volume_engine_id(object)
+            || floor.deleted
+            || (floor.copy_id, floor.generation, floor.epoch) != identity
+            || self
+                .writer
+                .as_ref()
+                .is_some_and(|writer| writer.copy != identity)
+        {
+            return Err(VolumeHold::Stale);
+        }
+        match action {
+            ServiceVolumeAction::Prepare(mount) => {
+                if !floor.attach_authorized
+                    || !matches!(
+                        dispatch.operation,
+                        VolumeOperation::Attach {
+                            exposure: VolumeExposure::Path
+                        }
+                    )
+                {
+                    return Err(VolumeHold::Floor);
+                }
+                if self.writer.is_none() {
+                    let holder = driver
+                        .acquire_writer(node, self.work, object, &copy, floor)
+                        .map_err(VolumeHold::Fault)?;
+                    self.writer = Some(Writer {
+                        copy: identity,
+                        holder,
+                        state: WriterState::Acquired,
+                    });
+                }
+                let writer = self.writer.as_mut().expect("acquired writer");
+                match writer.state {
+                    WriterState::Acquired => {
+                        driver
+                            .mount_writer(&mut writer.holder, mount)
+                            .map_err(VolumeHold::Fault)?;
+                        writer.state = WriterState::Mounted;
+                    }
+                    WriterState::Mounted => driver
+                        .verify_mount(&writer.holder)
+                        .map_err(VolumeHold::Fault)?,
+                    WriterState::Released => return Err(VolumeHold::Attachment),
+                }
+                Ok(VolumeEvent::Attached)
+            }
+            ServiceVolumeAction::Release => {
+                let (Some(writer), Some(proof_id)) = (self.writer.as_mut(), dispatch.proof_id)
+                else {
+                    return Err(VolumeHold::Attachment);
+                };
+                if dispatch.operation != VolumeOperation::Detach {
+                    return Err(VolumeHold::Attachment);
+                }
+                if writer.state != WriterState::Released {
+                    // Drop the exact execution's unused runtime pins only
+                    // after control committed stop and a detach dispatch.
+                    before_release().map_err(VolumeHold::Fault)?;
+                    driver
+                        .release_writer(node, &mut writer.holder, &copy, floor)
+                        .map_err(VolumeHold::Fault)?;
+                    writer.state = WriterState::Released;
+                }
+                Ok(VolumeEvent::Detached {
+                    proof_id: Some(proof_id),
+                })
+            }
         }
     }
 }

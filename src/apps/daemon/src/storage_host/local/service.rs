@@ -14,6 +14,8 @@ use canaveral_volume::{
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
+pub(crate) use linux::unpin;
+#[cfg(target_os = "linux")]
 pub use linux::{ServiceMount, ServiceVolume};
 
 /// Match a node-scoped committed floor and dispatch before handing a service

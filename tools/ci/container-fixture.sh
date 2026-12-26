@@ -59,11 +59,22 @@ cleanup_container_fixture() {
         umount -- "$pin" || result=1
       fi
     done
+    # Only the native writer case creates this private mount subtree.
+    # A failed run can leave a writer mounted underneath it. Never
+    # recursively remove the fixture through a live service filesystem.
+    if mountpoint -q -- "$1/service-mounts"; then
+      umount --recursive -- "$1/service-mounts" || exit 1
+    fi
     exit "$result"
   ' fixture-cleanup "$fixture" || result=1
   sudo umount -- "$fixture/root" 2>/dev/null || true
   sudo find "$cgroup" -depth -type d -exec rmdir -- {} + 2>/dev/null || true
-  sudo rm -rf -- "$fixture" || result=1
+  if sudo mountpoint -q -- "$fixture/service-mounts"; then
+    printf '%s\n' 'Refusing to delete the still-mounted service fixture' >&2
+    result=1
+  else
+    sudo rm -rf --one-file-system -- "$fixture" || result=1
+  fi
   rm -rf -- "$downloads"
   exit "$result"
 }

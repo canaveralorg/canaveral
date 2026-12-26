@@ -208,3 +208,121 @@ pub(super) async fn run(
         Err(ErrorCode::VolumeNotReady)
     );
 }
+
+// Model the worker's receipts here to test authority and transport. The
+// native executor fixture exercises the actual writer and mount.
+pub(super) async fn writer(
+    store: &SqliteStore,
+    operator: Actor,
+    controller: NodeActor,
+    worker: NodeActor,
+    object: Object,
+    rpc: impl AsyncFn(usize, Uuid, Request) -> Result<Reply, ErrorCode>,
+    ready: impl AsyncFn() -> Option<canaveral_domain::PermanentWork>,
+) {
+    use crate::remote_placement::PlacementReconciler;
+    use canaverald::member_volumes::WriterReceipt;
+    let tenant = object.collection.project().unwrap().organisation_id;
+    let step = |receipt: Option<WriterReceipt>| Request::Writer {
+        after: None,
+        receipt: receipt.map(Box::new),
+    };
+    let next = async || {
+        let Reply::Writer { job, .. } = rpc(1, tenant, step(None)).await.unwrap() else {
+            panic!("missing writer page")
+        };
+        job.map(|job| job.receipt().unwrap())
+    };
+    let execution = async || {
+        let view = store
+            .read(Query {
+                actor: Actor::Node(worker),
+                at: 0,
+                kind: QueryKind::PermanentExecution { object, replica: 0 },
+            })
+            .await
+            .unwrap()
+            .unwrap()
+            .value;
+        let View::PermanentExecution(view) = view else {
+            panic!("missing service")
+        };
+        view
+    };
+    let mut reconcile = PlacementReconciler::new(controller);
+    for _ in 0..6 {
+        reconcile.step(store, false, None, None).await.unwrap();
+    }
+    let permit = execution().await.permit.unwrap();
+    assert!(ready().await.is_none());
+    assert!(matches!(
+        rpc(0, tenant, step(None)).await,
+        Ok(Reply::Writer { job: None, .. })
+    ));
+    assert!(rpc(1, Uuid::new_v4(), step(None)).await.is_err());
+    assert!(execution().await.granted_volumes.is_empty());
+    assert!(next().await.is_none()); // commit the grant
+    assert_eq!(execution().await.granted_volumes.len(), 1);
+    let attach = next().await.expect("attach");
+    assert_eq!(next().await, Some(attach)); // reply lost before the effect
+    assert!(rpc(0, tenant, step(Some(attach))).await.is_err());
+    let mut changed = serde_json::to_value(attach).unwrap();
+    changed["epoch"] = serde_json::json!(0);
+    let stale = serde_json::from_value(changed).unwrap();
+    assert!(rpc(1, tenant, step(Some(stale))).await.is_err());
+    assert!(ready().await.is_none());
+    assert!(matches!(
+        rpc(1, tenant, step(Some(attach))).await,
+        Ok(Reply::Reported)
+    ));
+    assert!(rpc(1, tenant, step(Some(attach))).await.is_err());
+    assert_eq!(ready().await.unwrap().permit, permit);
+    assert!(next().await.is_none());
+    let version = execution().await.resource.version;
+    let result = store
+        .propose(Command::V2(CommandV2 {
+            actor: operator,
+            at: now(),
+            operation: operation(b"withdraw writer fixture"),
+            if_match: Some(version),
+            mutation: Mutation::DeletePermanent { object },
+        }))
+        .await
+        .unwrap();
+    assert!(matches!(result, Outcome::V1(Applied::Resource(_))));
+    assert!(next().await.is_none()); // deletion alone does not prove a stop
+    submit(
+        store,
+        false,
+        controller,
+        RemotePlacement::Offer {
+            object,
+            replica: 0,
+            generation: 1,
+            node: permit.node,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let detach = next().await.expect("detach after confirmed withdrawal");
+    assert_ne!(attach, detach);
+    assert!(rpc(1, tenant, step(Some(attach))).await.is_err());
+    let mut changed = serde_json::to_value(detach).unwrap();
+    changed["proof"] = serde_json::json!(Uuid::new_v4());
+    assert!(rpc(
+        1,
+        tenant,
+        step(Some(serde_json::from_value(changed).unwrap()))
+    )
+    .await
+    .is_err());
+    assert_eq!(next().await, Some(detach));
+    assert_eq!(execution().await.granted_volumes.len(), 1);
+    assert!(matches!(
+        rpc(1, tenant, step(Some(detach))).await,
+        Ok(Reply::Reported)
+    ));
+    assert!(execution().await.granted_volumes.is_empty());
+    assert!(rpc(1, tenant, step(Some(detach))).await.is_err());
+}

@@ -1,6 +1,6 @@
-//! Detached work for an enrolled worker. Only the existing placement
+//! Local volume work for an enrolled worker. Only the existing placement
 //! connection carries these messages. Node identity comes from its peer
-//! certificate. Store keys, paths and mutations never cross the wire.
+//! certificate. Hosts cannot submit store commands or filesystem paths.
 use super::{StorageHostError, StorageStep, VolumeAuthority, VolumeCall, FLOOR_PAGE};
 use canaveral_domain::{
     volume_engine_id, ErrorCode, LocalVolumeCursor, NodeActor, Object, PlacementTime, QueryKind,
@@ -11,8 +11,13 @@ use uuid::Uuid;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod disk;
+#[cfg(target_os = "linux")]
+pub use super::service::enrolled::ServiceWriters;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use disk::MemberDisk;
+mod writer;
+pub use super::service::WriterJob;
+pub use writer::WriterReceipt;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -22,6 +27,10 @@ pub enum Request {
     },
     Next {
         after: Option<Uuid>,
+    },
+    Writer {
+        after: Option<Uuid>,
+        receipt: Option<Box<WriterReceipt>>,
     },
     Report {
         after: Option<Uuid>,
@@ -41,6 +50,10 @@ pub enum Reply {
     Next {
         next_after: Option<Uuid>,
         work: Option<Box<Work>>,
+    },
+    Writer {
+        next_after: Option<Uuid>,
+        job: Option<Box<WriterJob>>,
     },
     Reported,
 }
@@ -100,6 +113,11 @@ impl Member<'_> {
         let (pin, next) = self.admitted(store, now()?, *cursor).await?;
         let owner = VolumeAuthority { node: self.host };
         let after = match request {
+            Request::Writer { after, receipt } => {
+                return self
+                    .writer(store, after, receipt.as_deref(), now, notify)
+                    .await;
+            }
             Request::Floors { after } => {
                 let query = QueryKind::VolumeEngineFloors {
                     after,
