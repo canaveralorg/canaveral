@@ -46,8 +46,8 @@ pub mod reconcile;
 #[cfg(not(feature = "testing"))]
 #[allow(dead_code, unreachable_pub, unused_imports)]
 mod reconcile;
-// The storage host and its composition are public only to the tests, through
-// the `testing` feature. Nothing in `serve` starts them.
+// The Linux control host runs detached volume work through NodeIdentity.
+// Only tests can drive individual storage steps directly.
 #[cfg(feature = "testing")]
 #[path = "config/storage.rs"]
 pub mod storage_compose;

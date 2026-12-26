@@ -130,15 +130,15 @@ impl Root for Local {
     }
 }
 
-struct Fixture {
-    store: MemoryStore,
+struct Fixture<S = MemoryStore> {
+    store: S,
     node: NodeActor,
     owner: Actor,
     object: Object,
 }
 
 async fn apply(
-    store: &MemoryStore,
+    store: &impl Store,
     actor: Actor,
     mutation: Mutation,
     if_match: Option<Version>,
@@ -160,7 +160,7 @@ async fn apply(
 }
 
 async fn commit(
-    store: &MemoryStore,
+    store: &impl Store,
     actor: Actor,
     mutation: Mutation,
     if_match: Option<Version>,
@@ -178,7 +178,12 @@ async fn commit(
 
 impl Fixture {
     async fn new() -> Self {
-        let store = MemoryStore::default();
+        Self::with_store(MemoryStore::default()).await
+    }
+}
+
+impl<S: Store> Fixture<S> {
+    async fn with_store(store: S) -> Self {
         let setup = CredentialKind::Setup
             .verifier(&CredentialKind::Setup.generate().unwrap())
             .unwrap();
@@ -480,6 +485,165 @@ impl Store for GrowFirst<'_> {
     async fn changes(&self, scope: Scope, cursor: Cursor) -> ReadResult<Batch> {
         self.fixture.store.changes(scope, cursor).await
     }
+}
+
+/// Run the installed worker until its change notification exposes the
+/// requested size, then shut it down as serve does before closing the store.
+async fn drive_to_size<S: Store + 'static>(
+    f: Fixture<S>,
+    state: &std::path::Path,
+    size: u64,
+) -> Fixture<S> {
+    let store = Arc::new(f.store);
+    let signal = crate::watch::ChangeSignal::default();
+    let mut changes = signal.subscribe();
+    let (stop, receiver) = tokio::sync::watch::channel(());
+    let worker = crate::host::NodeIdentity::from_local_replica(f.node).run_local_volumes(
+        store.clone(),
+        state,
+        Some(signal),
+        receiver,
+    );
+    let observe = async {
+        loop {
+            changes.changed().await.unwrap();
+            let View::VolumeCopy { copy, .. } = store
+                .read(Query {
+                    actor: Actor::Node(f.node),
+                    at: 1,
+                    kind: QueryKind::VolumeCopy { object: f.object },
+                })
+                .await
+                .unwrap()
+                .unwrap()
+                .value
+            else {
+                panic!("missing volume view")
+            };
+            if copy.is_some_and(|c| c.observed_bytes == Some(size)) {
+                stop.send(()).unwrap();
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        tokio::join!(worker, observe);
+    })
+    .await
+    .expect("worker did not report and shut down");
+    Fixture {
+        store: Arc::into_inner(store).expect("worker retained the daemon store"),
+        ..f
+    }
+}
+
+async fn pinned_fixture<S: Store>(store: S) -> (Fixture<S>, Object) {
+    let mut f = Fixture::with_store(store).await;
+    let scheduled = f.object;
+    f.object = volume_object(f.volume().await.0.project, Uuid::from_u128(21));
+    commit(
+        &f.store,
+        f.owner,
+        Mutation::CreateVolume {
+            object: f.object,
+            spec: VolumeSpec {
+                size_bytes: BLOCK,
+                placement: VolumePlacement::Local {
+                    node_id: f.node.node_id,
+                },
+            },
+        },
+        None,
+    )
+    .await;
+    (f, scheduled)
+}
+
+#[tokio::test]
+async fn control_host_provisions_its_pin_and_recovers_the_same_copy_to_grow() {
+    use canaveral_store::{OpenOptions, SqliteStore};
+
+    let state = Local::new();
+    let db = state.path.join("store.db");
+    let store = SqliteStore::create(
+        &db,
+        OpenOptions {
+            installation_id: Some(Uuid::from_u128(10)),
+            node_id: Some(Uuid::from_u128(11)),
+        },
+    )
+    .await
+    .unwrap();
+    let (f, scheduled) = pinned_fixture(store).await;
+    let f = drive_to_size(f, &state.path, BLOCK).await;
+    let original = f.volume().await.0.observed.unwrap();
+    assert!(!original.attached);
+    let marker = f.store.marker();
+    f.store.shutdown().await.unwrap();
+    let f = Fixture {
+        store: SqliteStore::open(&db, marker).await.unwrap(),
+        ..f
+    };
+    assert!(matches!(f.grow(2 * BLOCK).await, Applied::Resource(_)));
+    let mut f = drive_to_size(f, &state.path, 2 * BLOCK).await;
+    let grown = f.volume().await.0.observed.unwrap();
+    assert_eq!(grown.copy_id, original.copy_id);
+    assert!(!grown.attached);
+    f.object = scheduled;
+    assert!(f.volume().await.1.is_none());
+    f.store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn control_host_requires_its_current_role_and_a_private_root_before_allocating() {
+    use super::worker;
+    let (f, _) = pinned_fixture(MemoryStore::default()).await;
+    let View::Resource(Resource::Node(mut node)) = f
+        .store
+        .read(Query {
+            actor: Actor::Internal,
+            at: 0,
+            kind: QueryKind::LocalNode {
+                node_id: f.node.node_id,
+            },
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .value
+    else {
+        panic!("missing local node")
+    };
+    assert!(worker::eligible(&node, f.node));
+    let stale = NodeActor {
+        incarnation: f.node.incarnation + 1,
+        ..f.node
+    };
+    assert!(!worker::eligible(&node, stale));
+    let initial = node.cluster.clone();
+    node.cluster.budgets.volume_bytes = 0;
+    assert!(!worker::eligible(&node, f.node));
+    node.cluster = initial.clone();
+    node.cluster.roles.host.clear();
+    assert!(!worker::eligible(&node, f.node));
+    node.cluster = initial.clone();
+    node.cluster.roles.control = false;
+    assert!(!worker::eligible(&node, f.node));
+    node.cluster = initial.clone();
+    node.cluster.placement.draining = true;
+    assert!(!worker::eligible(&node, f.node));
+    node.cluster = initial;
+    node.cluster.placement.fenced = true;
+    assert!(!worker::eligible(&node, f.node));
+
+    let root = Local::new();
+    let target = Local::new();
+    let link = root.path.join("volumes");
+    std::os::unix::fs::symlink(&target.path, &link).unwrap();
+    let mut host = local_storage_host(f.node, link, LIMITS);
+    assert!(!worker::scan(&mut host, &f.store, None).await);
+    assert!(f.volume().await.1.is_none());
+    assert_eq!(std::fs::read_dir(&target.path).unwrap().count(), 0);
 }
 
 async fn discover_local_intent_then_provision_after_restart(root: impl Root) {

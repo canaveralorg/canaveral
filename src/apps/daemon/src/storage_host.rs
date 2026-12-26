@@ -386,6 +386,22 @@ impl<D: VolumeDriver> StorageHost<D> {
         }
     }
 
+    /// Validate the private root against all committed floors before reserving
+    /// space or issuing a dispatch. A driver fault forces a fresh check.
+    pub(crate) async fn prepare(&mut self, store: &impl Store) -> HostResult<Option<StorageStep>> {
+        if !self.open {
+            let floors = match self.floors(store).await? {
+                Ok(floors) => floors,
+                Err(code) => return Ok(Some(StorageStep::Rejected(code))),
+            };
+            if let Err(fault) = self.driver.open(&floors) {
+                return Ok(Some(StorageStep::Held(VolumeHold::Fault(fault))));
+            }
+            self.open = true;
+        }
+        Ok(None)
+    }
+
     /// Discover a committed copy after startup without a caller-supplied
     /// project or volume ID. The cursor is only a scheduling hint. A restart
     /// begins at the first floor and `step` rechecks ownership and dispatch.
@@ -449,15 +465,8 @@ impl<D: VolumeDriver> StorageHost<D> {
         }
         // Open before committing a dispatch, so a root that is behind its
         // floors holds the copy without an outstanding dispatch.
-        if !self.open {
-            let floors = match self.floors(store).await? {
-                Ok(floors) => floors,
-                Err(code) => return Ok(StorageStep::Rejected(code)),
-            };
-            if let Err(fault) = self.driver.open(&floors) {
-                return Ok(StorageStep::Held(VolumeHold::Fault(fault)));
-            }
-            self.open = true;
+        if let Some(held) = self.prepare(store).await? {
+            return Ok(held);
         }
         let dispatch = match copy.dispatch {
             Some(dispatch) => dispatch,
