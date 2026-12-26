@@ -51,6 +51,13 @@ fn check_ext4(disk: &File, uuid: Uuid) -> io::Result<()> {
     if superblock[0x38..0x3a] != [0x53, 0xef] || &superblock[0x68..0x78] != uuid.as_bytes() {
         return Err(invalid("service volume filesystem identity changed"));
     }
+    // ext2 and ext3 share the magic and UUID fields. Require the ext4
+    // extent feature selected at format time, also on an existing copy.
+    // s_feature_incompat is little-endian at offset 0x60.
+    const EXT4_FEATURE_INCOMPAT_EXTENTS: u8 = 0x40;
+    if superblock[0x60] & EXT4_FEATURE_INCOMPAT_EXTENTS == 0 {
+        return Err(invalid("service volume filesystem lacks ext4 extents"));
+    }
     Ok(())
 }
 
@@ -87,9 +94,38 @@ mod tests {
         let disk = tempfile::tempfile().unwrap();
         disk.set_len(1 << 20).unwrap();
         let uuid = Uuid::from_u128(77);
-        prepare_ext4(&disk, uuid, || write_header(&disk, uuid)).unwrap();
+        prepare_ext4(&disk, uuid, || {
+            write_header(&disk, uuid)?;
+            // File type and extents, as on a freshly formatted service disk.
+            disk.write_all_at(&0x42_u32.to_le_bytes(), 1024 + 0x60)
+        })
+        .unwrap();
         prepare_ext4(&disk, uuid, || panic!("existing filesystem must be reused")).unwrap();
         assert!(prepare_ext4(&disk, Uuid::from_u128(78), || panic!("wrong copy")).is_err());
+    }
+
+    #[test]
+    fn matching_ext2_is_neither_accepted_nor_reformatted() {
+        let disk = tempfile::tempfile().unwrap();
+        disk.set_len(1 << 20).unwrap();
+        let uuid = Uuid::from_u128(77);
+        // mke2fs without an explicit type can write ext2 with the same magic,
+        // UUID and directory entry file types, but no extents.
+        let result = prepare_ext4(&disk, uuid, || {
+            write_header(&disk, uuid)?;
+            disk.write_all_at(&0x02_u32.to_le_bytes(), 1024 + 0x60)
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let mut marker = [0; 32];
+        let len = fs::fgetxattr(&disk, FORMAT_MARKER, &mut marker[..]).unwrap();
+        assert_eq!(&marker[..len], FORMATTING);
+
+        // A previous writer could have marked this disk ready. Hold its data.
+        fs::fsetxattr(&disk, FORMAT_MARKER, FORMATTED, XattrFlags::REPLACE).unwrap();
+        let result = prepare_ext4(&disk, uuid, || {
+            panic!("existing disk must not be formatted")
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
