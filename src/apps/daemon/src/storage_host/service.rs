@@ -344,7 +344,7 @@ impl<D: ServiceVolumeDriver> StorageHost<D> {
 }
 
 /// One operation committed for a specific writer. Only control obtains this
-/// from the store. The host still needs its live handle to release a writer.
+/// from the store. A lost writer handle requires a fenced journal recovery.
 #[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WriterJob {

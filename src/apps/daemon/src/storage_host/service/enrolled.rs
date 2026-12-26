@@ -66,10 +66,19 @@ impl ServiceWriters {
         if work.node() != self.host || job.copy.node != self.host || fresh.object != job.object {
             return Err(ErrorCode::VolumeReportAuthority);
         }
+        let before_release = || {
+            let mut runtime = runtime.lock().map_err(|_| VolumeFault::Closed)?;
+            unpin(&mut runtime, work)
+        };
         let releasing = dispatch.operation == VolumeOperation::Detach;
         let slot = if releasing {
-            // A committed stop cannot substitute for the live disk handle.
-            slots.get_mut(&key).ok_or(HELD)?
+            let Some(slot) = slots.get_mut(&key) else {
+                driver
+                    .recover_service_writer(self.host, job, before_release)
+                    .map_err(|_| HELD)?;
+                return Ok(receipt);
+            };
+            slot
         } else {
             // A lost detach acknowledgement can leave a closed slot.
             // Only a new grant may retire it. Never replace a live holder.
@@ -91,11 +100,8 @@ impl ServiceWriters {
         } else {
             ServiceVolumeAction::Prepare(&self.mount)
         };
-        slot.apply_writer(driver, job, action, || {
-            let mut runtime = runtime.lock().map_err(|_| VolumeFault::Closed)?;
-            unpin(&mut runtime, work)
-        })
-        .map_err(|_| HELD)?;
+        slot.apply_writer(driver, job, action, before_release)
+            .map_err(|_| HELD)?;
         Ok(receipt)
     }
 
